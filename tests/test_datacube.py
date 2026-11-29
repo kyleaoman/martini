@@ -7,8 +7,8 @@ from astropy import wcs
 from astropy import units as U
 from martini import DataCube
 from martini.datacube import HIfreq
-from martini.beams import GaussianBeam
 from martini import Martini
+from martini.beams import GaussianBeam
 from martini.sph_kernels import CubicSplineKernel
 from martini.noise import GaussianNoise
 from martini.spectral_models import GaussianSpectrum
@@ -287,7 +287,9 @@ class TestDataCube:
             assert U.allclose(getattr(dc_random, attr), getattr(loaded, attr))
         check_wcs_match(dc_random.wcs, loaded.wcs)
 
-    def test_init_with_mixed_spectral_centre_and_channel_width_units(self):
+    def test_init_with_mixed_spectral_centre_and_channel_width_units(
+        self, frequency_channels
+    ):
         """Check that giving channel spacing and central channel in mixed units works."""
         const_kwargs = {
             "n_px_x": 16,
@@ -297,16 +299,8 @@ class TestDataCube:
         }
         spectral_centre = 3 * 70 * U.km / U.s
         channel_width = 4 * U.km / U.s
-        f_channel_width = np.abs(
-            (spectral_centre + 0.5 * channel_width).to(
-                U.Hz, equivalencies=U.doppler_radio(HIfreq)
-            )
-            - (spectral_centre - 0.5 * channel_width).to(
-                U.Hz, equivalencies=U.doppler_radio(HIfreq)
-            )
-        )
-        f_spectral_centre = spectral_centre.to(
-            U.Hz, equivalencies=U.doppler_radio(HIfreq)
+        f_spectral_centre, f_channel_width = frequency_channels(
+            spectral_centre, channel_width
         )
         dc_vv = DataCube(
             spectral_centre=spectral_centre,

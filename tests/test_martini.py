@@ -198,6 +198,439 @@ def check_mass_accuracy(m, out_mode, out_dir):
         assert U.isclose(MHI, m.source.mHI_g.sum(), rtol=1e-2)
 
 
+def _on_sky_offsets(datacube, centre, weights=None):
+    """
+    Get the East and North offsets on the sky of the pixels of a cube, through its WCS.
+
+    Parameters
+    ----------
+    datacube : ~martini.datacube.DataCube
+        The data cube, its WCS maps pixels to the sky.
+
+    centre : ~astropy.coordinates.SkyCoord
+        The position that the offsets are measured from.
+
+    weights : ~numpy.ndarray, optional
+        Weights of the pixels, shape of the image (``(n_px_x, n_px_y)`` including any
+        padding). If given, the weighted centroid of the offsets is returned instead.
+
+    Returns
+    -------
+    east : ~astropy.units.Quantity
+        The East offset of each pixel (flattened), or their weighted centroid.
+
+    north : ~astropy.units.Quantity
+        The North offset of each pixel (flattened), or their weighted centroid.
+    """
+    shape = datacube._array.shape[:2]
+    i, j = np.meshgrid(np.arange(shape[0]), np.arange(shape[1]), indexing="ij")
+    if weights is None:
+        i, j = i.ravel(), j.ravel()
+    else:
+        i, j = np.average(i, weights=weights), np.average(j, weights=weights)
+    ra, dec = datacube.wcs.celestial.wcs_pix2world(i, j, 0)
+    return centre.spherical_offsets_to(SkyCoord(ra * U.deg, dec * U.deg))
+
+
+def check_known_positions(make, cross_source):
+    """
+    Check that particles at known positions and velocities land there in the cube.
+
+    The asymmetric cross of compact particles (unequal arms along each axis), each
+    particle with a distinct velocity, is inserted (without a beam). For each particle,
+    the flux near its velocity must be centred on its position on the sky, and its
+    spectrum must be centred on its velocity, both measured through the WCS of the
+    cube. The check is shown not to be trivial: the same cube reflected along either
+    spatial axis, both spatial axes or the channels (as an orientation bug would leave
+    it, with the WCS unchanged) fails it, and the image is not square, so it cannot be
+    transposed.
+
+    Parameters
+    ----------
+    make : type or ~collections.abc.Callable
+        The class to test (:class:`~martini.martini.Martini`), or a callable taking the
+        same keyword arguments (e.g. using :func:`functools.partial`).
+
+    cross_source : ~collections.abc.Callable
+        Makes the asymmetric cross source, the ``cross_source`` fixture.
+    """
+    n = 4
+    # distinct velocities along the line of sight (x), in separate channels:
+    vx = np.array([-45.0, -15.0, 15.0, 45.0])
+    source = cross_source(
+        vxyz_g=U.Quantity([vx, np.zeros(n), np.zeros(n)], U.km / U.s).T,
+        hsm_g=np.ones(n) * 1.0e-3 * U.kpc,
+        mHI_g=np.ones(n) * 1.0e8 * U.Msun,
+        ra=10 * U.deg,
+        dec=20 * U.deg,
+    )
+    # the arms reach 1-4kpc (about 70-275arcsec) from the centre:
+    datacube = DataCube(
+        n_px_x=64,
+        n_px_y=56,
+        n_channels=16,
+        px_size=12 * U.arcsec,
+        channel_width=8 * U.km / U.s,
+        spectral_centre=source.vsys,
+        ra=source.ra,
+        dec=source.dec,
+    )
+    m = make(
+        source=source,
+        datacube=datacube,
+        beam=None,
+        sph_kernel=DiracDeltaKernel(),
+        spectral_model=GaussianSpectrum(sigma=2 * U.km / U.s),
+        quiet=True,
+    )
+    m.insert_source_in_cube(skip_validation=True)
+    # the known positions and velocities of the particles:
+    m.source._init_skycoords()
+    particles = m.source.skycoords
+    centre = SkyCoord(source.ra, source.dec)
+    cube = m.datacube._array.value.reshape(m.datacube._array.shape[:3])
+    channel_velocities = (
+        m.datacube.wcs.spectral.pixel_to_world(np.arange(cube.shape[2]))
+        .to(U.km / U.s, doppler_rest=HIfreq, doppler_convention="radio")
+        .to_value(U.km / U.s)
+    )
+    channel_width = np.abs(np.diff(channel_velocities)).mean()
+    px_size = m.datacube.px_size
+
+    def errors(cube):
+        """
+        Measure how far the particles land from their positions and velocities.
+
+        Parameters
+        ----------
+        cube : ~numpy.ndarray
+            The cube array, interpreted through the WCS of the data cube.
+
+        Returns
+        -------
+        position_error : float
+            The largest offset on the sky of a particle's flux from its position, in
+            pixels.
+
+        velocity_error : float
+            The largest offset of a particle's spectrum from its velocity, in channels.
+        """
+        position_error, velocity_error = 0.0, 0.0
+        for p in range(n):
+            position = SkyCoord(particles.ra[p], particles.dec[p])
+            velocity = particles.radial_velocity[p].to_value(U.km / U.s)
+            # the image of the channels near the particle's velocity:
+            near = np.abs(channel_velocities - velocity) < 1.5 * channel_width
+            image = cube[..., near].sum(-1)
+            # the spectrum of the pixels near the particle's position:
+            px, py = m.datacube.wcs.celestial.world_to_pixel(position)
+            px, py = int(np.rint(px)), int(np.rint(py))
+            spectrum = cube[px - 1 : px + 2, py - 1 : py + 2].sum(axis=(0, 1))
+            if image.sum() <= 0 or spectrum.sum() <= 0:
+                return np.inf, np.inf
+            east, north = _on_sky_offsets(m.datacube, centre, weights=image)
+            expected_east, expected_north = centre.spherical_offsets_to(position)
+            position_error = max(
+                position_error,
+                (np.abs(east - expected_east) / px_size).to_value(U.one),
+                (np.abs(north - expected_north) / px_size).to_value(U.one),
+            )
+            measured = np.average(channel_velocities, weights=spectrum)
+            velocity_error = max(
+                velocity_error, np.abs(measured - velocity) / channel_width
+            )
+        return position_error, velocity_error
+
+    assert cube.sum() > 0
+    position_error, velocity_error = errors(cube)
+    assert position_error < 1
+    assert velocity_error < 1
+    # the check is not trivial, the cube is not square (so it cannot be transposed)
+    # and its reflections fail the check:
+    assert cube.shape[0] != cube.shape[1]
+    for axes in ((0,), (1,), (2,), (0, 1)):
+        assert max(errors(np.flip(cube, axes))) >= 1
+
+
+def check_xy_independence(make, cross_source):
+    """
+    Check that the x (RA) and y (Dec) axes are handled independently.
+
+    Create a non-square cube with a non-square beam kernel (so the padding differs
+    along x and y) and an asymmetric source. Then rotate the source by 90deg about
+    the line of sight, swap the cube and kernel dimensions and rotate the beam
+    position angle by 90deg. The TAN projection is symmetric under rotation about
+    the tangent point, so the second cube should be the first rotated by 90deg.
+
+    Parameters
+    ----------
+    make : type or ~collections.abc.Callable
+        The class to test (:class:`~martini.martini.Martini`), or a callable taking the
+        same keyword arguments (e.g. using :func:`functools.partial`).
+
+    cross_source : ~collections.abc.Callable
+        Makes the asymmetric cross source, the ``cross_source`` fixture.
+
+    Returns
+    -------
+    pad : tuple
+        The padding of the first cube.
+
+    pad_rotated : tuple
+        The padding of the second cube.
+
+    cube : ~astropy.units.Quantity
+        The first cube.
+    """
+
+    class SizedGaussianBeam(GaussianBeam):
+        """
+        A Gaussian beam with a given kernel size.
+
+        Parameters
+        ----------
+        size_px : tuple
+            The size of the beam kernel, in pixels.
+
+        **kwargs : dict
+            Arguments of :class:`~martini.beams.GaussianBeam`.
+        """
+
+        def __init__(self, size_px, **kwargs):
+            super().__init__(**kwargs)
+            self.size_px = size_px
+
+        def kernel_size_px(self):
+            """
+            Get the size of the beam kernel.
+
+            Returns
+            -------
+            tuple
+                The size of the beam kernel, in pixels.
+            """
+            return self.size_px
+
+    def make_cube(rotate):
+        """
+        Insert the source in a cube and convolve it with the beam.
+
+        Parameters
+        ----------
+        rotate : bool
+            If ``True``, rotate the source, cube and beam by 90deg.
+
+        Returns
+        -------
+        pad : tuple
+            The padding of the cube.
+
+        cube : ~astropy.units.Quantity
+            The cube.
+        """
+        # the asymmetric cross, with distinct velocities along the line of sight:
+        source = cross_source(
+            vxyz_g=U.Quantity(
+                [np.linspace(-20, 20, 4), np.zeros(4), np.zeros(4)], U.km / U.s
+            ).T,
+            mHI_g=np.ones(4) * 1.0e6 * U.Msun,
+        )
+        if rotate:
+            source.rotate(Rotation.from_euler("x", 90, degrees=True))
+        n_px = (24, 16) if rotate else (16, 24)
+        datacube = DataCube(
+            n_px_x=n_px[0],
+            n_px_y=n_px[1],
+            n_channels=8,
+            px_size=40 * U.arcsec,  # the arms reach up to 4kpc, about 7px
+            channel_width=8 * U.km / U.s,
+            spectral_centre=source.vsys,
+            ra=0 * U.deg,
+            dec=0 * U.deg,
+        )
+        beam = SizedGaussianBeam(
+            (7, 4) if rotate else (4, 7),
+            bmaj=30 * U.arcsec,
+            bmin=15 * U.arcsec,
+            bpa=(90 if rotate else 0) * U.deg,
+        )
+        m = make(
+            source=source,
+            datacube=datacube,
+            beam=beam,
+            sph_kernel=_CubicSplineKernel(),
+            spectral_model=GaussianSpectrum(sigma=10 * U.km / U.s),
+            quiet=True,
+        )
+        pad = (m.datacube.padx, m.datacube.pady)
+        m.insert_source_in_cube(skip_validation=True)
+        m.convolve_beam()
+        return pad, m.datacube._array
+
+    pad, cube = make_cube(rotate=False)
+    pad_rotated, cube_rotated = make_cube(rotate=True)
+    assert cube.max() > 0
+    assert U.allclose(
+        np.rot90(cube, k=3, axes=(0, 1)),
+        cube_rotated,
+        rtol=1e-6,
+        atol=1e-9 * cube.max(),
+    )
+    return pad, pad_rotated, cube
+
+
+def check_beam_position_angle_on_sky(make, single_particle_source, bpa):
+    """
+    Check that the beam convolved into the cube has the expected orientation.
+
+    A point source is convolved with an elliptical beam in a non-square cube, and the
+    orientation of the resulting image is measured on the sky using the WCS.
+
+    Parameters
+    ----------
+    make : type or ~collections.abc.Callable
+        The class to test (:class:`~martini.martini.Martini`), or a callable taking the
+        same keyword arguments (e.g. using :func:`functools.partial`).
+
+    single_particle_source : ~collections.abc.Callable
+        Makes a single particle source, the ``single_particle_source`` fixture.
+
+    bpa : ~astropy.units.Quantity
+        The position angle of the beam.
+    """
+    source = single_particle_source(
+        hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
+        mHI_g=np.ones(1) * 1.0e8 * U.Msun,
+        ra=10 * U.deg,
+        dec=20 * U.deg,
+    )
+    datacube = DataCube(
+        n_px_x=80,
+        n_px_y=60,
+        n_channels=5,
+        px_size=1 * U.arcsec,
+        channel_width=4 * U.km / U.s,
+        spectral_centre=source.vsys,
+        ra=source.ra,
+        dec=source.dec,
+    )
+    m = make(
+        source=source,
+        datacube=datacube,
+        beam=GaussianBeam(bmaj=20 * U.arcsec, bmin=5 * U.arcsec, bpa=bpa, truncate=3),
+        sph_kernel=DiracDeltaKernel(),
+        spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
+        quiet=True,
+    )
+    m.insert_source_in_cube(skip_validation=True)
+    m.convolve_beam()
+    mom0 = np.clip(m.datacube._array.sum(axis=2).value, 0, None)
+    east, north = _on_sky_offsets(m.datacube, SkyCoord(source.ra, source.dec))
+    # orientation of the major axis from the second moments of the image
+    cov = np.cov(
+        np.vstack((east.to_value(U.arcsec), north.to_value(U.arcsec))),
+        aweights=mom0.ravel(),
+    )
+    major_axis = np.linalg.eigh(cov)[1][:, -1]
+    measured_pa = np.arctan2(major_axis[0], major_axis[1]) * U.rad
+    # position angle is only defined modulo 180deg
+    offset = (measured_pa - bpa + 90 * U.deg) % (180 * U.deg) - 90 * U.deg
+    assert np.abs(offset) < 1 * U.deg
+
+
+def check_asymmetric_beam_orientation_on_sky(make, single_particle_source):
+    """
+    Check the orientation on the sky of a beam that is not symmetric.
+
+    A Gaussian beam is symmetric, so a beam flipped along both axes goes undetected.
+    Convolve a point source with a beam offset to the North-East of its centre and
+    check where the flux lands on the sky using the WCS.
+
+    Parameters
+    ----------
+    make : type or ~collections.abc.Callable
+        The class to test (:class:`~martini.martini.Martini`), or a callable taking the
+        same keyword arguments (e.g. using :func:`functools.partial`).
+
+    single_particle_source : ~collections.abc.Callable
+        Makes a single particle source, the ``single_particle_source`` fixture.
+    """
+    source = single_particle_source(
+        hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
+        mHI_g=np.ones(1) * 1.0e8 * U.Msun,
+        ra=10 * U.deg,
+        dec=20 * U.deg,
+    )
+    datacube = DataCube(
+        n_px_x=40,
+        n_px_y=30,
+        n_channels=5,
+        px_size=1 * U.arcsec,
+        channel_width=4 * U.km / U.s,
+        spectral_centre=source.vsys,
+        ra=source.ra,
+        dec=source.dec,
+    )
+    m = make(
+        source=source,
+        datacube=datacube,
+        beam=OffsetBeam(bmaj=3 * U.arcsec),
+        sph_kernel=DiracDeltaKernel(),
+        spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
+        quiet=True,
+    )
+    m.insert_source_in_cube(skip_validation=True)
+    m.convolve_beam()
+    mom0 = np.clip(m.datacube._array.sum(axis=2).value, 0, None)
+    east, north = _on_sky_offsets(
+        m.datacube, SkyCoord(source.ra, source.dec), weights=mom0
+    )
+    # the point source is deposited in the nearest pixel, allow for that offset
+    assert np.abs(east - OffsetBeam.offset_east) < 1 * U.arcsec
+    assert np.abs(north - OffsetBeam.offset_north) < 1 * U.arcsec
+
+
+def _tiny_datacube(source):
+    """
+    Make a 2x2 pixel cube with 2 channels, with 1 arcsec pixels and 1 km/s channels.
+
+    Used in the particle pruning tests. The cube is centred at (RA, Dec) = (0, 0) and on
+    the systemic velocity of the source.
+
+    Parameters
+    ----------
+    source : ~martini.sources.sph_source.SPHSource
+        The source, giving the systemic velocity.
+
+    Returns
+    -------
+    ~martini.datacube.DataCube
+        The data cube.
+    """
+    return DataCube(
+        n_px_x=2,
+        n_px_y=2,
+        n_channels=2,
+        spectral_centre=source.vsys,
+        px_size=1 * U.arcsec,
+        channel_width=1 * U.km / U.s,
+        ra=0 * U.deg,
+        dec=0 * U.deg,
+    )
+
+
+def _tiny_beam():
+    """
+    Make a circular 1 arcsec beam (truncated at 4 FWHM) for the tiny cube.
+
+    Returns
+    -------
+    ~martini.beams.GaussianBeam
+        The beam.
+    """
+    return GaussianBeam(bmaj=1 * U.arcsec, bmin=1 * U.arcsec, truncate=4)
+
+
 class TestMartini:
     """Test functionality of the main martini class."""
 
@@ -305,30 +738,9 @@ class TestMartini:
         with pytest.raises(OSError, match="To overwrite set"):
             m_init.write_fits(filename, overwrite=False)
 
-    def test_convolve_beam(self, single_particle_source):
+    def test_convolve_beam(self, m_init):
         """Check that beam convolution gives result matching manual calculation."""
-        source = single_particle_source()
-        datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
-            n_channels=16,
-            spectral_centre=source.distance * source.h * 100 * U.km / U.s / U.Mpc,
-            px_size=15 * U.arcsec,
-            channel_width=4 * U.km / U.s,
-        )
-        beam = GaussianBeam()
-        noise = None
-        sph_kernel = _GaussianKernel()
-        spectral_model = GaussianSpectrum()
-
-        m = Martini(
-            source=source,
-            datacube=datacube,
-            beam=beam,
-            noise=noise,
-            sph_kernel=sph_kernel,
-            spectral_model=spectral_model,
-        )
+        m = m_init
         m.insert_source_in_cube()
         unconvolved_cube = m.datacube._array.copy()
         unit = unconvolved_cube.unit
@@ -338,7 +750,7 @@ class TestMartini:
                 fftconvolve(spatial_slice, m.beam.kernel, mode="same") * unit
             )
         convolved_cube = unconvolved_cube[
-            m.datacube.padx : -m.datacube.padx, m.datacube.pady : -m.datacube.padx
+            m.datacube.padx : -m.datacube.padx, m.datacube.pady : -m.datacube.pady
         ]
         convolved_cube = convolved_cube.to(
             U.Jy * U.beam**-1,
@@ -481,8 +893,6 @@ class TestMartini:
         distance = (1 * U.kpc / 1 / U.arcsec).to(U.Mpc, U.dimensionless_angles())
         source = many_particle_source(
             distance=distance,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
             xyz_g=np.column_stack((np.zeros(ra_off.size), ra_off, dec_off)) * U.kpc,
             vxyz_g=np.column_stack((v_off, np.zeros((v_off.size, 2)))) * U.km / U.s,
             mHI_g=mass_off * 1.0e4 * U.Msun,
@@ -490,18 +900,9 @@ class TestMartini:
             T_g=(1.0e4 + np.arange(ra_off.size)) * U.K,
             hsm_g=np.ones(ra_off.size) * U.kpc,
         )
-        datacube = DataCube(
-            n_px_x=2,
-            n_px_y=2,
-            n_channels=2,
-            spectral_centre=source.distance * source.h * 100 * U.km / U.s / U.Mpc,
-            px_size=1 * U.arcsec,
-            channel_width=1 * U.km / U.s,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
-        )
+        datacube = _tiny_datacube(source)
         # pad size will be 5, so datacube is 12x12 pixels
-        beam = GaussianBeam(bmaj=1 * U.arcsec, bmin=1 * U.arcsec, truncate=4)
+        beam = _tiny_beam()
         sph_kernel = _CubicSplineKernel()
         spectral_model = GaussianSpectrum(sigma=1 * U.km / U.s)
         # need to use _BaseMartini below to manipulate _prune_kwargs
@@ -554,18 +955,9 @@ class TestMartini:
             distance=distance,
             xyz_g=U.Quantity([[los_off.to_value(U.kpc), 0, 0]], U.kpc),
         )
-        datacube = DataCube(
-            n_px_x=2,
-            n_px_y=2,
-            n_channels=2,
-            spectral_centre=source.distance * source.h * 100 * U.km / U.s / U.Mpc,
-            px_size=1 * U.arcsec,
-            channel_width=1 * U.km / U.s,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
-        )
+        datacube = _tiny_datacube(source)
         # pad size will be 5, so datacube is 12x12 pixels
-        beam = GaussianBeam(bmaj=1 * U.arcsec, bmin=1 * U.arcsec, truncate=4)
+        beam = _tiny_beam()
         kwargs = {
             "source": source,
             "datacube": datacube,
@@ -611,16 +1003,7 @@ class TestMartini:
             xyz_g=U.Quantity([[z_px - 2.5, 0, 0]], U.kpc),
             hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
         )
-        datacube = DataCube(
-            n_px_x=2,
-            n_px_y=2,
-            n_channels=2,
-            spectral_centre=source.vsys,
-            px_size=1 * U.arcsec,
-            channel_width=1 * U.km / U.s,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
-        )
+        datacube = _tiny_datacube(source)
         kwargs = {
             "source": source,
             "datacube": datacube,
@@ -650,16 +1033,7 @@ class TestMartini:
         """Check that pruning with no active conditions leaves array shapes unchanged."""
         source = many_particle_source()
         npart = source.npart
-        datacube = DataCube(
-            n_px_x=2,
-            n_px_y=2,
-            n_channels=2,
-            spectral_centre=source.vsys,
-            px_size=1 * U.arcsec,
-            channel_width=1 * U.km / U.s,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
-        )
+        datacube = _tiny_datacube(source)
         m = _BaseMartini(
             source=source,
             datacube=datacube,
@@ -675,16 +1049,7 @@ class TestMartini:
     def test_prune_los_distance_requires_n_px_z(self, single_particle_source):
         """Check that pruning in line-of-sight distance needs a line-of-sight depth."""
         source = single_particle_source()
-        datacube = DataCube(
-            n_px_x=2,
-            n_px_y=2,
-            n_channels=2,
-            spectral_centre=source.vsys,
-            px_size=1 * U.arcsec,
-            channel_width=1 * U.km / U.s,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
-        )
+        datacube = _tiny_datacube(source)
         with pytest.raises(ValueError, match="requires '_n_px_z'"):
             _BaseMartini(
                 source=source,
@@ -939,199 +1304,25 @@ class TestMartini:
             assert edge.sum() > 0
         assert U.allclose(cube_pruned, cube_unpruned)
 
-    def test_xy_independence(self):
-        """
-        Check that the x (RA) and y (Dec) axes are handled independently.
+    def test_known_positions(self, cross_source):
+        """Check that particles land at their known positions and velocities."""
+        check_known_positions(Martini, cross_source)
 
-        Create a non-square cube with a non-square beam kernel (so the padding differs
-        along x and y) and an asymmetric source. Then rotate the source by 90deg about
-        the line of sight, swap the cube and kernel dimensions and rotate the beam
-        position angle by 90deg. The TAN projection is symmetric under rotation about
-        the tangent point, so the second cube should be the first rotated by 90deg.
-        """
-
-        class SizedGaussianBeam(GaussianBeam):
-            """A Gaussian beam with a given kernel size."""
-
-            def __init__(self, size_px, **kwargs):
-                super().__init__(**kwargs)
-                self.size_px = size_px
-
-            def kernel_size_px(self):
-                return self.size_px
-
-        def make_cube(rotate):
-            # an asymmetric "L" of particles in the plane of the sky (y-z)
-            y = np.array([0.0, 0.4, 0.8, 1.2, 0.0, 0.0])
-            z = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 1.0])
-            n = y.size
-            source = SPHSource(
-                xyz_g=U.Quantity([np.zeros(n), y, z], U.kpc).T,
-                vxyz_g=U.Quantity(
-                    [np.linspace(-20, 20, n), np.zeros(n), np.zeros(n)], U.km / U.s
-                ).T,
-                T_g=np.ones(n) * 1.0e4 * U.K,
-                hsm_g=np.ones(n) * 0.2 * U.kpc,
-                mHI_g=np.ones(n) * 1.0e6 * U.Msun,
-                distance=3 * U.Mpc,
-                ra=0 * U.deg,
-                dec=0 * U.deg,
-            )
-            if rotate:
-                source.rotate(Rotation.from_euler("x", 90, degrees=True))
-            n_px = (24, 16) if rotate else (16, 24)
-            datacube = DataCube(
-                n_px_x=n_px[0],
-                n_px_y=n_px[1],
-                n_channels=8,
-                px_size=10 * U.arcsec,
-                channel_width=8 * U.km / U.s,
-                spectral_centre=source.vsys,
-                ra=0 * U.deg,
-                dec=0 * U.deg,
-            )
-            beam = SizedGaussianBeam(
-                (7, 4) if rotate else (4, 7),
-                bmaj=30 * U.arcsec,
-                bmin=15 * U.arcsec,
-                bpa=(90 if rotate else 0) * U.deg,
-            )
-            m = Martini(
-                source=source,
-                datacube=datacube,
-                beam=beam,
-                sph_kernel=_CubicSplineKernel(),
-                spectral_model=GaussianSpectrum(sigma=10 * U.km / U.s),
-                quiet=True,
-            )
-            pad = (m.datacube.padx, m.datacube.pady)
-            m.insert_source_in_cube(skip_validation=True)
-            m.convolve_beam()
-            return pad, m.datacube._array
-
-        pad, cube = make_cube(rotate=False)
-        pad_rotated, cube_rotated = make_cube(rotate=True)
+    def test_xy_independence(self, cross_source):
+        """Check that the x (RA) and y (Dec) axes are handled independently."""
+        pad, pad_rotated, cube = check_xy_independence(Martini, cross_source)
         assert pad == (4, 7)
         assert pad_rotated == (7, 4)
         assert cube.shape == (16, 24, 8)
-        assert cube.max() > 0
-        assert U.allclose(
-            np.rot90(cube, k=3, axes=(0, 1)),
-            cube_rotated,
-            rtol=1e-6,
-            atol=1e-9 * cube.max(),
-        )
 
     @pytest.mark.parametrize("bpa", (0 * U.deg, 45 * U.deg, 90 * U.deg, 135 * U.deg))
-    def test_beam_position_angle_on_sky(self, bpa):
-        """
-        Check that the beam convolved into the cube has the expected orientation.
+    def test_beam_position_angle_on_sky(self, single_particle_source, bpa):
+        """Check that the beam convolved into the cube has the expected orientation."""
+        check_beam_position_angle_on_sky(Martini, single_particle_source, bpa)
 
-        A point source is convolved with an elliptical beam in a non-square cube, and the
-        orientation of the resulting image is measured on the sky using the WCS.
-        """
-        source = SPHSource(
-            xyz_g=np.ones((1, 3)) * 1.0e-3 * U.kpc,  # avoid landing on a pixel edge
-            vxyz_g=np.zeros((1, 3)) * U.km / U.s,
-            T_g=np.ones(1) * 1.0e4 * U.K,
-            hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-            mHI_g=np.ones(1) * 1.0e8 * U.Msun,
-            distance=3 * U.Mpc,
-            ra=10 * U.deg,
-            dec=20 * U.deg,
-        )
-        datacube = DataCube(
-            n_px_x=80,
-            n_px_y=60,
-            n_channels=5,
-            px_size=1 * U.arcsec,
-            channel_width=4 * U.km / U.s,
-            spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-        )
-        m = Martini(
-            source=source,
-            datacube=datacube,
-            beam=GaussianBeam(
-                bmaj=20 * U.arcsec, bmin=5 * U.arcsec, bpa=bpa, truncate=3
-            ),
-            sph_kernel=DiracDeltaKernel(),
-            spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
-            quiet=True,
-        )
-        m.insert_source_in_cube(skip_validation=True)
-        m.convolve_beam()
-        mom0 = np.clip(m.datacube._array.sum(axis=2).value, 0, None)
-        i, j = np.meshgrid(
-            np.arange(mom0.shape[0]), np.arange(mom0.shape[1]), indexing="ij"
-        )
-        ra, dec = m.datacube.wcs.celestial.wcs_pix2world(i.ravel(), j.ravel(), 0)
-        east, north = SkyCoord(source.ra, source.dec).spherical_offsets_to(
-            SkyCoord(ra * U.deg, dec * U.deg)
-        )
-        # orientation of the major axis from the second moments of the image
-        cov = np.cov(
-            np.vstack((east.to_value(U.arcsec), north.to_value(U.arcsec))),
-            aweights=mom0.ravel(),
-        )
-        major_axis = np.linalg.eigh(cov)[1][:, -1]
-        measured_pa = np.arctan2(major_axis[0], major_axis[1]) * U.rad
-        # position angle is only defined modulo 180deg
-        offset = (measured_pa - bpa + 90 * U.deg) % (180 * U.deg) - 90 * U.deg
-        assert np.abs(offset) < 1 * U.deg
-
-    def test_asymmetric_beam_orientation_on_sky(self):
-        """
-        Check the orientation on the sky of a beam that is not symmetric.
-
-        A Gaussian beam is symmetric, so a beam flipped along both axes goes undetected.
-        Convolve a point source with a beam offset to the North-East of its centre and
-        check where the flux lands on the sky using the WCS.
-        """
-        source = SPHSource(
-            xyz_g=np.ones((1, 3)) * 1.0e-3 * U.kpc,  # avoid landing on a pixel edge
-            vxyz_g=np.zeros((1, 3)) * U.km / U.s,
-            T_g=np.ones(1) * 1.0e4 * U.K,
-            hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-            mHI_g=np.ones(1) * 1.0e8 * U.Msun,
-            distance=3 * U.Mpc,
-            ra=10 * U.deg,
-            dec=20 * U.deg,
-        )
-        datacube = DataCube(
-            n_px_x=40,
-            n_px_y=30,
-            n_channels=5,
-            px_size=1 * U.arcsec,
-            channel_width=4 * U.km / U.s,
-            spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-        )
-        m = Martini(
-            source=source,
-            datacube=datacube,
-            beam=OffsetBeam(bmaj=3 * U.arcsec),
-            sph_kernel=DiracDeltaKernel(),
-            spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
-            quiet=True,
-        )
-        m.insert_source_in_cube(skip_validation=True)
-        m.convolve_beam()
-        mom0 = np.clip(m.datacube._array.sum(axis=2).value, 0, None)
-        i, j = np.meshgrid(
-            np.arange(mom0.shape[0]), np.arange(mom0.shape[1]), indexing="ij"
-        )
-        ra, dec = m.datacube.wcs.celestial.wcs_pix2world(
-            np.average(i, weights=mom0), np.average(j, weights=mom0), 0
-        )
-        east, north = SkyCoord(source.ra, source.dec).spherical_offsets_to(
-            SkyCoord(ra * U.deg, dec * U.deg)
-        )
-        # the point source is deposited in the nearest pixel, allow for that offset
-        assert np.abs(east - OffsetBeam.offset_east) < 1 * U.arcsec
-        assert np.abs(north - OffsetBeam.offset_north) < 1 * U.arcsec
+    def test_asymmetric_beam_orientation_on_sky(self, single_particle_source):
+        """Check the orientation on the sky of a beam that is not symmetric."""
+        check_asymmetric_beam_orientation_on_sky(Martini, single_particle_source)
 
     def test_reset(self, m_nn):
         """Check that resetting martini instance zeros out datacube."""
@@ -1897,20 +2088,11 @@ class TestGlobalProfile:
             gp.frequency_channel_mids,
         )
 
-    def test_spectrum_inserts_source(self, single_particle_source):
+    def test_spectrum_inserts_source(self, gp_init):
         """Check that accessing the spectrum inserts the source if not yet done."""
-        source = single_particle_source()
-        m = GlobalProfile(
-            source=source,
-            spectral_model=GaussianSpectrum(),
-            n_channels=16,
-            channel_width=4 * U.km / U.s,
-            spectral_centre=source.vsys,
-            quiet=True,
-        )
-        assert not hasattr(m, "_spectrum")
-        assert m.spectrum.sum() > 0
-        assert hasattr(m, "_spectrum")
+        assert not hasattr(gp_init, "_spectrum")
+        assert gp_init.spectrum.sum() > 0
+        assert hasattr(gp_init, "_spectrum")
 
     def test_view_spectrum(self, gp, tmp_path):
         """Simply check that plotting spectrum runs without error."""
@@ -2017,19 +2199,9 @@ class TestLogging:
             for record in m_init._logger.records
         )
 
-    def test_global_profile_messages(self, single_particle_source):
+    def test_global_profile_messages(self, gp):
         """Check that GlobalProfile names the spectrum in its messages."""
-        source = single_particle_source()
-        m = GlobalProfile(
-            source=source,
-            spectral_model=GaussianSpectrum(),
-            n_channels=32,
-            channel_width=10 * U.km * U.s**-1,
-            spectral_centre=source.vsys,
-            quiet=True,
-        )
-        m.insert_source_in_spectrum()
-        messages = [record[11:] for record in m._logger.records]
+        messages = [record[11:] for record in gp._logger.records]
         assert "Pruning particles that will not contribute to spectrum..." in messages
         assert "Inserting source in spectrum..." in messages
         assert any(
