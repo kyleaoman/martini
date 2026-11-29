@@ -2863,7 +2863,12 @@ class TestMochi:
         source = many_particle_source(hsm_g=0.5 * U.kpc)
         beam = GaussianBeam()
         spectral_model = spectral_model()
-        sph_kernel = CubicSplineKernel()
+        # particle-in-cell ignores the kernel (and warns otherwise):
+        sph_kernel = (
+            DiracDeltaKernel()
+            if isinstance(interpolant, module_interpolants.ParticleInCellInterpolant)
+            else CubicSplineKernel()
+        )
         m = Mochi(
             radiative_transfer=OpticallyThinRadiativeTransfer(),
             source=source,
