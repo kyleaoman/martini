@@ -27,7 +27,7 @@ from astropy.coordinates import (
     FK5,
 )
 from martini.__version__ import __version__
-from conftest import sps_sourcegen, TNG_SERVER_ERRORS
+from conftest import TNG_SERVER_ERRORS
 
 
 class TestSourceUtilities:
@@ -376,8 +376,8 @@ class TestSPHSource:
         source = SPHSource(
             distance=distance,
             h=0.0,
-            T_g=np.ones(5) * 1e4 * U.K,
-            mHI_g=np.ones(5) * 1e4 * U.Msun,
+            T_g=np.ones(6) * 1e4 * U.K,
+            mHI_g=np.ones(6) * 1e4 * U.Msun,
             xyz_g=U.Quantity(
                 np.vstack(
                     (
@@ -1177,7 +1177,7 @@ class TestCombinedSource:
         )
         assert combined_source.spectralcoords.radial_velocity.size == n1 + n2
 
-    def test_invalid_init(self, combined_source, s):
+    def test_invalid_init(self, combined_source, single_particle_source):
         """Check that invalid inputs are rejected."""
         with pytest.raises(ValueError, match="Pass a list of `SPHSource`"):
             CombinedSource(sources=[1])
@@ -1188,8 +1188,8 @@ class TestCombinedSource:
         with pytest.raises(ValueError, match="All sources must have the same"):
             CombinedSource(
                 sources=[
-                    sps_sourcegen(coordinate_frame=ICRS()),
-                    sps_sourcegen(coordinate_frame=FK5()),
+                    single_particle_source(coordinate_frame=ICRS()),
+                    single_particle_source(coordinate_frame=FK5()),
                 ]
             )
 
