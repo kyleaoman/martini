@@ -10,10 +10,14 @@ from martini.datacube import DataCube
 from martini.sources import SPHSource
 from martini.sph_kernels import _BaseSPHKernel
 from martini.spectral_models import _BaseSpectrum
-from typing import Callable
+from typing import TYPE_CHECKING
+from martini.mochi.interpolants import _BaseInterpolant
 from martini.mochi._dtypes import CELL_DTYPE as _CELL_DTYPE
 from martini._grid_search import Octree
-from martini.mochi.refinement import _octree_cells
+from martini.mochi.refinement import _octree_cells, _BaseRefinementStrategy
+
+if TYPE_CHECKING:
+    from martini.mochi.radiative_transfer import _BaseRadiativeTransfer
 
 
 def _distinct_nbytes(arrays: list[np.ndarray]) -> int:
@@ -451,7 +455,7 @@ class CellGrid:
         self,
         source: SPHSource,
         sph_kernel: _BaseSPHKernel,
-        interpolant: Callable,  # fill in arg & return types
+        interpolant: _BaseInterpolant,
         source_fields: tuple[str, ...] = (),
         **interpolant_kwargs: int | bool | float,
     ) -> None:
@@ -472,10 +476,12 @@ class CellGrid:
         sph_kernel : _BaseSPHKernel
             The module specifying the SPH kernel.
 
-        interpolant : Callable
+        interpolant : ~martini.mochi.interpolants._BaseInterpolant
             Function that interpolates the gas particle (or gas cell) properties onto the
-            grid. E.g. :func:`~martini.mochi.interpolants.sph` or
-            :func:`~martini.mochi.interpolants.mfm` found in the
+            grid, an instance of a subclass of
+            :class:`~martini.mochi.interpolants._BaseInterpolant`. E.g.
+            :class:`~martini.mochi.interpolants.SPHInterpolant` or
+            :class:`~martini.mochi.interpolants.MFMInterpolant` found in the
             :mod:`~martini.mochi.interpolants` module. It returns a tuple of two dicts:
             the interpolated HI densities (``"masses_HI"``) and velocities
             (``"velocities"``), and the interpolated ``extra_fields`` that it was given,
@@ -493,7 +499,7 @@ class CellGrid:
             raise RuntimeError(
                 "Initialize source skycoords before interpolating fields."
             )
-        fields, extra_fields = interpolant(
+        fields, extra_fields = interpolant.interpolate(
             positions=self.positions,
             smoothing_lengths=sph_kernel.sm_lengths,
             cell_grid=self,
@@ -515,7 +521,7 @@ class CellGrid:
         self,
         datacube: DataCube,
         spectral_model: _BaseSpectrum,
-        radiative_transfer: Callable,  # fill in arg & return types
+        radiative_transfer: "_BaseRadiativeTransfer",
         ncpu: int = 1,
         mem_allowance_GB: float = np.inf,
         **radiative_transfer_kwargs: bool,
@@ -534,14 +540,14 @@ class CellGrid:
         spectral_model : _BaseSpectrum
             Spectral model used to evaluate spectra.
 
-        radiative_transfer : Callable
-            Function that evaluates a mock spectral cube (of mass divided by distance
-            squared in each pixel-channel cell). E.g.
-            :func:`~martini.mochi.radiative_transfer.optically_thin`, can be found in the
-            :mod:`~martini.mochi.radiative_transfer` module. It is called with the cell
-            grid, ``datacube`` and ``spectral_model``, and the keyword arguments ``ncpu``,
-            the number of threads that it may use, and ``mem_allowance_GB``, the memory
-            that it may use (in GB).
+        radiative_transfer : ~martini.mochi.radiative_transfer._BaseRadiativeTransfer
+            Evaluates a mock spectral cube (of mass divided by distance squared in each
+            pixel-channel cell), e.g.
+            :class:`~martini.mochi.radiative_transfer.OpticallyThinRadiativeTransfer`.
+            Its ``radiative_transfer`` method is called with the cell grid, ``datacube``
+            and ``spectral_model``, and the keyword arguments ``ncpu``, the number of
+            threads that it may use, and ``mem_allowance_GB``, the memory that it may use
+            (in GB).
 
         ncpu : int, optional
             Number of threads passed to ``radiative_transfer``. A value of ``-1`` means
@@ -561,7 +567,7 @@ class CellGrid:
             mass contained in each pixel and channel, with each contribution divided by
             the square of its distance from the observer).
         """
-        return radiative_transfer(  # eventually store as state instead of returning?
+        return radiative_transfer.radiative_transfer(  # store as state instead?
             self,
             datacube,
             spectral_model,
@@ -628,7 +634,7 @@ class AdaptiveCellGrid(CellGrid):
         self,
         source: SPHSource,
         datacube: DataCube,
-        refinement_strategy: Callable[..., Octree | np.ndarray],
+        refinement_strategy: _BaseRefinementStrategy,
         ncpu: int = 1,
         mem_allowance_GB: float = np.inf,
     ) -> None:
@@ -645,12 +651,14 @@ class AdaptiveCellGrid(CellGrid):
         datacube : ~martini.datacube.DataCube
             The target data cube object for the spectral cube.
 
-        refinement_strategy : Callable
-            The method to decide and apply the refinement criterion. It is called with
-            the initial cells, and the particle positions and radii (smoothing ranges) in
-            pixels, and the keyword arguments ``ncpu``, the number of threads that it may
-            use, and ``mem_allowance_GB``, the memory that it may use (in GB). It returns
-            the refined cells, either as an
+        refinement_strategy : ~martini.mochi.refinement._BaseRefinementStrategy
+            Decides and applies the refinement criterion, e.g.
+            :class:`~martini.mochi.refinement.HalfParticleScaleRefinement`. Its
+            :meth:`~martini.mochi.refinement._BaseRefinementStrategy.refine_cell_grid` is
+            called with the initial cells, and the particle positions and radii
+            (smoothing ranges) in pixels, and the keyword arguments ``ncpu``, the number
+            of threads that it may use, and ``mem_allowance_GB``, the memory that it may
+            use (in GB). It returns the refined cells, either as an
             :class:`~martini._grid_search.Octree` (as the strategies in
             :mod:`~martini.mochi.refinement` do), which is then reused to search the
             cells, or as an array like ``initial_cells``, from which a tree is built when
@@ -663,7 +671,7 @@ class AdaptiveCellGrid(CellGrid):
         mem_allowance_GB : float, optional
             Memory allowance passed to ``refinement_strategy``, in GB.
         """
-        refined = refinement_strategy(
+        refined = refinement_strategy.refine_cell_grid(
             self.initial_cells,
             self.positions.to_value(U.pix),
             self.radii.to_value(U.pix),

@@ -17,19 +17,16 @@ from martini.mochi.mochi import AdaptiveCellGrid, CellGrid
 from martini.mochi.cell_grid import _distinct_nbytes
 from martini.mochi import interpolants as module_interpolants
 from martini.mochi import refinement
-from martini.mochi import radiative_transfer as module_radiative_transfer
 from martini.mochi._dtypes import CELL_DTYPE
 from martini._grid_search import Octree
-from martini.mochi.radiative_transfer import (
-    optically_thin,
-    _los_overlap,
-    _cell_pixel_overlaps,
-    _radiative_transfer_mem_estimate,
-    calculate_field_spectrum,
-)
+from martini.mochi.radiative_transfer import OpticallyThinRadiativeTransfer
+from collections.abc import Iterable
+from scipy.spatial import KDTree, distance
+from martini.sph_kernels import _BaseSPHKernel
 import pytest
 import numpy as np
 import itertools
+import re
 import functools
 import warnings
 from types import SimpleNamespace
@@ -42,18 +39,213 @@ from test_martini import (
 )
 from test_sph_kernels import simple_kernels
 
+
+class ManualSPHInterpolant(module_interpolants._BaseInterpolant):
+    """
+    Interpolate particle properties onto the cell grid with explicit SPH sums.
+
+    Slow, used for testing.
+
+    See :meth:`interpolate`.
+    """
+
+    name = "manual_sph"
+
+    def check_kernel(self, sph_kernel: _BaseSPHKernel) -> None:
+        """
+        Reject a Dirac-delta kernel, which cannot be sampled at the cell centres.
+
+        Parameters
+        ----------
+        sph_kernel : _BaseSPHKernel
+            The SPH kernel.
+
+        Raises
+        ------
+        ValueError
+            If the kernel is a :class:`~martini.sph_kernels.DiracDeltaKernel`.
+        """
+        if isinstance(sph_kernel, DiracDeltaKernel):
+            raise ValueError(
+                "The manual_sph interpolant cannot sample a DiracDeltaKernel, use "
+                "SPHInterpolant (or MFMInterpolant, ParticleInCellInterpolant, "
+                "VoronoiMeshInterpolant)."
+            )
+
+    def interpolate(
+        self,
+        positions: U.Quantity[U.pix],
+        velocities: U.Quantity[U.km / U.s],
+        smoothing_lengths: U.Quantity[U.pix],
+        masses_HI: U.Quantity[U.Msun],
+        extra_fields: dict[str, U.Quantity],
+        masses: U.Quantity[U.Msun],
+        kernel: _BaseSPHKernel,
+        cell_grid: "CellGrid",
+        **kwargs: int,
+    ) -> tuple[dict[str, U.Quantity], dict[str, U.Quantity]]:
+        """
+        Compute the interpolated fields using SPH interpolation.
+
+        Different SPH schemes have different definitions for velocity interpolation. This
+        interpolant assumes that the conserved quantities are interpolated. This SPH
+        interpolant serves for testing purposes and writes the equations out explicitely.
+        Consequently, it is slow but safe.
+
+        Parameters
+        ----------
+        positions : ~astropy.units.Quantity
+            Particle positions with units of pixels.
+
+        velocities : ~astropy.units.Quantity
+            Particle radial velocities with dimensions of speed.
+
+        smoothing_lengths : ~astropy.units.Quantity
+            Particle smoothing lengths with units of pixels.
+
+        masses_HI : ~astropy.units.Quantity
+            Particle HI masses with dimensions of mass.
+
+        extra_fields : dict
+            Further particle properties to interpolate onto the cells (e.g. temperatures),
+            by name. They are interpolated as mass-weighted means, and returned under the
+            same names and with the same units.
+
+        masses : ~astropy.units.Quantity
+            Particle masses with dimensions of mass.
+
+        kernel : _BaseSPHKernel
+            The SPH kernel, evaluated with
+            :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`. Its ``size_in_fwhm``
+            gives the radii of compact support in units of ``smoothing_lengths``.
+
+        cell_grid : ~martini.mochi.cell_grid.CellGrid
+            The grid of cells onto which to interpolate fields. Its ``field_positions``
+            (cell centres, with units of pixels), ``field_volumes`` (rectilinear cell
+            volumes, with units of pixels cubed) and ``field_distortion_corrections``
+            (dimensionless spherical distortion corrections to the volumes) are used.
+
+        **kwargs : dict
+            Further options from :class:`~martini.mochi.mochi.Mochi`, unused.
+
+        Returns
+        -------
+        fields : dict
+            The interpolated HI densities (``"masses_HI"``) and velocities
+            (``"velocities"``).
+
+        extra_fields : dict
+            The interpolated ``extra_fields``, under the same names and with the same
+            units.
+        """
+        field_positions = cell_grid.field_positions
+        d_volume = cell_grid.field_volumes
+        distortion_corrections = cell_grid.field_distortion_corrections
+        masses *= U.dimensionless_unscaled
+        n_part, n_dim = positions.shape
+        if velocities.ndim != 1:
+            # more than one dimension of velocity is given, use radial velocity
+            velocities = velocities[:, 0]
+        n_pos = len(field_positions)
+        if not isinstance(d_volume, Iterable):
+            d_volume = np.ones(n_pos) * d_volume
+        if not isinstance(distortion_corrections, Iterable):
+            distortion_corrections = np.ones(n_pos) * distortion_corrections
+        assert kernel.size_in_fwhm is not None
+        support_radii = smoothing_lengths * np.asarray(kernel.size_in_fwhm)
+        slices = KDTree(field_positions).query_ball_point(positions, support_radii)
+        field_masses_HI = np.zeros(n_pos) * masses_HI.unit / d_volume.unit
+        field_masses = np.zeros(n_pos) * masses.unit / d_volume.unit
+        field_velocities = (
+            np.zeros(n_pos) * velocities.unit * masses.unit / d_volume.unit
+        )
+        field_extras = {
+            name: np.zeros(n_pos) * field.unit * masses.unit / d_volume.unit
+            for name, field in extra_fields.items()
+        }
+        for i in range(n_part):
+            particle_kernel = self._eval_kernel(
+                field_positions[slices[i]],
+                positions[i].reshape((1, n_dim)),
+                smoothing_lengths[i],
+                kernel,
+            )[:, 0]
+            field_masses[slices[i]] += particle_kernel * masses[i]
+            field_masses_HI[slices[i]] += particle_kernel * masses_HI[i]
+            field_velocities[slices[i]] += (
+                particle_kernel * velocities[i] * masses[i]
+            )  # quantity of movement is conserved
+            for name, field in extra_fields.items():
+                field_extras[name][slices[i]] += particle_kernel * field[i] * masses[i]
+        del slices
+        kernel_slice = field_masses != 0
+        final_velocities = np.zeros(n_pos) * velocities.unit
+        final_velocities[kernel_slice] = (
+            field_velocities[kernel_slice] / field_masses[kernel_slice]
+        )
+        final_extras = {}
+        for name, field in extra_fields.items():
+            final_extras[name] = np.zeros(n_pos) * field.unit
+            final_extras[name][kernel_slice] = (
+                field_extras[name][kernel_slice] / field_masses[kernel_slice]
+            )
+        # SPH kernels are normalized in pixel coordinates, convert density to be per unit
+        # corrected volume:
+        field_masses_HI /= distortion_corrections
+        return {
+            "velocities": final_velocities,
+            "masses_HI": field_masses_HI,
+        }, final_extras
+
+    @staticmethod
+    def _eval_kernel(
+        x_eval: U.Quantity[U.pix],
+        x_particle: U.Quantity[U.pix],
+        h: U.Quantity[U.pix],
+        kernel: _BaseSPHKernel,
+    ) -> U.Quantity[U.pix**-3]:
+        """
+        Evaluate the kernel.
+
+        Parameters
+        ----------
+        x_eval : ~astropy.units.Quantity[]
+            Positions at which to evaluate kernel, with units of pixels.
+        x_particle : ~astropy.units.Quantity
+            Positions of particles for which to evaluate kernel, with units of pixels.
+        h : ~astropy.units.Quantity
+            Particle smoothing lengths (FWHM), with units of pixels.
+        kernel : _BaseSPHKernel
+            The SPH kernel, evaluated with
+            :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            Evaluated kernel at ``x_eval`` for particles at positions ``x_particle`` with
+            smoothing lengths ``h``. Expected units of ``pixels**-3``.
+        """
+        r = distance.cdist(x_eval.to_value(h.unit), x_particle.to_value(h.unit))
+        # Adaptive kernels evaluate only their preferred kernel, see _preferred_kernel.
+        return kernel.eval_kernel(r, h.to_value(h.unit)) * h.unit**-3
+
+
 interpolants = (
-    module_interpolants.sph,
-    module_interpolants.mfm,
-    module_interpolants.voronoi_mesh,
-    module_interpolants.manual_sph,
-    module_interpolants.particle_in_cell,
+    module_interpolants.SPHInterpolant(),
+    module_interpolants.MFMInterpolant(),
+    module_interpolants.VoronoiMeshInterpolant(),
+    ManualSPHInterpolant(),
+    module_interpolants.ParticleInCellInterpolant(),
 )
 refinement_strategies = (
-    refinement.refine_grid_to_half_particle_scale,
-    refinement.refine_grid_to_single_occupancy,
+    refinement.HalfParticleScaleRefinement,
+    refinement.SingleOccupancyRefinement,
 )
-interpolant_ids = ("sph", "mfm", "voronoi_mesh", "manual_sph", "particle_in_cell")
+interpolant_ids = tuple(map(str, interpolants))
+interpolant_classes = {
+    "sph": module_interpolants.SPHInterpolant,
+    "mfm": module_interpolants.MFMInterpolant,
+}
 spectral_models = (GaussianSpectrum, DiracDeltaSpectrum)
 
 
@@ -84,6 +276,115 @@ class _ArbitraryCellGrid(CellGrid):
         """
         return Octree(
             self.field_positions.to_value(U.pix), self.field_sizes.to_value(U.pix)
+        )
+
+
+class _UnrefinedRefinement(refinement._BaseRefinementStrategy):
+    """A refinement strategy leaving the initial cells unrefined, for tests."""
+
+    name = "unrefined"
+
+    def refine_cell_grid(self, cells, positions, radii, **kwargs):
+        """
+        Return the initial cells.
+
+        Parameters
+        ----------
+        cells : ~numpy.ndarray
+            The initial cells.
+
+        positions : ~numpy.ndarray
+            Particle positions (unused).
+
+        radii : ~numpy.ndarray
+            Particle radii (unused).
+
+        **kwargs : dict
+            Further options (unused).
+
+        Returns
+        -------
+        ~numpy.ndarray
+            The initial cells.
+        """
+        return cells
+
+
+class _AroundPointsRefinement(refinement.SingleOccupancyRefinement):
+    """
+    Refine around given points instead of the particles, for tests.
+
+    Parameters
+    ----------
+    points : ~numpy.ndarray
+        The points to refine around, in pixels, shape ``(N, 3)``.
+
+    stop_iter : int, optional
+        Maximum recursive splitting depth.
+    """
+
+    name = "around_points"
+
+    def __init__(self, points, stop_iter=8):
+        super().__init__(stop_iter=stop_iter)
+        self.points = points
+
+    def refine_cell_grid(self, cells, positions, radii=None, **kwargs):
+        """
+        Refine to single occupancy of the points.
+
+        Parameters
+        ----------
+        cells : ~numpy.ndarray
+            The initial cells.
+
+        positions : ~numpy.ndarray
+            Particle positions (unused, the points are used instead).
+
+        radii : ~numpy.ndarray, optional
+            Particle radii (unused).
+
+        **kwargs : dict
+            Further options of the refinement.
+
+        Returns
+        -------
+        ~martini._grid_search.Octree
+            The tree of the refined cells.
+        """
+        return super().refine_cell_grid(cells, self.points, **kwargs)
+
+
+class _CellsArrayRefinement(refinement.HalfParticleScaleRefinement):
+    """Refine to the half particle scale, returning cells instead of a tree, for tests."""
+
+    name = "cells_array"
+
+    def refine_cell_grid(self, cells, positions, radii, **kwargs):
+        """
+        Refine, returning the cells as an array.
+
+        Parameters
+        ----------
+        cells : ~numpy.ndarray
+            The initial cells.
+
+        positions : ~numpy.ndarray
+            Particle positions.
+
+        radii : ~numpy.ndarray
+            Particle radii.
+
+        **kwargs : dict
+            Further options of the refinement.
+
+        Returns
+        -------
+        ~numpy.ndarray
+            The refined cells.
+        """
+        return refinement._octree_cells(
+            super().refine_cell_grid(cells, positions, radii, **kwargs)
         )
 
 
@@ -257,7 +558,9 @@ class TestAdaptiveCellGridUtils:
         cells = np.array([(0, 0, 0, 1)], dtype=CELL_DTYPE)
         positions = np.array([[0.5, 0.5, 0.5]])
         radii = [None]  # Should not be needed for this
-        result = refinement.refine_grid_to_single_occupancy(cells, positions, radii)
+        result = refinement.SingleOccupancyRefinement().refine_cell_grid(
+            cells, positions, radii
+        )
         assert np.all(cells == refinement._octree_cells(result))
 
     def test_refine_grid_to_particle_scale(self):
@@ -270,15 +573,17 @@ class TestAdaptiveCellGridUtils:
             ]
         )
         radii = np.array([10, 0.1])
-        result = refinement.refine_grid_to_half_particle_scale(cells, positions, radii)
+        result = refinement.HalfParticleScaleRefinement().refine_cell_grid(
+            cells, positions, radii
+        )
         assert np.all(cells == refinement._octree_cells(result))
 
     @pytest.mark.parametrize("stop_iter", (0, 1, 4))
     @pytest.mark.parametrize(
         "strategy, keep, max_count",
         (
-            (refinement.refine_grid_to_half_particle_scale, _keep_half_scale, 0),
-            (refinement.refine_grid_to_single_occupancy, _keep_occupancy, 2),
+            (refinement.HalfParticleScaleRefinement, _keep_half_scale, 0),
+            (refinement.SingleOccupancyRefinement, _keep_occupancy, 2),
         ),
     )
     @pytest.mark.parametrize("clustered", (False, True))
@@ -296,7 +601,9 @@ class TestAdaptiveCellGridUtils:
             positions[:100] = rng.normal(extent / 2, extent / 10, (100, 3))
             positions[:5] = np.round(positions[:5]) - 0.5  # on cell corners
         radii = rng.uniform(0.05, 2, 200) ** 2
-        tree = strategy(cells, positions, radii, stop_iter, ncpu=ncpu)
+        tree = strategy(stop_iter=stop_iter).refine_cell_grid(
+            cells, positions, radii, ncpu=ncpu
+        )
         refined = refinement._octree_cells(tree)
         assert set(map(tuple, refined.tolist())) == _reference_refinement(
             cells, positions, radii, keep, max_count, stop_iter
@@ -317,7 +624,7 @@ class TestAdaptiveCellGridUtils:
         rng = np.random.default_rng(1)
         positions = rng.normal((3, 4, 2), 1.0, (100, 3))
         radii = rng.uniform(0.1, 1.5, 100)
-        tree = strategy(cells, positions, radii, 4)
+        tree = strategy(stop_iter=4).refine_cell_grid(cells, positions, radii)
         assert tree._octree.depth > 0  # cells were refined
         rebuilt = Octree(tree.cell_centres, tree.cell_sizes)
         coords = rng.uniform(-1.5, 8.5, (300, 3))
@@ -343,7 +650,9 @@ class TestAdaptiveCellGridUtils:
         rng = np.random.default_rng(2)
         positions = rng.uniform(-0.5, 2.5, (50, 3))
         radii = rng.uniform(0.05, 1.0, 50)
-        tree = refinement.refine_grid_to_half_particle_scale(cells, positions, radii, 3)
+        tree = refinement.HalfParticleScaleRefinement(stop_iter=3).refine_cell_grid(
+            cells, positions, radii
+        )
         assert set(map(tuple, refinement._octree_cells(tree).tolist())) == (
             _reference_refinement(cells, positions, radii, _keep_half_scale, 0, 3)
         )
@@ -351,7 +660,7 @@ class TestAdaptiveCellGridUtils:
     def test_no_particles(self):
         """Check that cells are not refined without particles."""
         cells = _initial_cells((2, 2, 2), 1.0)
-        tree = refinement.refine_grid_to_half_particle_scale(
+        tree = refinement.HalfParticleScaleRefinement().refine_cell_grid(
             cells, np.empty((0, 3)), np.empty(0)
         )
         assert np.array_equal(refinement._octree_cells(tree), cells)
@@ -370,24 +679,30 @@ class TestAdaptiveCellGridUtils:
         positions = rng.normal((3, 4, 2), 1.0, (100, 3))
         radii = rng.uniform(0.1, 1.5, 100)
         estimates = []
-        estimate = refinement._refinement_mem_estimate
+        estimate = refinement._CompiledRefinement._refinement_mem_estimate
 
         def record_estimate(*args):
             estimates.append(estimate(*args))
             return estimates[-1]
 
-        monkeypatch.setattr(refinement, "_refinement_mem_estimate", record_estimate)
-        tree = strategy(cells, positions, radii, 4)
+        monkeypatch.setattr(
+            refinement._CompiledRefinement,
+            "_refinement_mem_estimate",
+            staticmethod(record_estimate),
+        )
+        tree = strategy(stop_iter=4).refine_cell_grid(cells, positions, radii)
         depth = tree._octree.depth
         assert len(estimates) == depth  # once per level built below the initial cells
         assert np.all(np.diff(estimates) > 0)
-        fitting = strategy(cells, positions, radii, 4, mem_allowance_GB=max(estimates))
+        fitting = strategy(stop_iter=4).refine_cell_grid(
+            cells, positions, radii, mem_allowance_GB=max(estimates)
+        )
         assert np.array_equal(
             refinement._octree_cells(fitting), refinement._octree_cells(tree)
         )
         with pytest.raises(RuntimeError, match=f"to refine to depth {depth} "):
-            strategy(
-                cells, positions, radii, 4, mem_allowance_GB=0.999 * max(estimates)
+            strategy(stop_iter=4).refine_cell_grid(
+                cells, positions, radii, mem_allowance_GB=0.999 * max(estimates)
             )
 
     @pytest.mark.parametrize(
@@ -411,7 +726,7 @@ class TestAdaptiveCellGridUtils:
         else:
             cells = cells[:0]
         with pytest.raises(ValueError, match=message):
-            refinement.refine_grid_to_half_particle_scale(
+            refinement.HalfParticleScaleRefinement().refine_cell_grid(
                 cells, np.zeros((1, 3)), np.ones(1)
             )
 
@@ -497,7 +812,7 @@ class TestAdaptiveCellGrid:
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube, AdaptiveCellGrid)
         grid.eval_grid_refinement(
-            source, datacube, refinement.refine_grid_to_half_particle_scale
+            source, datacube, refinement.HalfParticleScaleRefinement()
         )
         assert grid.adaptive_cells.dtype == CELL_DTYPE
 
@@ -522,7 +837,7 @@ class TestAdaptiveCellGrid:
         assert grid.initial_cells is grid.cells
         assert grid._mem_usage_GB() * 1024**3 == sum(a.nbytes for a in initial)
         grid.eval_grid_refinement(
-            source, datacube, refinement.refine_grid_to_half_particle_scale
+            source, datacube, refinement.HalfParticleScaleRefinement()
         )
         refined = [
             grid.adaptive_cells,
@@ -538,7 +853,9 @@ class TestAdaptiveCellGrid:
         assert grid._mem_usage_GB() * 1024**3 == sum(
             a.nbytes for a in initial + refined
         )
-        grid.interpolate_fields(source, sph_kernel, module_interpolants.sph)
+        grid.interpolate_fields(
+            source, sph_kernel, module_interpolants.SPHInterpolant()
+        )
         fields = list(grid.interpolated_fields.values())
         assert grid._mem_usage_GB() * 1024**3 == sum(
             a.nbytes for a in initial + refined + fields
@@ -582,42 +899,6 @@ class TestAdaptiveCellGrid:
             built.append(self)
             init(self, *args)
 
-        def cells_strategy(cells, positions, radii, ncpu=1, mem_allowance_GB=np.inf):
-            """
-            Refine cells, returning them as an array.
-
-            Parameters
-            ----------
-            cells : ~numpy.ndarray
-                The initial cells.
-
-            positions : ~numpy.ndarray
-                Particle positions.
-
-            radii : ~numpy.ndarray
-                Particle radii.
-
-            ncpu : int, optional
-                Number of threads.
-
-            mem_allowance_GB : float, optional
-                Memory allowance, in GB.
-
-            Returns
-            -------
-            ~numpy.ndarray
-                The refined cells.
-            """
-            return refinement._octree_cells(
-                refinement.refine_grid_to_half_particle_scale(
-                    cells,
-                    positions,
-                    radii,
-                    ncpu=ncpu,
-                    mem_allowance_GB=mem_allowance_GB,
-                )
-            )
-
         monkeypatch.setattr(Octree, "__init__", count_builds)
         trees = []
         for _ in range(2):
@@ -625,12 +906,15 @@ class TestAdaptiveCellGrid:
                 source,
                 datacube,
                 (
-                    refinement.refine_grid_to_half_particle_scale
+                    refinement.HalfParticleScaleRefinement()
                     if emits_tree
-                    else cells_strategy
+                    else _CellsArrayRefinement()
                 ),
             )
-            for interpolant in (module_interpolants.sph, module_interpolants.mfm):
+            for interpolant in (
+                module_interpolants.SPHInterpolant(),
+                module_interpolants.MFMInterpolant(),
+            ):
                 grid.interpolate_fields(source, sph_kernel, interpolant)
             assert grid.octree is grid.octree
             trees.append(grid.octree)
@@ -779,30 +1063,34 @@ class TestAdaptiveCellGrid:
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube)
 
-        def no_extra_fields(**kwargs):
-            """
-            Interpolate, then drop the extra fields.
+        class NoExtraFieldsInterpolant(module_interpolants.ParticleInCellInterpolant):
+            """An interpolant that leaves out the extra fields."""
 
-            Parameters
-            ----------
-            **kwargs : dict
-                Arguments of the interpolant.
+            def interpolate(self, **kwargs):
+                """
+                Interpolate, then drop the extra fields.
 
-            Returns
-            -------
-            tuple
-                The interpolated HI densities and velocities, and no extra fields.
-            """
-            fields, _ = module_interpolants.particle_in_cell(**kwargs)
-            return fields, {}
+                Parameters
+                ----------
+                **kwargs : dict
+                    Arguments of the interpolant.
+
+                Returns
+                -------
+                tuple
+                    The interpolated HI densities and velocities, and no extra fields.
+                """
+                fields, _ = super().interpolate(**kwargs)
+                return fields, {}
 
         with pytest.raises(ValueError, match="did not interpolate.*T_g"):
             grid.interpolate_fields(
-                source, sph_kernel, no_extra_fields, source_fields=("T_g",)
+                source, sph_kernel, NoExtraFieldsInterpolant(), source_fields=("T_g",)
             )
 
     @pytest.mark.parametrize(
-        "interpolant", (module_interpolants.sph, module_interpolants.mfm)
+        "interpolant",
+        (module_interpolants.SPHInterpolant(), module_interpolants.MFMInterpolant()),
     )
     # (3, 8, 8) cells of 4px cover the 12px LoS and 32x32px datacube exactly
     @pytest.mark.parametrize("grid_shape", (grid_shape, (3, 8, 8)))
@@ -873,7 +1161,10 @@ class TestAdaptiveCellGrid:
     )
     def test_los_overlap(self, lower, size, expected):
         """Check the fraction of a cell's extent along the LoS within the region."""
-        assert np.isclose(_los_overlap(lower, size, *self.los_region), expected)
+        assert np.isclose(
+            OpticallyThinRadiativeTransfer._los_overlap(lower, size, *self.los_region),
+            expected,
+        )
 
     @pytest.mark.parametrize(
         ("grid_kind", "layer_weights"),
@@ -908,9 +1199,7 @@ class TestAdaptiveCellGrid:
                 source, datacube, AdaptiveCellGrid, initial_cell_size=1
             )
             # leave the cells unrefined:
-            grid.eval_grid_refinement(
-                source, datacube, lambda cells, positions, radii, **kwargs: cells
-            )
+            grid.eval_grid_refinement(source, datacube, _UnrefinedRefinement())
             cells = grid.adaptive_cells
         else:
             grid_shape = {
@@ -930,9 +1219,13 @@ class TestAdaptiveCellGrid:
                 "velocities": np.ones(n_cells) * mid_channel.to(U.km / U.s),
             }
             grid.los_region = full_region
-            cube_full = optically_thin(grid, datacube, DiracDeltaSpectrum(), ncpu=ncpu)
+            cube_full = OpticallyThinRadiativeTransfer().radiative_transfer(
+                grid, datacube, DiracDeltaSpectrum(), ncpu=ncpu
+            )
             grid.los_region = self.los_region
-            cube = optically_thin(grid, datacube, DiracDeltaSpectrum(), ncpu=ncpu)
+            cube = OpticallyThinRadiativeTransfer().radiative_transfer(
+                grid, datacube, DiracDeltaSpectrum(), ncpu=ncpu
+            )
             assert cube_full.sum() > 0
             assert U.allclose(cube, weight * cube_full, atol=0 * cube_full.unit)
 
@@ -955,7 +1248,11 @@ class TestAdaptiveCellGrid:
                 "masses_HI": np.ones(n_cells) * U.Msun / U.pix**3,
                 "velocities": np.ones(n_cells) * mid_channel.to(U.km / U.s),
             }
-            cubes.append(optically_thin(grid, datacube, DiracDeltaSpectrum()))
+            cubes.append(
+                OpticallyThinRadiativeTransfer().radiative_transfer(
+                    grid, datacube, DiracDeltaSpectrum()
+                )
+            )
         assert cubes[0].shape == cubes[1].shape
         assert U.isclose(cubes[1].sum(), cubes[0].sum(), rtol=1e-3)
 
@@ -995,11 +1292,7 @@ class TestAdaptiveCellGrid:
         grid.eval_grid_refinement(
             source,
             datacube,
-            lambda cells, positions, radii, **kwargs: (
-                refinement.refine_grid_to_single_occupancy(
-                    cells, points, stop_iter=3, **kwargs
-                )
-            ),
+            _AroundPointsRefinement(points, stop_iter=3),
             ncpu=ncpu,
         )
         cells = grid.adaptive_cells
@@ -1034,7 +1327,7 @@ class TestAdaptiveCellGrid:
             mem_estimate, overhead, baseline = _rt_mem_estimate(cells, datacube)
             mem_allowance_GB = overhead + baseline + np.sum(mem_estimate) / 3
             with pytest.warns(RuntimeWarning, match="Processing in batches"):
-                cube = optically_thin(
+                cube = OpticallyThinRadiativeTransfer().radiative_transfer(
                     grid,
                     datacube,
                     spectral_model,
@@ -1042,9 +1335,11 @@ class TestAdaptiveCellGrid:
                     mem_allowance_GB=mem_allowance_GB,
                 )
         else:
-            cube = optically_thin(grid, datacube, spectral_model, ncpu=ncpu)
+            cube = OpticallyThinRadiativeTransfer().radiative_transfer(
+                grid, datacube, spectral_model, ncpu=ncpu
+            )
         # reference: add the spectrum of one cell at a time to the pixels it covers
-        field_spectra = calculate_field_spectrum(
+        field_spectra = OpticallyThinRadiativeTransfer.calculate_field_spectrum(
             grid,
             datacube,
             spectral_model,
@@ -1064,7 +1359,9 @@ class TestAdaptiveCellGrid:
                 cells["x"][i] < self.los_region[0]
                 or cells["x"][i] + cells["size"][i] > self.los_region[1]
             ):
-                weight = _los_overlap(cells["x"][i], cells["size"][i], *self.los_region)
+                weight = OpticallyThinRadiativeTransfer._los_overlap(
+                    cells["x"][i], cells["size"][i], *self.los_region
+                )
                 if weight == 0:
                     continue
             expected[:, begin[i, 0] : end[i, 0], begin[i, 1] : end[i, 1]] += (
@@ -1093,8 +1390,10 @@ class TestAdaptiveCellGrid:
             / U.s,
         }
         spectral_model = GaussianSpectrum()
-        cube = optically_thin(grid, datacube, spectral_model)
-        field_spectra = calculate_field_spectrum(
+        cube = OpticallyThinRadiativeTransfer().radiative_transfer(
+            grid, datacube, spectral_model
+        )
+        field_spectra = OpticallyThinRadiativeTransfer.calculate_field_spectrum(
             grid,
             datacube,
             spectral_model,
@@ -1102,7 +1401,7 @@ class TestAdaptiveCellGrid:
             grid.cell_distortion_corrections,
             grid.cell_distances,
         )
-        layer_weights = _los_overlap(
+        layer_weights = OpticallyThinRadiativeTransfer._los_overlap(
             grid.cells["x"].reshape(self.grid_shape)[:, 0, 0], 1.0, *self.los_region
         )
         expected = np.einsum(
@@ -1122,7 +1421,9 @@ class TestAdaptiveCellGrid:
         datacube = dc_zeros_basic
         grid = self._refined_grid(many_particle_source(), datacube)
         grid.los_region = (1e3, 2e3)
-        cube = optically_thin(grid, datacube, DiracDeltaSpectrum())
+        cube = OpticallyThinRadiativeTransfer().radiative_transfer(
+            grid, datacube, DiracDeltaSpectrum()
+        )
         assert cube.unit == U.Msun / U.Mpc**2
         assert cube.shape == (datacube.n_channels, *datacube.datacube_shape[1::-1])
         assert not cube.value.any()
@@ -1163,7 +1464,9 @@ class TestAdaptiveCellGrid:
         monkeypatch.setattr(
             spectral_model, "spectral_function", recording_spectral_function
         )
-        optically_thin(grid, datacube, spectral_model, ncpu=2)
+        OpticallyThinRadiativeTransfer().radiative_transfer(
+            grid, datacube, spectral_model, ncpu=2
+        )
         assert requested and all(ncpu == 2 for ncpu in requested[1:])
 
     def test_radiative_transfer_insufficient_memory(
@@ -1183,7 +1486,7 @@ class TestAdaptiveCellGrid:
                 pytest.warns(RuntimeWarning, match="Processing in batches"),
                 pytest.raises(RuntimeError, match="insufficient, even when cells"),
             ):
-                optically_thin(
+                OpticallyThinRadiativeTransfer().radiative_transfer(
                     grid,
                     datacube,
                     DiracDeltaSpectrum(),
@@ -1200,8 +1503,8 @@ class TestAdaptiveCellGrid:
         begin = np.array([[0, 0], [2, 4], [4, 4], [4, 4], [6, 2], [1, 1], [-2, 3]])
         size = np.array([2, 4, 1, 1, 2, 1, 4])
         end = begin + size[:, np.newaxis]
-        intersections, cell_indices, strides = _cell_pixel_overlaps(
-            begin, end, image_shape
+        intersections, cell_indices, strides = (
+            OpticallyThinRadiativeTransfer._cell_pixel_overlaps(begin, end, image_shape)
         )
         assert np.all(np.diff(cell_indices) > 0)
         n_hits = 0
@@ -1240,13 +1543,15 @@ class TestAdaptiveCellGrid:
             kwargs["mem_allowance_GB"] = overhead + baseline + np.sum(mem_estimate) / 3
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # batches
-            cube = optically_thin(grid, datacube, GaussianSpectrum(), **kwargs)
+            cube = OpticallyThinRadiativeTransfer().radiative_transfer(
+                grid, datacube, GaussianSpectrum(), **kwargs
+            )
             capsys.readouterr()
-            fallback = optically_thin(
+            fallback = OpticallyThinRadiativeTransfer().radiative_transfer(
                 grid, datacube, GaussianSpectrum(), compiled=False, **kwargs
             )
             assert capsys.readouterr().err == ""
-            with_bar = optically_thin(
+            with_bar = OpticallyThinRadiativeTransfer().radiative_transfer(
                 grid,
                 datacube,
                 GaussianSpectrum(),
@@ -1274,15 +1579,25 @@ class TestAdaptiveCellGrid:
         grid.interpolated_extra_fields = {
             "T_g": np.full(n_cells, temperature.value) * U.K
         }
-        thermal = optically_thin(grid, datacube, GaussianSpectrum(sigma="thermal"))
-        constant = optically_thin(grid, datacube, GaussianSpectrum(sigma=sigma))
+        thermal = OpticallyThinRadiativeTransfer().radiative_transfer(
+            grid, datacube, GaussianSpectrum(sigma="thermal")
+        )
+        constant = OpticallyThinRadiativeTransfer().radiative_transfer(
+            grid, datacube, GaussianSpectrum(sigma=sigma)
+        )
         assert U.allclose(thermal, constant, rtol=1e-12, atol=0 * thermal.unit)
         grid.interpolated_extra_fields = {"T_g": np.linspace(1e2, 1e5, n_cells) * U.K}
         assert not U.allclose(
-            optically_thin(grid, datacube, GaussianSpectrum(sigma="thermal")), thermal
+            OpticallyThinRadiativeTransfer().radiative_transfer(
+                grid, datacube, GaussianSpectrum(sigma="thermal")
+            ),
+            thermal,
         )
         assert np.array_equal(
-            optically_thin(grid, datacube, GaussianSpectrum(sigma=sigma)), constant
+            OpticallyThinRadiativeTransfer().radiative_transfer(
+                grid, datacube, GaussianSpectrum(sigma=sigma)
+            ),
+            constant,
         )
 
     def test_radiative_transfer_misaligned(self, many_particle_source, dc_zeros_basic):
@@ -1297,7 +1612,9 @@ class TestAdaptiveCellGrid:
             "velocities": np.zeros(n_cells) * U.km / U.s,
         }
         with pytest.raises(RuntimeError, match="not aligned with pixel grid"):
-            optically_thin(grid, datacube, DiracDeltaSpectrum())
+            OpticallyThinRadiativeTransfer().radiative_transfer(
+                grid, datacube, DiracDeltaSpectrum()
+            )
 
 
 def _rt_mem_estimate(cells, datacube):
@@ -1315,9 +1632,9 @@ def _rt_mem_estimate(cells, datacube):
     Returns
     -------
     tuple
-        See :func:`~martini.mochi.radiative_transfer._radiative_transfer_mem_estimate`.
+        See ``OpticallyThinRadiativeTransfer._radiative_transfer_mem_estimate``.
     """
-    return _radiative_transfer_mem_estimate(
+    return OpticallyThinRadiativeTransfer._radiative_transfer_mem_estimate(
         np.maximum(cells["size"], 1) ** 2,
         datacube.n_channels,
         8,
@@ -1456,6 +1773,138 @@ def _all_fields(result):
     return {**fields, **extra_fields}
 
 
+class TestComponentClasses:
+    """Check the interface of the pluggable components of Mochi."""
+
+    @pytest.mark.parametrize(
+        ("interpolant", "name"),
+        tuple(
+            zip(
+                interpolants,
+                ("sph", "mfm", "voronoi_mesh", "manual_sph", "particle_in_cell"),
+            )
+        ),
+    )
+    def test_names(self, interpolant, name):
+        """Check that interpolants are named by str and represented by repr."""
+        assert str(interpolant) == name
+        assert repr(interpolant) == f"{type(interpolant).__name__}()"
+
+    def test_check_kernel(self):
+        """Check the kernels that interpolants reject or warn about."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no warnings for the usual kernels
+            for interpolant in interpolants:
+                if not isinstance(
+                    interpolant, module_interpolants.ParticleInCellInterpolant
+                ):
+                    interpolant.check_kernel(CubicSplineKernel())
+            module_interpolants.ParticleInCellInterpolant().check_kernel(
+                DiracDeltaKernel()
+            )
+        with pytest.warns(UserWarning, match="ignores the SPH kernel"):
+            module_interpolants.ParticleInCellInterpolant().check_kernel(
+                CubicSplineKernel()
+            )
+        with pytest.raises(ValueError, match="cannot sample a DiracDeltaKernel"):
+            ManualSPHInterpolant().check_kernel(DiracDeltaKernel())
+
+    @pytest.mark.parametrize(
+        ("component", "name", "representation"),
+        (
+            (OpticallyThinRadiativeTransfer(), "optically_thin", None),
+            (
+                refinement.HalfParticleScaleRefinement(),
+                "half_particle_scale",
+                "HalfParticleScaleRefinement(stop_iter=8)",
+            ),
+            (
+                refinement.SingleOccupancyRefinement(stop_iter=3),
+                "single_occupancy",
+                "SingleOccupancyRefinement(stop_iter=3)",
+            ),
+        ),
+    )
+    def test_component_names(self, component, name, representation):
+        """Check that radiative transfers and refinement strategies are named."""
+        assert str(component) == name
+        if representation is None:
+            representation = f"{type(component).__name__}()"
+        assert repr(component) == representation
+
+    @staticmethod
+    def _mochi_kwargs(many_particle_source):
+        """
+        Make the arguments of a valid Mochi object.
+
+        Parameters
+        ----------
+        many_particle_source : ~collections.abc.Callable
+            The ``many_particle_source`` fixture.
+
+        Returns
+        -------
+        dict
+            The arguments.
+        """
+        return dict(
+            source=many_particle_source(),
+            datacube=DataCube(
+                n_px_x=16,
+                n_px_y=16,
+                n_channels=16,
+                px_size=15 * U.arcsec,
+                channel_width=4 * U.km / U.s,
+                spectral_centre=210 * U.km / U.s,
+            ),
+            sph_kernel=CubicSplineKernel(),
+            spectral_model=DiracDeltaSpectrum(),
+            los_depth=2 * U.kpc,
+            interpolant=module_interpolants.SPHInterpolant(),
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
+        )
+
+    @pytest.mark.parametrize(
+        ("argument", "base"),
+        (
+            ("interpolant", "_BaseInterpolant"),
+            ("radiative_transfer", "_BaseRadiativeTransfer"),
+            ("refinement_strategy", "_BaseRefinementStrategy"),
+        ),
+    )
+    def test_mochi_requires_classes(self, many_particle_source, argument, base):
+        """Check that Mochi rejects a plain function in place of a component class."""
+        kwargs = self._mochi_kwargs(many_particle_source)
+        Mochi(**kwargs)  # valid as given
+        kwargs = self._mochi_kwargs(many_particle_source)
+
+        def function(*args, **func_kwargs):
+            """
+            Stand in for a component, as a plain function.
+
+            Parameters
+            ----------
+            *args : tuple
+                Arguments (unused).
+
+            **func_kwargs : dict
+                Keyword arguments (unused).
+            """
+
+        kwargs[argument] = function
+        with pytest.raises(TypeError, match=f"subclass of.*{base}"):
+            Mochi(**kwargs)
+
+    @pytest.mark.parametrize("argument", ("radiative_transfer", "refinement_strategy"))
+    def test_mochi_requires_components(self, many_particle_source, argument):
+        """Check that the radiative transfer and refinement strategy have no defaults."""
+        kwargs = self._mochi_kwargs(many_particle_source)
+        del kwargs[argument]
+        with pytest.raises(TypeError, match=argument):
+            Mochi(**kwargs)
+
+
 class TestKernelInterpolation:
     """Test interpolation onto cells with SPH kernels (compiled and numpy)."""
 
@@ -1472,7 +1921,7 @@ class TestKernelInterpolation:
         k.sm_lengths = particles["smoothing_lengths"]
         results = [
             _all_fields(
-                getattr(module_interpolants, interpolant)(
+                interpolant_classes[interpolant]().interpolate(
                     **particles, kernel=k, cell_grid=cell_grid, compiled=compiled
                 )
             )
@@ -1497,12 +1946,12 @@ class TestKernelInterpolation:
         k = DiracDeltaKernel()
         k.sm_lengths = particles["smoothing_lengths"]
         result = _all_fields(
-            getattr(module_interpolants, interpolant)(
+            interpolant_classes[interpolant]().interpolate(
                 **particles, kernel=k, cell_grid=cell_grid, compiled=compiled
             )
         )
         expected = _all_fields(
-            module_interpolants.particle_in_cell(
+            module_interpolants.ParticleInCellInterpolant().interpolate(
                 **particles, kernel=k, cell_grid=cell_grid
             )
         )
@@ -1527,7 +1976,7 @@ class TestKernelInterpolation:
         k = _CubicSplineKernel()
         k.sm_lengths = particles["smoothing_lengths"]
         result = _all_fields(
-            getattr(module_interpolants, interpolant)(
+            interpolant_classes[interpolant]().interpolate(
                 **particles, kernel=k, cell_grid=cell_grid, compiled=compiled
             )
         )
@@ -1556,7 +2005,9 @@ class TestKernelInterpolation:
             {"constant": np.full(n, 3.0) * U.s},
         ):
             particles["extra_fields"] = extra_fields
-            fields, result = interpolant(**particles, kernel=k, cell_grid=cell_grid)
+            fields, result = interpolant.interpolate(
+                **particles, kernel=k, cell_grid=cell_grid
+            )
             assert set(fields) == {"masses_HI", "velocities"}
             assert set(result) == set(extra_fields)
             for name, field in extra_fields.items():
@@ -1579,7 +2030,7 @@ class TestKernelInterpolation:
         k.sm_lengths = particles["smoothing_lengths"]
         results = [
             _all_fields(
-                getattr(module_interpolants, interpolant)(
+                interpolant_classes[interpolant]().interpolate(
                     **particles, kernel=k, cell_grid=cell_grid, ncpu=ncpu
                 )
             )
@@ -1615,7 +2066,7 @@ class TestKernelInterpolation:
             k._rescale = np.array([k.kernels[kernel_index]._rescale])
             k.size_in_fwhm = np.array([k.kernels[kernel_index].size_in_fwhm])
             results.append(
-                module_interpolants.sph(
+                module_interpolants.SPHInterpolant().interpolate(
                     **particles, kernel=k, cell_grid=cell_grid, compiled=compiled
                 )
             )
@@ -1633,11 +2084,11 @@ class TestKernelInterpolation:
         k = CustomKernel()
         k.sm_lengths = particles["smoothing_lengths"]
         with pytest.raises(ValueError, match="has no compiled kernel"):
-            module_interpolants.sph(
+            module_interpolants.SPHInterpolant().interpolate(
                 **particles, kernel=k, cell_grid=_uniform_test_grid(), compiled=True
             )
         # the numpy implementation needs no compiled kernel:
-        module_interpolants.sph(
+        module_interpolants.SPHInterpolant().interpolate(
             **particles, kernel=k, cell_grid=_uniform_test_grid(), compiled=False
         )
 
@@ -1651,15 +2102,17 @@ class TestKernelInterpolation:
         k = _CubicSplineKernel()
         k.sm_lengths = particles["smoothing_lengths"]
         kwargs = dict(**particles, kernel=k, cell_grid=cell_grid, compiled=compiled)
-        interp = getattr(module_interpolants, interpolant)
-        single = _all_fields(interp(**kwargs))
+        interp = interpolant_classes[interpolant]()
+        single = _all_fields(interp.interpolate(**kwargs))
         per_particle, per_batch, fixed, planned = _batching_estimate(
             monkeypatch, interp, **kwargs
         )
         # room for about a quarter of the particles in each batch:
         allowance = fixed + per_batch + max(per_particle.max(), per_particle.sum() / 4)
         with pytest.warns(RuntimeWarning, match="Processing in batches"):
-            batched = _all_fields(interp(**kwargs, mem_allowance_GB=allowance))
+            batched = _all_fields(
+                interp.interpolate(**kwargs, mem_allowance_GB=allowance)
+            )
         segments = planned[0]
         assert len(segments) > 2
         assert segments[0].start == 0 and segments[-1].stop == len(per_particle)
@@ -1672,7 +2125,7 @@ class TestKernelInterpolation:
             )
         # particles are cut off by the edge of the grid (MFM corrects their volumes):
         assert np.any(
-            module_interpolants._get_out_of_bound_particles(
+            module_interpolants._ScatterInterpolant._get_out_of_bound_particles(
                 particles["positions"],
                 particles["smoothing_lengths"] * k.size_in_fwhm,
                 cell_grid.field_positions,
@@ -1690,7 +2143,7 @@ class TestKernelInterpolation:
         k = _CubicSplineKernel()
         k.sm_lengths = particles["smoothing_lengths"]
         fields = _all_fields(
-            getattr(module_interpolants, interpolant)(
+            interpolant_classes[interpolant]().interpolate(
                 **particles, kernel=k, cell_grid=cell_grid, compiled=compiled
             )
         )
@@ -1706,7 +2159,7 @@ class TestKernelInterpolation:
         k.sm_lengths = particles["smoothing_lengths"]
         kwargs = dict(**particles, kernel=k, cell_grid=cell_grid)
         per_particle, per_batch, fixed, _ = _batching_estimate(
-            monkeypatch, module_interpolants.mfm, **kwargs
+            monkeypatch, module_interpolants.MFMInterpolant(), **kwargs
         )
         # too small for the cells, then for the particle with the most pairs:
         for allowance in (fixed, fixed + per_batch + per_particle.max() / 2):
@@ -1714,7 +2167,9 @@ class TestKernelInterpolation:
                 pytest.warns(RuntimeWarning, match="Processing in batches"),
                 pytest.raises(RuntimeError, match="insufficient, even when"),
             ):
-                module_interpolants.mfm(**kwargs, mem_allowance_GB=allowance)
+                module_interpolants.MFMInterpolant().interpolate(
+                    **kwargs, mem_allowance_GB=allowance
+                )
 
 
 def _batching_estimate(monkeypatch, interpolant, **kwargs):
@@ -1726,9 +2181,9 @@ def _batching_estimate(monkeypatch, interpolant, **kwargs):
     monkeypatch : ~pytest.MonkeyPatch
         Used to record the batches planned by later calls.
 
-    interpolant : Callable
-        The interpolant (:func:`~martini.mochi.interpolants.sph` or
-        :func:`~martini.mochi.interpolants.mfm`).
+    interpolant : ~martini.mochi.interpolants._BaseInterpolant
+        The interpolant (:class:`~martini.mochi.interpolants.SPHInterpolant` or
+        :class:`~martini.mochi.interpolants.MFMInterpolant`).
 
     **kwargs : dict
         Keyword arguments for the interpolant.
@@ -1738,11 +2193,11 @@ def _batching_estimate(monkeypatch, interpolant, **kwargs):
     tuple
         The memory estimate for each particle, the fixed memory per batch and the
         memory needed regardless of batching (see
-        :func:`~martini.mochi.interpolants._scatter_mem_estimate`), and the list that
-        records the batches planned by later calls.
+        :meth:`~martini.mochi.interpolants._ScatterInterpolant._scatter_mem_estimate`),
+        and the list that records the batches planned by later calls.
     """
     estimates, planned = [], []
-    estimate = module_interpolants._scatter_mem_estimate
+    estimate = module_interpolants._ScatterInterpolant._scatter_mem_estimate
     plan = module_interpolants._plan_segments
 
     def record_estimate(*args):
@@ -1752,7 +2207,8 @@ def _batching_estimate(monkeypatch, interpolant, **kwargs):
         Parameters
         ----------
         *args : tuple
-            Arguments of :func:`~martini.mochi.interpolants._scatter_mem_estimate`.
+            Arguments of
+            :meth:`~martini.mochi.interpolants._ScatterInterpolant._scatter_mem_estimate`.
 
         Returns
         -------
@@ -1779,9 +2235,13 @@ def _batching_estimate(monkeypatch, interpolant, **kwargs):
         planned.append(plan(*args))
         return planned[-1]
 
-    monkeypatch.setattr(module_interpolants, "_scatter_mem_estimate", record_estimate)
+    monkeypatch.setattr(
+        module_interpolants._ScatterInterpolant,
+        "_scatter_mem_estimate",
+        staticmethod(record_estimate),
+    )
     monkeypatch.setattr(module_interpolants, "_plan_segments", record_plan)
-    interpolant(**kwargs, mem_allowance_GB=np.inf)
+    interpolant.interpolate(**kwargs, mem_allowance_GB=np.inf)
     assert len(planned) == 0  # all at once
     return estimates[0] + (planned,)
 
@@ -1809,7 +2269,9 @@ class TestParticleInCell:
         )
         expected = np.where(inside.any(axis=1), inside.argmax(axis=1), -1)
         assert np.array_equal(
-            module_interpolants._uniform_containing_cells(coords, shape, size),
+            module_interpolants.ParticleInCellInterpolant._uniform_containing_cells(
+                coords, shape, size
+            ),
             expected,
         )
 
@@ -1822,21 +2284,24 @@ class TestParticleInCell:
         distortion_corrections = np.ones(n_pos) * U.dimensionless_unscaled
         distortion_corrections[0] = 2  # cell with corner at (0, 0, 0)
         # two particles in the first cell, one outside the grid:
-        fields, extra_fields = module_interpolants.particle_in_cell(
-            positions=np.array([[0.2, 0.3, 0.4], [0.7, 0.1, 0.9], [5, 5, 5]]) * U.pix,
-            velocities=np.array([10, 30, 50]) * U.km / U.s,
-            smoothing_lengths=np.ones(3) * U.pix,
-            masses_HI=np.array([0.5, 1.5, 2.5]) * U.Msun,
-            extra_fields={"T_g": np.array([100, 300, 500]) * U.K},
-            masses=np.array([1, 3, 5]) * U.Msun,
-            kernel=DiracDeltaKernel(),
-            cell_grid=SimpleNamespace(  # any object providing the cells will do
-                field_positions=field_positions,
-                field_volumes=np.ones(n_pos) * U.pix**3,
-                field_distortion_corrections=distortion_corrections,
-                uniform_grid=None,
-                octree=Octree(field_positions.value, np.ones(n_pos)),
-            ),
+        fields, extra_fields = (
+            module_interpolants.ParticleInCellInterpolant().interpolate(
+                positions=np.array([[0.2, 0.3, 0.4], [0.7, 0.1, 0.9], [5, 5, 5]])
+                * U.pix,
+                velocities=np.array([10, 30, 50]) * U.km / U.s,
+                smoothing_lengths=np.ones(3) * U.pix,
+                masses_HI=np.array([0.5, 1.5, 2.5]) * U.Msun,
+                extra_fields={"T_g": np.array([100, 300, 500]) * U.K},
+                masses=np.array([1, 3, 5]) * U.Msun,
+                kernel=DiracDeltaKernel(),
+                cell_grid=SimpleNamespace(  # any object providing the cells will do
+                    field_positions=field_positions,
+                    field_volumes=np.ones(n_pos) * U.pix**3,
+                    field_distortion_corrections=distortion_corrections,
+                    uniform_grid=None,
+                    octree=Octree(field_positions.value, np.ones(n_pos)),
+                ),
+            )
         )
         expected_densities = np.zeros(n_pos) * U.Msun / U.pix**3
         expected_densities[0] = 2.0 * U.Msun / (1 * U.pix**3 * 2)
@@ -1877,7 +2342,7 @@ class TestVoronoiMesh:
         )
         masses_HI = np.r_[np.ones(n_pos), 2, 4, 16, 32] * U.Msun
         n = len(positions)
-        fields, _ = module_interpolants.voronoi_mesh(
+        fields, _ = module_interpolants.VoronoiMeshInterpolant().interpolate(
             positions=positions * U.pix,
             velocities=np.zeros(n) * U.km / U.s,
             smoothing_lengths=np.ones(n) * U.pix,
@@ -1913,7 +2378,7 @@ class TestVoronoiMesh:
         masses_HI = np.r_[np.ones(n_pos), 2, 4] * U.Msun
         velocities = np.r_[np.ones(n_pos), 4, 7] * U.km / U.s
         n = len(positions)
-        fields, _ = module_interpolants.voronoi_mesh(
+        fields, _ = module_interpolants.VoronoiMeshInterpolant().interpolate(
             positions=positions * U.pix,
             velocities=velocities,
             smoothing_lengths=np.ones(n) * U.pix,
@@ -1961,10 +2426,12 @@ class TestMochi:
             The Mochi object.
         """
         kwargs = dict(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             sph_kernel=CubicSplineKernel(),
             spectral_model=DiracDeltaSpectrum(),
             los_depth=self.los_depth,
-            interpolant=module_interpolants.sph,
+            interpolant=module_interpolants.SPHInterpolant(),
             quiet=True,
         )
         return Mochi(source=source, datacube=datacube, **(kwargs | overrides))
@@ -1988,11 +2455,13 @@ class TestMochi:
         """Check that the depth along the LoS must be given."""
         with pytest.raises(TypeError, match="los_depth"):
             Mochi(
+                radiative_transfer=OpticallyThinRadiativeTransfer(),
+                refinement_strategy=refinement.HalfParticleScaleRefinement(),
                 source=many_particle_source(),
                 datacube=dc_zeros_basic,
                 sph_kernel=CubicSplineKernel(),
                 spectral_model=DiracDeltaSpectrum(),
-                interpolant=module_interpolants.sph,
+                interpolant=module_interpolants.SPHInterpolant(),
             )
 
     @pytest.mark.parametrize(
@@ -2064,13 +2533,15 @@ class TestMochi:
             distance=3 * U.Mpc,
         )
         m = Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=source,
             datacube=dc_zeros_basic,
             beam=GaussianBeam(),
             sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=self.los_depth,
-            interpolant=module_interpolants.sph,
+            interpolant=module_interpolants.SPHInterpolant(),
             quiet=True,
         )
         kept = np.rint(m.source.T_g.to_value(U.K) - 1.0e4).astype(int)
@@ -2095,6 +2566,8 @@ class TestMochi:
         """
         source = many_particle_source()
         m = Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=source,
             datacube=DataCube(
                 n_px_x=n_px,
@@ -2108,7 +2581,7 @@ class TestMochi:
             sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=los_depth,
-            interpolant=module_interpolants.sph,
+            interpolant=module_interpolants.SPHInterpolant(),
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
@@ -2172,6 +2645,8 @@ class TestMochi:
         }
 
         m_reference = Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=single_particle_source(
                 xyz_g=np.zeros((1, 3)) * U.kpc,
                 hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
@@ -2182,7 +2657,7 @@ class TestMochi:
             sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=los_depth,
-            interpolant=module_interpolants.sph,
+            interpolant=module_interpolants.SPHInterpolant(),
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
@@ -2212,6 +2687,8 @@ class TestMochi:
         )
         n = xyz_g.shape[0]
         m = Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=SPHSource(
                 xyz_g=xyz_g,
                 vxyz_g=np.zeros((n, 3)) * U.km / U.s,
@@ -2225,7 +2702,7 @@ class TestMochi:
             sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=los_depth,
-            interpolant=module_interpolants.sph,
+            interpolant=module_interpolants.SPHInterpolant(),
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
@@ -2269,6 +2746,8 @@ class TestMochi:
             """
             n = xyz_g.shape[0]
             return Mochi(
+                radiative_transfer=OpticallyThinRadiativeTransfer(),
+                refinement_strategy=refinement.HalfParticleScaleRefinement(),
                 source=SPHSource(
                     xyz_g=xyz_g,
                     vxyz_g=np.zeros((n, 3)) * U.km / U.s,
@@ -2291,7 +2770,7 @@ class TestMochi:
                 sph_kernel=CubicSplineKernel(),
                 spectral_model=GaussianSpectrum(),
                 los_depth=self.los_depth,
-                interpolant=module_interpolants.sph,
+                interpolant=module_interpolants.SPHInterpolant(),
                 quiet=True,
             )
 
@@ -2331,13 +2810,15 @@ class TestMochi:
         """
         beam = GaussianBeam()
         m = Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=many_particle_source(),
             datacube=dc_zeros_basic,
             beam=beam,
             sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=self.los_depth,
-            interpolant=module_interpolants.sph,
+            interpolant=module_interpolants.SPHInterpolant(),
             quiet=True,
         )
         # the coarse grid needs additional padding in this configuration:
@@ -2384,6 +2865,7 @@ class TestMochi:
         spectral_model = spectral_model()
         sph_kernel = CubicSplineKernel()
         m = Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
             source=source,
             datacube=datacube,
             beam=beam,
@@ -2393,7 +2875,7 @@ class TestMochi:
             los_depth=self.los_depth,
             interpolant=interpolant,
             adaptive_grid=adaptive_grid,
-            refinement_strategy=refinement_strategy,
+            refinement_strategy=refinement_strategy(),
         )
         m.insert_source_in_cube()
 
@@ -2407,7 +2889,7 @@ class TestMochi:
             return self._make_mochi(
                 many_particle_source(hsm_g=0.5 * U.kpc),
                 dc_zeros_basic.copy(),
-                interpolant=module_interpolants.mfm,
+                interpolant=module_interpolants.MFMInterpolant(),
                 adaptive_grid=adaptive_grid,
             )
 
@@ -2415,16 +2897,22 @@ class TestMochi:
         with pytest.raises(RuntimeError, match="less than estimated baseline"):
             m.insert_source_in_cube(mem_lim_GB=m.baseline_mem_estimate / 2)
         # only the interpolation is limited here:
-        monkeypatch.setattr(refinement, "_refinement_mem_estimate", lambda *args: 0.0)
         monkeypatch.setattr(
-            module_radiative_transfer,
+            refinement._CompiledRefinement,
+            "_refinement_mem_estimate",
+            staticmethod(lambda *args: 0.0),
+        )
+        monkeypatch.setattr(
+            OpticallyThinRadiativeTransfer,
             "_radiative_transfer_mem_estimate",
-            lambda footprints, *args: (np.zeros(footprints.size), 0.0, 0.0),
+            staticmethod(
+                lambda footprints, *args: (np.zeros(footprints.size), 0.0, 0.0)
+            ),
         )
         m = make_mochi()
         estimates, allowances = [], []
-        estimate = module_interpolants._scatter_mem_estimate
-        plan = module_interpolants._plan_scatter_segments
+        estimate = module_interpolants._ScatterInterpolant._scatter_mem_estimate
+        plan = module_interpolants._ScatterInterpolant._plan_scatter_segments
 
         def record_estimate(*args):
             estimates.append(estimate(*args))
@@ -2435,10 +2923,14 @@ class TestMochi:
             return plan(*args)
 
         monkeypatch.setattr(
-            module_interpolants, "_scatter_mem_estimate", record_estimate
+            module_interpolants._ScatterInterpolant,
+            "_scatter_mem_estimate",
+            staticmethod(record_estimate),
         )
         monkeypatch.setattr(
-            module_interpolants, "_plan_scatter_segments", record_allowance
+            module_interpolants._ScatterInterpolant,
+            "_plan_scatter_segments",
+            staticmethod(record_allowance),
         )
         default_mem_lim_GB = 4.0
         m.insert_source_in_cube(mem_lim_GB=default_mem_lim_GB)  # all at once
@@ -2464,7 +2956,7 @@ class TestMochi:
         m = self._make_mochi(
             many_particle_source(hsm_g=0.5 * U.kpc),
             dc_zeros_basic.copy(),
-            interpolant=module_interpolants.mfm,
+            interpolant=module_interpolants.MFMInterpolant(),
         )
         cell_grid = m._make_cell_grid()
         cell_grid.init_particle_locations(m.source, m.sph_kernel)
@@ -2473,6 +2965,58 @@ class TestMochi:
             m.insert_source_in_cube(
                 mem_lim_GB=m.baseline_mem_estimate + 1.01 * initial_grid_mem_GB
             )
+
+    @pytest.mark.parametrize("adaptive_grid", (True, False))
+    def test_step_messages(
+        self, many_particle_source, dc_zeros_basic, capsys, adaptive_grid
+    ):
+        """Check the start and end messages of each step of source insertion."""
+        m = self._make_mochi(
+            many_particle_source(),
+            dc_zeros_basic,
+            adaptive_grid=adaptive_grid,
+            quiet=False,
+        )
+        capsys.readouterr()
+        m.insert_source_in_cube()
+        lines = capsys.readouterr().out.splitlines()
+        assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", line) for line in lines)
+        messages = [line[11:] for line in lines]
+        steps = [
+            ("Inserting source in data cube...", "Source inserted in data cube, took "),
+            ("  Building cell grid...", "  Built cell grid of "),
+            ("  Interpolating particles onto cell grid...", "  Interpolated "),
+            (
+                "  Evaluating radiative transfer...",
+                "  Assembled cube (optically_thin), took ",
+            ),
+            ("  Converting cube to Jy/arcsec^2...", "  Converted cube, took "),
+        ]
+        refinement_step = ("  Refining cell grid...", "  Refined cell grid to ")
+        if adaptive_grid:
+            steps.append(refinement_step)
+        else:
+            assert refinement_step[0] not in messages
+        for start, end in steps:
+            assert start in messages
+            assert any(message.startswith(end) for message in messages)
+        # summary details are indented below the end message:
+        assert any(
+            message.startswith("  Flux density in cube: ") for message in messages
+        )
+
+    def test_quiet(self, many_particle_source, dc_zeros_basic, capsys):
+        """Check that a quiet run prints nothing but still records its log."""
+        m = self._make_mochi(many_particle_source(), dc_zeros_basic)
+        capsys.readouterr()
+        m.insert_source_in_cube()
+        assert capsys.readouterr().out == ""
+        messages = [record[11:] for record in m._logger.records]
+        assert "Inserting source in data cube..." in messages
+        assert any(
+            message.startswith("  Assembled cube (optically_thin), took ")
+            for message in messages
+        )
 
     @pytest.mark.parametrize(
         "spectral_model, source_fields",
@@ -2571,13 +3115,15 @@ class TestMochi:
         variant (``dc_zeros_basic``), this one checks one configuration for all.
         """
         m = Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=single_particle_source(),
             datacube=dc_zeros,
             beam=GaussianBeam(),
             spectral_model=GaussianSpectrum(),
             sph_kernel=CubicSplineKernel(),
             los_depth=8 * U.kpc,  # deep enough to contain the particle's kernel
-            interpolant=module_interpolants.sph,
+            interpolant=module_interpolants.SPHInterpolant(),
             quiet=True,
         )
         m.insert_source_in_cube()
@@ -2639,10 +3185,12 @@ def mochi_factory(request):
         ``adaptive_grid`` set.
     """
     interpolant, adaptive_grid = getattr(
-        request, "param", (module_interpolants.sph, True)
+        request, "param", (module_interpolants.SPHInterpolant(), True)
     )
     yield functools.partial(
         Mochi,
+        radiative_transfer=OpticallyThinRadiativeTransfer(),
+        refinement_strategy=refinement.HalfParticleScaleRefinement(),
         los_depth=2 * U.kpc,
         interpolant=interpolant,
         adaptive_grid=adaptive_grid,
@@ -2661,7 +3209,10 @@ class TestMochiOrientation:
         "mochi_factory",
         tuple(
             itertools.product(
-                (module_interpolants.sph, module_interpolants.particle_in_cell),
+                (
+                    module_interpolants.SPHInterpolant(),
+                    module_interpolants.ParticleInCellInterpolant(),
+                ),
                 (True, False),
             )
         ),
@@ -2673,7 +3224,10 @@ class TestMochiOrientation:
 
     @pytest.mark.parametrize(
         "mochi_factory",
-        ((module_interpolants.sph, True), (module_interpolants.sph, False)),
+        (
+            (module_interpolants.SPHInterpolant(), True),
+            (module_interpolants.SPHInterpolant(), False),
+        ),
         indirect=True,
     )
     def test_xy_independence(self, mochi_factory, cross_source):
@@ -2726,6 +3280,8 @@ class TestMochiMassAccuracy:
         source = single_particle_source(hsm_g=hsm_g)
         # single_particle_source has a mass of 1E4Msun, temperature of 1E4K
         mochi_kwargs = dict(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=source,
             datacube=dc_zeros_basic,
             beam=GaussianBeam(),

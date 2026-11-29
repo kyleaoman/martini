@@ -11,17 +11,15 @@ from martini.martini import Martini
 from martini.datacube import DataCube
 from martini.beams import _BaseBeam
 from martini.sources import SPHSource
-from martini.sph_kernels import _BaseSPHKernel, DiracDeltaKernel
+from martini.sph_kernels import _BaseSPHKernel
 from martini.spectral_models import _BaseSpectrum
 from martini.noise import _BaseNoise
-from typing import Callable
 from martini.mochi.cell_grid import CellGrid, AdaptiveCellGrid
-from martini.mochi.refinement import refine_grid_to_half_particle_scale
-from martini.mochi.radiative_transfer import optically_thin
-from martini.mochi import interpolants
+from martini.mochi.refinement import _BaseRefinementStrategy
+from martini.mochi.radiative_transfer import _BaseRadiativeTransfer
+from martini.mochi.interpolants import _BaseInterpolant
 from martini._unit_conversion import MHI_to_Jy_inplace
 from martini._util import resolve_ncpu
-from martini._grid_search import Octree
 
 
 def _coarse_shape(
@@ -130,30 +128,30 @@ class Mochi(Martini):
         less than twice the source distance). Only mass within this region contributes
         to the data cube.
 
-    interpolant : Callable
-        Function that interpolates the gas particle (or gas cell) properties onto the
-        grid. E.g. :func:`~martini.mochi.interpolants.sph` or
-        :func:`~martini.mochi.interpolants.mfm` found in the
+    interpolant : ~martini.mochi.interpolants._BaseInterpolant
+        Interpolates the gas particle (or gas cell) properties onto the grid, an
+        instance of a subclass of :class:`~martini.mochi.interpolants._BaseInterpolant`.
+        E.g. :class:`~martini.mochi.interpolants.SPHInterpolant` or
+        :class:`~martini.mochi.interpolants.MFMInterpolant`, found in the
         :mod:`~martini.mochi.interpolants` module. With a
         :class:`~martini.sph_kernels.DiracDeltaKernel` use
-        :func:`~martini.mochi.interpolants.particle_in_cell` (or
-        :func:`~martini.mochi.interpolants.voronoi_mesh`).
+        :class:`~martini.mochi.interpolants.ParticleInCellInterpolant` (or
+        :class:`~martini.mochi.interpolants.VoronoiMeshInterpolant`).
 
-    radiative_transfer : Callable, optional
-        Function that evaluates a mock spectral cube (of mass divided by distance
-        squared in each pixel-channel cell). E.g.
-        :func:`~martini.mochi.radiative_transfer.optically_thin`, can be found in the
-        :mod:`~martini.mochi.radiative_transfer` module. If omitted, the optically thin
-        method is adopted. See
-        :meth:`~martini.mochi.cell_grid.CellGrid.eval_radiative_transfer` for the
-        expected call signature.
+    radiative_transfer : ~martini.mochi.radiative_transfer._BaseRadiativeTransfer
+        Evaluates a mock spectral cube (of mass divided by distance squared in each
+        pixel-channel cell), an instance of a subclass of
+        :class:`~martini.mochi.radiative_transfer._BaseRadiativeTransfer`. E.g.
+        :class:`~martini.mochi.radiative_transfer.OpticallyThinRadiativeTransfer`, found
+        in the :mod:`~martini.mochi.radiative_transfer` module.
 
-    refinement_strategy : Callable, optional
-        Function that decides and applies the grid refinement criterion. E.g.
-        :func:`~martini.mochi.refinement.refine_grid_to_half_particle_scale`, found in
-        the :mod:`~martini.mochi.refinement` module. See
-        :meth:`~martini.mochi.cell_grid.AdaptiveCellGrid.eval_grid_refinement` for the
-        expected call signature. Ignored if ``adaptive_grid`` is ``False``.
+    refinement_strategy : ~martini.mochi.refinement._BaseRefinementStrategy
+        Decides and applies the grid refinement criterion, an instance of a subclass of
+        :class:`~martini.mochi.refinement._BaseRefinementStrategy`. E.g.
+        :class:`~martini.mochi.refinement.HalfParticleScaleRefinement` or
+        :class:`~martini.mochi.refinement.SingleOccupancyRefinement`, found in the
+        :mod:`~martini.mochi.refinement` module. Required, but ignored if
+        ``adaptive_grid`` is ``False``.
 
     adaptive_grid : bool, optional
         If ``True`` (the default) the gas particle (or gas cell) properties are
@@ -193,13 +191,9 @@ class Mochi(Martini):
         sph_kernel: _BaseSPHKernel,
         spectral_model: _BaseSpectrum,
         los_depth: U.Quantity[U.kpc],
-        interpolant: Callable,  # fill in arg & return types
-        radiative_transfer: Callable[
-            ..., U.Quantity[U.Msun / U.Mpc**2]
-        ] = optically_thin,
-        refinement_strategy: Callable[
-            ..., Octree | np.ndarray
-        ] = refine_grid_to_half_particle_scale,
+        interpolant: _BaseInterpolant,
+        radiative_transfer: _BaseRadiativeTransfer,
+        refinement_strategy: _BaseRefinementStrategy,
         adaptive_grid: bool = True,
         quiet: bool = False,
     ) -> None:
@@ -208,17 +202,24 @@ class Mochi(Martini):
                 "Mochi requires an even number of pixels along each spatial axis of the "
                 f"datacube, got n_px_x={datacube.n_px_x}, n_px_y={datacube.n_px_y}."
             )
-        is_dirac_delta = isinstance(sph_kernel, DiracDeltaKernel)
-        if is_dirac_delta and interpolant is interpolants.manual_sph:
-            raise ValueError(
-                "The manual_sph interpolant cannot sample a DiracDeltaKernel, use "
-                "interpolant=martini.mochi.interpolants.sph (or mfm, particle_in_cell, "
-                "voronoi_mesh)."
+        if not isinstance(interpolant, _BaseInterpolant):
+            raise TypeError(
+                "The interpolant must be an instance of a subclass of "
+                "martini.mochi.interpolants._BaseInterpolant (e.g. SPHInterpolant()), "
+                f"got {interpolant!r}."
             )
-        if not is_dirac_delta and interpolant is interpolants.particle_in_cell:
-            warnings.warn(
-                "The particle_in_cell interpolant ignores the SPH kernel and deposits "
-                "particles as points, use DiracDeltaKernel to make this explicit."
+        interpolant.check_kernel(sph_kernel)
+        if not isinstance(radiative_transfer, _BaseRadiativeTransfer):
+            raise TypeError(
+                "The radiative transfer must be an instance of a subclass of "
+                "martini.mochi.radiative_transfer._BaseRadiativeTransfer (e.g. "
+                f"OpticallyThinRadiativeTransfer()), got {radiative_transfer!r}."
+            )
+        if not isinstance(refinement_strategy, _BaseRefinementStrategy):
+            raise TypeError(
+                "The refinement strategy must be an instance of a subclass of "
+                "martini.mochi.refinement._BaseRefinementStrategy (e.g. "
+                f"HalfParticleScaleRefinement()), got {refinement_strategy!r}."
             )
         self.interpolant = interpolant
         self.radiative_transfer = radiative_transfer
@@ -456,11 +457,12 @@ class Mochi(Martini):
             kernel for the pixel grid.
 
         progressbar : bool, optional
-            Without :mod:`numba`, a progress bar of the radiative transfer (when it is
-            :func:`~martini.mochi.radiative_transfer.optically_thin`) is shown by
-            default. If :class:`~martini.mochi.mochi.Mochi` was initialised with
-            ``quiet`` set to ``True``, progress bars are switched off unless explicitly
-            turned on. With :mod:`numba` there is no progress bar.
+            Without :mod:`numba`, a progress bar of the radiative transfer (if it shows
+            one, as
+            :class:`~martini.mochi.radiative_transfer.OpticallyThinRadiativeTransfer`
+            does) is shown by default. If :class:`~martini.mochi.mochi.Mochi` was
+            initialised with ``quiet`` set to ``True``, progress bars are switched off
+            unless explicitly turned on. With :mod:`numba` there is no progress bar.
 
         ncpu : int
             Number of threads to use in compiled code (requires :mod:`numba`) to refine
@@ -470,18 +472,20 @@ class Mochi(Martini):
         mem_lim_GB : float
             The peak memory usage can get very large if many particle kernels overlap
             many cells, or if the cell grid has many cells and the cube many channels.
-            For the :func:`~martini.mochi.interpolants.sph` and
-            :func:`~martini.mochi.interpolants.mfm` interpolants, the particles are
+            For the :class:`~martini.mochi.interpolants.SPHInterpolant` and
+            :class:`~martini.mochi.interpolants.MFMInterpolant`, the particles are
             processed in batches if the estimated memory usage of the interpolation onto
             the cell grid would exceed this limit (in GB), and the radiative transfer
-            (e.g. :func:`~martini.mochi.radiative_transfer.optically_thin`) processes the
-            cells in batches likewise. Batches slow down the code. The refinement of the
-            cell grid stops with an error if it would exceed the limit. The memory held
-            by the cell grid counts towards the limit. This is a "soft" limit.
+            (e.g.
+            :class:`~martini.mochi.radiative_transfer.OpticallyThinRadiativeTransfer`)
+            processes the cells in batches likewise. Batches slow down the code. The
+            refinement of the cell grid stops with an error if it would exceed the limit.
+            The memory held by the cell grid counts towards the limit. This is a "soft"
+            limit.
         """
         # TODO: resolution checks. Kernels are point-sampled at cell centres, so accuracy
         # depends on cell size relative to the kernel FWHM, not on pixel size as for
-        # Martini's kernel integrals. Refinement (e.g. refine_grid_to_half_particle_scale)
+        # Martini's kernel integrals. Refinement (e.g. HalfParticleScaleRefinement)
         # refines relative to the radius of compact support, so cells end up between ~0.6
         # (Gaussian) and ~1.0 (WendlandC6) FWHM across, and the uniform grid has fixed
         # 1 px cells. Martini's kernel validation mechanism (_validate /
@@ -506,85 +510,128 @@ class Mochi(Martini):
         elif progressbar is None:
             progressbar = not self.quiet
         self.sph_kernel._init_sm_ranges(ndim=self._kernel_ndim)
-        cell_grid = self._make_cell_grid()
-        cell_grid.init_particle_locations(self.source, self.sph_kernel)
-
-        def mem_allowance_GB() -> float:
-            """
-            Get the memory available to the next step, after the baseline and cell grid.
-
-            Returns
-            -------
-            float
-                The memory allowance, in GB.
-            """
-            return mem_lim_GB - self.baseline_mem_estimate - cell_grid._mem_usage_GB()
-
-        if hasattr(cell_grid, "eval_grid_refinement"):
-            cell_grid.eval_grid_refinement(
-                self.source,
-                self._datacube,
-                self.refinement_strategy,
-                ncpu=resolve_ncpu(ncpu),
-                mem_allowance_GB=mem_allowance_GB(),
-            )
-        interpolant_kwargs: dict[str, int | bool | float] = {}
-        if self.interpolant in (
-            interpolants.sph,
-            interpolants.mfm,
-            interpolants.particle_in_cell,
+        ncpu = resolve_ncpu(ncpu)
+        quiet = self.quiet
+        log = self._logger
+        with log.step(
+            f"Inserting source in {self._target_name}...",
+            f"Source inserted in {self._target_name}",
+            quiet=quiet,
         ):
-            interpolant_kwargs["ncpu"] = resolve_ncpu(ncpu)
-        if self.interpolant in (interpolants.sph, interpolants.mfm):
-            interpolant_kwargs["compiled"] = self._numba_enabled
-            if isinstance(cell_grid, AdaptiveCellGrid):
-                # build the tree to search (unless the refinement already did), so that
-                # it is counted with the cell grid:
-                cell_grid.octree
-            interpolant_kwargs["mem_allowance_GB"] = mem_allowance_GB()
-        cell_grid.interpolate_fields(
-            self.source,
-            self.sph_kernel,
-            self.interpolant,
-            # the source attributes that the spectral model needs (e.g. temperatures):
-            source_fields=self.spectral_model.extra_data_source_fields(),
-            **interpolant_kwargs,
-        )
+            with log.step(
+                "Building cell grid...", "Built cell grid", quiet=quiet
+            ) as step:
+                cell_grid = self._make_cell_grid()
+                cell_grid.init_particle_locations(self.source, self.sph_kernel)
+                step.end = (
+                    f"Built cell grid of {len(cell_grid.cells)} cells "
+                    f"({'x'.join(map(str, cell_grid.grid_shape))} along LoS, RA, Dec)"
+                )
 
-        radiative_transfer_kwargs: dict[str, bool] = {}
-        if self.radiative_transfer is optically_thin:
-            radiative_transfer_kwargs["compiled"] = self._numba_enabled
-            radiative_transfer_kwargs["progressbar"] = progressbar
-        datacube_array = cell_grid.eval_radiative_transfer(
-            self._datacube,
-            self.spectral_model,
-            self.radiative_transfer,
-            ncpu=resolve_ncpu(ncpu),
-            mem_allowance_GB=mem_allowance_GB(),
-            **radiative_transfer_kwargs,
-        )
-        # can the unit conversion be merged with martini?
-        datacube_array /= np.abs(np.diff(self._datacube.velocity_channel_edges)).to(
-            U.km / U.s
-        )[:, np.newaxis, np.newaxis]
+            def mem_allowance_GB() -> float:
+                """
+                Get the memory available to the next step, after the baseline and grid.
 
-        if np.isnan(datacube_array).any():
-            raise RuntimeError(
-                "NaN values in the MOCHI spectral cube, this indicates a bug (e.g. a "
-                "kernel that the interpolant cannot evaluate)."
-            )
-        MHI_to_Jy_inplace(datacube_array)
-        datacube_array /= U.pix**2
-        datacube_array = datacube_array.to(
-            U.Jy / U.arcsec**2, equivalencies=[self._datacube.arcsec2_to_pix]
-        )
-        datacube_array = np.flip(datacube_array, 2)
-        datacube_array = np.moveaxis(
-            datacube_array,
-            (0, 1, 2),
-            (2, 1, 0),
-        )
-        if self._datacube.stokes_axis:
-            datacube_array = datacube_array[..., np.newaxis]
-        self._datacube._array = datacube_array
+                Returns
+                -------
+                float
+                    The memory allowance, in GB.
+                """
+                return (
+                    mem_lim_GB - self.baseline_mem_estimate - cell_grid._mem_usage_GB()
+                )
+
+            if hasattr(cell_grid, "eval_grid_refinement"):
+                with log.step(
+                    "Refining cell grid...", "Refined cell grid", quiet=quiet
+                ) as step:
+                    cell_grid.eval_grid_refinement(
+                        self.source,
+                        self._datacube,
+                        self.refinement_strategy,
+                        ncpu=ncpu,
+                        mem_allowance_GB=mem_allowance_GB(),
+                    )
+                    sizes = cell_grid.adaptive_cells["size"]
+                    depth = int(np.rint(np.log2(cell_grid.cell_size / sizes.min())))
+                    step.end = (
+                        f"Refined cell grid to {sizes.size} cells (depth {depth}, "
+                        f"{self.refinement_strategy})"
+                    )
+                    step.annotation = f"on {ncpu} cores"
+            with log.step(
+                "Interpolating particles onto cell grid...",
+                "Interpolated particles",
+                quiet=quiet,
+            ) as step:
+                if isinstance(cell_grid, AdaptiveCellGrid):
+                    # build the tree to search (unless the refinement already did), so
+                    # that it is counted with the cell grid:
+                    cell_grid.octree
+                # every interpolant takes the options that it uses:
+                interpolant_kwargs: dict[str, int | bool | float] = dict(
+                    ncpu=ncpu,
+                    compiled=self._numba_enabled,
+                    mem_allowance_GB=mem_allowance_GB(),
+                )
+                cell_grid.interpolate_fields(
+                    self.source,
+                    self.sph_kernel,
+                    self.interpolant,
+                    # the source attributes that the spectral model needs (e.g.
+                    # temperatures):
+                    source_fields=self.spectral_model.extra_data_source_fields(),
+                    **interpolant_kwargs,
+                )
+                step.end = (
+                    f"Interpolated {self.source.npart} particles onto the cells "
+                    f"({self.interpolant})"
+                )
+                step.annotation = f"on {ncpu} cores"
+
+            with log.step(
+                "Evaluating radiative transfer...",
+                f"Assembled cube ({self.radiative_transfer})",
+                quiet=quiet,
+            ) as step:
+                datacube_array = cell_grid.eval_radiative_transfer(
+                    self._datacube,
+                    self.spectral_model,
+                    self.radiative_transfer,
+                    ncpu=ncpu,
+                    mem_allowance_GB=mem_allowance_GB(),
+                    # every radiative transfer takes the options that it uses:
+                    compiled=self._numba_enabled,
+                    progressbar=progressbar,
+                )
+                step.annotation = f"on {ncpu} cores"
+            with log.step(
+                "Converting cube to Jy/arcsec^2...", "Converted cube", quiet=quiet
+            ):
+                # can the unit conversion be merged with martini?
+                datacube_array /= np.abs(
+                    np.diff(self._datacube.velocity_channel_edges)
+                ).to(U.km / U.s)[:, np.newaxis, np.newaxis]
+
+                if np.isnan(datacube_array).any():
+                    raise RuntimeError(
+                        "NaN values in the MOCHI spectral cube, this indicates a bug "
+                        "(e.g. a kernel that the interpolant cannot evaluate)."
+                    )
+                MHI_to_Jy_inplace(datacube_array)
+                datacube_array /= U.pix**2
+                datacube_array = datacube_array.to(
+                    U.Jy / U.arcsec**2, equivalencies=[self._datacube.arcsec2_to_pix]
+                )
+                datacube_array = np.flip(datacube_array, 2)
+                datacube_array = np.moveaxis(
+                    datacube_array,
+                    (0, 1, 2),
+                    (2, 1, 0),
+                )
+                if self._datacube.stokes_axis:
+                    datacube_array = datacube_array[..., np.newaxis]
+                self._datacube._array = datacube_array
+        if not quiet:
+            self._log_insertion_summary()
         return
