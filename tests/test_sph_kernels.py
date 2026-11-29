@@ -5,7 +5,6 @@ import pytest
 import numpy as np
 from martini import Martini, DataCube
 from martini.spectral_models import GaussianSpectrum
-from martini.sources import SPHSource
 from martini.sph_kernels import (
     _WendlandC2Kernel,
     _GaussianKernel,
@@ -224,7 +223,9 @@ class TestSPHKernels:
             (DiracDeltaKernel, None),
         ),
     )
-    def test_kernel_confirm_validation(self, kernel, kernel_args):
+    def test_kernel_confirm_validation(
+        self, kernel, kernel_args, single_particle_source
+    ):
         """
         Check that kernel evaluation accuracy is as expected on each side of size limits.
 
@@ -249,13 +250,8 @@ class TestSPHKernels:
             testcases = ((True, 1.1), (False, 0.9))
             threshold = k().max_valid_size
         for raises, factor in testcases:
-            source = SPHSource(
-                T_g=np.ones(1) * 1.0e4 * U.K,
-                mHI_g=np.ones(1) * 1.0e4 * U.Msun,
-                xyz_g=np.ones((1, 3)) * 1.0e-3 * U.kpc,
-                vxyz_g=np.zeros((1, 3)) * U.km * U.s**-1,
-                hsm_g=np.ones(1) * threshold * factor * U.kpc,
-                distance=3 * U.Mpc,
+            source = single_particle_source(
+                hsm_g=np.ones(1) * threshold * factor * U.kpc
             )
             datacube = DataCube(
                 n_px_x=100,

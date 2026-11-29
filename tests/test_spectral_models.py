@@ -3,7 +3,7 @@
 import pytest
 import numpy as np
 from types import SimpleNamespace
-from martini.datacube import DataCube, HIfreq
+from martini.datacube import DataCube
 from martini.spectral_models import GaussianSpectrum, DiracDeltaSpectrum
 from astropy import units as U
 
@@ -15,7 +15,9 @@ class TestGaussianSpectrum:
 
     @pytest.mark.parametrize("sigma", ("thermal", 7.0 * U.km / U.s))
     @pytest.mark.parametrize("channel_mode", ("frequency", "velocity"))
-    def test_eval_spectra(self, sigma, single_particle_source, channel_mode):
+    def test_eval_spectra(
+        self, sigma, single_particle_source, frequency_channels, channel_mode
+    ):
         """Check that spectrum sums to expected flux."""
         source = single_particle_source(distance=1 * U.Mpc)  # D=1Mpc
         source._init_skycoords()
@@ -23,16 +25,8 @@ class TestGaussianSpectrum:
         velocity_channel_width = 4 * U.km / U.s
         velocity_spectral_centre = source.vsys
         if channel_mode == "frequency":
-            channel_width = np.abs(
-                np.diff(
-                    (
-                        velocity_spectral_centre
-                        + np.array([-0.5, 0.5]) * velocity_channel_width
-                    ).to(U.Hz, equivalencies=U.doppler_radio(HIfreq))
-                )
-            ).squeeze()
-            spectral_centre = velocity_spectral_centre.to(
-                U.Hz, equivalencies=U.doppler_radio(HIfreq)
+            spectral_centre, channel_width = frequency_channels(
+                velocity_spectral_centre, velocity_channel_width
             )
         elif channel_mode == "velocity":
             channel_width = velocity_channel_width
@@ -174,7 +168,9 @@ class TestDiracDeltaSpectrum:
     """Test functionality of the Dirac-delta spectrum module."""
 
     @pytest.mark.parametrize("channel_mode", ("frequency", "velocity"))
-    def test_eval_spectra(self, single_particle_source, channel_mode):
+    def test_eval_spectra(
+        self, single_particle_source, frequency_channels, channel_mode
+    ):
         """Check that spectrum sums to expected flux."""
         source = single_particle_source(distance=1 * U.Mpc)  # D=1Mpc
         source._init_skycoords()
@@ -182,16 +178,8 @@ class TestDiracDeltaSpectrum:
         velocity_channel_width = 4 * U.km / U.s
         velocity_spectral_centre = source.vsys
         if channel_mode == "frequency":
-            channel_width = np.abs(
-                np.diff(
-                    (
-                        velocity_spectral_centre
-                        + np.array([-0.5, 0.5]) * velocity_channel_width
-                    ).to(U.Hz, equivalencies=U.doppler_radio(HIfreq))
-                )
-            ).squeeze()
-            spectral_centre = velocity_spectral_centre.to(
-                U.Hz, equivalencies=U.doppler_radio(HIfreq)
+            spectral_centre, channel_width = frequency_channels(
+                velocity_spectral_centre, velocity_channel_width
             )
         elif channel_mode == "velocity":
             channel_width = velocity_channel_width
@@ -270,8 +258,10 @@ def test_spectrum_precision(SpectralModel, dtype, single_particle_source):
         n_channels=64,
         px_size=15.0 * U.arcsec,
         channel_width=4.0 * U.km / U.s,
+        spectral_centre=source.vsys,
     )
     spectra = spectral_model._eval_spectra(source, datacube)
+    assert spectra.sum() > 0
     assert spectra.dtype == dtype
 
 
@@ -293,9 +283,11 @@ def test_parallel_spectra(SpectralModel, cross_source):
         n_channels=64,
         px_size=15.0 * U.arcsec,
         channel_width=4.0 * U.km / U.s,
+        spectral_centre=source.vsys,
     )
     spectral_model._numba_enabled = False
     serial_spectra = spectral_model._eval_spectra(source, datacube, ncpu=1)
+    assert serial_spectra.sum() > 0
     spectral_model._numba_enabled = True
     numba_spectra = spectral_model._eval_spectra(source, datacube, ncpu=1)
     assert U.allclose(serial_spectra, numba_spectra)
