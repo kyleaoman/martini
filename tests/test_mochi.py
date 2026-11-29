@@ -30,9 +30,16 @@ from martini.mochi.radiative_transfer import (
 import pytest
 import numpy as np
 import itertools
+import functools
 import warnings
 from types import SimpleNamespace
-from test_martini import check_mass_accuracy
+from test_martini import (
+    check_mass_accuracy,
+    check_known_positions,
+    check_xy_independence,
+    check_beam_position_angle_on_sky,
+    check_asymmetric_beam_orientation_on_sky,
+)
 from test_sph_kernels import simple_kernels
 
 interpolants = (
@@ -416,6 +423,52 @@ class TestAdaptiveCellGrid:
     los_region = (1.0, 9.25)
     grid_shape = (n_px_z, 32, 32)  # 1px cells covering the grid extent and the datacube
 
+    def _located_grid(
+        self, source, datacube, grid_cls=CellGrid, grid_shape=None, **grid_kwargs
+    ):
+        """
+        Make a cell grid with the particle locations (and smoothing ranges) set up.
+
+        Parameters
+        ----------
+        source : ~martini.sources.sph_source.SPHSource
+            The source.
+
+        datacube : ~martini.datacube.DataCube
+            The data cube.
+
+        grid_cls : type, optional
+            The class of the cell grid.
+
+        grid_shape : tuple, optional
+            The shape of the (initial) grid, by default ``self.grid_shape``.
+
+        **grid_kwargs : dict
+            Further arguments of the grid class.
+
+        Returns
+        -------
+        grid : ~martini.mochi.cell_grid.CellGrid
+            The cell grid.
+
+        sph_kernel : ~martini.sph_kernels.CubicSplineKernel
+            The SPH kernel, with smoothing lengths and (3D) ranges set up.
+        """
+        source._init_skycoords()
+        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
+        sph_kernel = CubicSplineKernel()
+        sph_kernel._init_sm_lengths(source, datacube)
+        sph_kernel._init_sm_ranges(ndim=3)
+        grid = grid_cls(
+            source,
+            datacube,
+            self.los_region,
+            self.grid_shape if grid_shape is None else grid_shape,
+            **grid_kwargs,
+        )
+        grid.init_particle_locations(source, sph_kernel)
+        return grid, sph_kernel
+
     def test_init(self, many_particle_source, dc_zeros):
         """Check class initialization."""
         datacube = dc_zeros
@@ -432,13 +485,7 @@ class TestAdaptiveCellGrid:
         """Test actual pixel coordinates in source module tests."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        acg = AdaptiveCellGrid(source, datacube, self.los_region, self.grid_shape)
-        acg.init_particle_locations(source, sph_kernel)
+        acg, _ = self._located_grid(source, datacube, AdaptiveCellGrid)
         assert acg.positions.shape == (source.hsm_g.size, 3)
         assert acg.radii.shape == (source.hsm_g.size,)
         assert acg.positions.unit == U.pix
@@ -448,13 +495,7 @@ class TestAdaptiveCellGrid:
         """Check normal completion of eval_grid_refinement."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = AdaptiveCellGrid(source, datacube, self.los_region, self.grid_shape)
-        grid.init_particle_locations(source, sph_kernel)
+        grid, sph_kernel = self._located_grid(source, datacube, AdaptiveCellGrid)
         grid.eval_grid_refinement(
             source, datacube, refinement.refine_grid_to_half_particle_scale
         )
@@ -468,13 +509,7 @@ class TestAdaptiveCellGrid:
         """
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = AdaptiveCellGrid(source, datacube, self.los_region, self.grid_shape)
-        grid.init_particle_locations(source, sph_kernel)
+        grid, sph_kernel = self._located_grid(source, datacube, AdaptiveCellGrid)
         initial = [
             grid.cells,
             grid.cell_centres,
@@ -526,13 +561,7 @@ class TestAdaptiveCellGrid:
         """
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = AdaptiveCellGrid(source, datacube, self.los_region, self.grid_shape)
-        grid.init_particle_locations(source, sph_kernel)
+        grid, sph_kernel = self._located_grid(source, datacube, AdaptiveCellGrid)
         built = []
         init = Octree.__init__
 
@@ -611,11 +640,6 @@ class TestAdaptiveCellGrid:
         """Check test_init_cell_centres increment half size to lower corner pos."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         grid.test_cells = np.array([(0, 0, 0, 1)], dtype=CELL_DTYPE)
         test_centres = np.array([[0.5, 0.5, 0.5]]) * U.pix
@@ -626,11 +650,6 @@ class TestAdaptiveCellGrid:
         """Check that rectilinear volume and distortion correction are initialized."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         size = datacube.datacube_shape[0]
         # LoS centre of the cell at the centre of the region (the source distance):
@@ -650,8 +669,6 @@ class TestAdaptiveCellGrid:
         """Check that cell distances are log-spaced about the source distance."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         centre = datacube.datacube_shape[0] / 2 - 0.5
         los_centre = self.n_px_z / 2 - 0.5
@@ -680,13 +697,7 @@ class TestAdaptiveCellGrid:
         """Check that cells centred on particles are at the particle distances."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
-        grid.init_particle_locations(source, sph_kernel)
+        grid, sph_kernel = self._located_grid(source, datacube)
         grid.test_cells = np.array(
             [(*(position - 0.5), 1) for position in grid.positions.to_value(U.pix)],
             dtype=CELL_DTYPE,
@@ -744,13 +755,7 @@ class TestAdaptiveCellGrid:
         """Check that interpolate_fields correctly assigns fields."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
-        grid.init_particle_locations(source, sph_kernel)
+        grid, sph_kernel = self._located_grid(source, datacube)
         grid.interpolate_fields(source, sph_kernel, interpolant)
         assert grid.interpolated_extra_fields == {}
         grid.interpolate_fields(source, sph_kernel, interpolant, source_fields=("T_g",))
@@ -768,13 +773,7 @@ class TestAdaptiveCellGrid:
         """Check that an interpolant leaving out a requested field is rejected."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
-        grid.init_particle_locations(source, sph_kernel)
+        grid, sph_kernel = self._located_grid(source, datacube)
 
         def no_extra_fields(**kwargs):
             """
@@ -809,15 +808,9 @@ class TestAdaptiveCellGrid:
         """Check the uniform grid search matches the search for arbitrary cells."""
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = CellGrid(source, datacube, self.los_region, grid_shape)
+        grid, sph_kernel = self._located_grid(source, datacube, grid_shape=grid_shape)
         if grid_shape != self.grid_shape:
             assert grid.cell_size != 1  # check the mapping to grid units
-        grid.init_particle_locations(source, sph_kernel)
         assert grid.uniform_grid is not None
         grid.interpolate_fields(source, sph_kernel, interpolant)  # uniform search
         # the same cells, without the uniform grid description (arbitrary cells):
@@ -906,20 +899,10 @@ class TestAdaptiveCellGrid:
         """
         datacube = dc_zeros
         source = many_particle_source()
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
         if grid_kind == "adaptive 1px":
-            sph_kernel = CubicSplineKernel()
-            sph_kernel._init_sm_lengths(source, datacube)
-            sph_kernel._init_sm_ranges(ndim=3)
-            grid = AdaptiveCellGrid(
-                source,
-                datacube,
-                self.los_region,
-                (self.n_px_z,) + tuple(datacube.datacube_shape[:2]),
-                initial_cell_size=1,
+            grid, _ = self._located_grid(
+                source, datacube, AdaptiveCellGrid, initial_cell_size=1
             )
-            grid.init_particle_locations(source, sph_kernel)
             # leave the cells unrefined:
             grid.eval_grid_refinement(
                 source, datacube, lambda cells, positions, radii, **kwargs: cells
@@ -992,19 +975,13 @@ class TestAdaptiveCellGrid:
         ~martini.mochi.cell_grid.AdaptiveCellGrid
             The grid, with random interpolated fields.
         """
-        source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
-        sph_kernel = CubicSplineKernel()
-        sph_kernel._init_sm_lengths(source, datacube)
-        sph_kernel._init_sm_ranges(ndim=3)
-        grid = AdaptiveCellGrid(
+        grid, _ = self._located_grid(
             source,
             datacube,
-            self.los_region,
+            AdaptiveCellGrid,
             (self.n_px_z // 2, 16, 16),
             initial_cell_size=2,
         )
-        grid.init_particle_locations(source, sph_kernel)
         # refine around clustered points (the particles of the source are too smooth):
         initial = grid.initial_cells
         corners = np.column_stack([initial[axis] for axis in "xyz"])
@@ -1050,12 +1027,7 @@ class TestAdaptiveCellGrid:
         cells = grid.adaptive_cells
         spectral_model = spectral_model()
         if batched:
-            mem_estimate, overhead, baseline = _radiative_transfer_mem_estimate(
-                np.maximum(cells["size"], 1) ** 2,
-                datacube.n_channels,
-                8,
-                np.prod(datacube.datacube_shape[:2]),
-            )
+            mem_estimate, overhead, baseline = _rt_mem_estimate(cells, datacube)
             mem_allowance_GB = overhead + baseline + np.sum(mem_estimate) / 3
             with pytest.warns(RuntimeWarning, match="Processing in batches"):
                 cube = optically_thin(
@@ -1194,12 +1166,7 @@ class TestAdaptiveCellGrid:
         grid = self._refined_grid(many_particle_source(), datacube)
         grid.los_region = (-1e3, 1e3)  # all cells contribute
         cells = grid.adaptive_cells
-        mem_estimate, overhead, baseline = _radiative_transfer_mem_estimate(
-            np.maximum(cells["size"], 1) ** 2,
-            datacube.n_channels,
-            8,
-            np.prod(datacube.datacube_shape[:2]),
-        )
+        mem_estimate, overhead, baseline = _rt_mem_estimate(cells, datacube)
         for mem_allowance_GB in (
             0.0,  # not enough for the cube
             overhead + baseline + mem_estimate.max() / 2,  # not enough for one cell
@@ -1259,11 +1226,8 @@ class TestAdaptiveCellGrid:
         grid = self._refined_grid(many_particle_source(), datacube)
         kwargs = {}
         if batched:
-            mem_estimate, overhead, baseline = _radiative_transfer_mem_estimate(
-                np.maximum(grid.adaptive_cells["size"], 1) ** 2,
-                datacube.n_channels,
-                8,
-                np.prod(datacube.datacube_shape[:2]),
+            mem_estimate, overhead, baseline = _rt_mem_estimate(
+                grid.adaptive_cells, datacube
             )
             kwargs["mem_allowance_GB"] = overhead + baseline + np.sum(mem_estimate) / 3
         with warnings.catch_warnings():
@@ -1326,6 +1290,31 @@ class TestAdaptiveCellGrid:
         }
         with pytest.raises(RuntimeError, match="not aligned with pixel grid"):
             optically_thin(grid, datacube, DiracDeltaSpectrum())
+
+
+def _rt_mem_estimate(cells, datacube):
+    """
+    Estimate the memory of the radiative transfer of cells into a data cube.
+
+    Parameters
+    ----------
+    cells : ~numpy.ndarray
+        The cells (with their ``"size"`` in pixels).
+
+    datacube : ~martini.datacube.DataCube
+        The data cube.
+
+    Returns
+    -------
+    tuple
+        See :func:`~martini.mochi.radiative_transfer._radiative_transfer_mem_estimate`.
+    """
+    return _radiative_transfer_mem_estimate(
+        np.maximum(cells["size"], 1) ** 2,
+        datacube.n_channels,
+        8,
+        np.prod(datacube.datacube_shape[:2]),
+    )
 
 
 def _uniform_test_grid(shape=(6, 5, 4), size=1.0):
@@ -1940,6 +1929,38 @@ class TestMochi:
 
     los_depth = 2.5 * U.kpc  # about 11.5px at 3Mpc for 15arcsec pixels
 
+    def _make_mochi(self, source, datacube, **overrides):
+        """
+        Make a Mochi object with the defaults shared by these tests.
+
+        No beam, a cubic spline kernel, a Dirac-delta spectrum, ``self.los_depth``, the
+        SPH interpolant and no output.
+
+        Parameters
+        ----------
+        source : ~martini.sources.sph_source.SPHSource
+            The source.
+
+        datacube : ~martini.datacube.DataCube
+            The data cube (copy it if more than one Mochi object uses it).
+
+        **overrides : dict
+            Arguments of :class:`~martini.mochi.mochi.Mochi` replacing the defaults.
+
+        Returns
+        -------
+        ~martini.mochi.mochi.Mochi
+            The Mochi object.
+        """
+        kwargs = dict(
+            sph_kernel=CubicSplineKernel(),
+            spectral_model=DiracDeltaSpectrum(),
+            los_depth=self.los_depth,
+            interpolant=module_interpolants.sph,
+            quiet=True,
+        )
+        return Mochi(source=source, datacube=datacube, **(kwargs | overrides))
+
     @pytest.mark.parametrize(
         "shape", [(16, 16), (100, 100), (128, 96), (38, 250), (2, 50), (514, 514)]
     )
@@ -1979,14 +2000,7 @@ class TestMochi:
     ):
         """Check that the depth along the LoS must be a positive length within range."""
         with pytest.raises(error, match="los_depth|line-of-sight depth"):
-            Mochi(
-                source=many_particle_source(distance=3 * U.Mpc),
-                datacube=dc_zeros,
-                sph_kernel=CubicSplineKernel(),
-                spectral_model=DiracDeltaSpectrum(),
-                los_depth=los_depth,
-                interpolant=module_interpolants.sph,
-            )
+            self._make_mochi(many_particle_source(), dc_zeros, los_depth=los_depth)
 
     def test_los_region(self):
         """
@@ -2123,7 +2137,9 @@ class TestMochi:
         ("n_px", "los_depth"), ((32, los_depth), (38, 4.5 * U.kpc))
     )
     @pytest.mark.parametrize("adaptive_grid", (True, False))
-    def test_prune_against_grid(self, adaptive_grid, n_px, los_depth):
+    def test_prune_against_grid(
+        self, single_particle_source, adaptive_grid, n_px, los_depth
+    ):
         """
         Check that particles are pruned against the extent of the cell grid.
 
@@ -2146,12 +2162,9 @@ class TestMochi:
         }
 
         m_reference = Mochi(
-            source=SPHSource(
+            source=single_particle_source(
                 xyz_g=np.zeros((1, 3)) * U.kpc,
-                vxyz_g=np.zeros((1, 3)) * U.km / U.s,
-                T_g=np.ones(1) * 1.0e4 * U.K,
                 hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-                mHI_g=np.ones(1) * 1.0e4 * U.Msun,
                 distance=distance,
             ),
             datacube=DataCube(**datacube_kwargs),
@@ -2337,14 +2350,7 @@ class TestMochi:
             channel_width=10 * U.km / U.s,
         )
         with pytest.raises(ValueError, match="even number of pixels"):
-            Mochi(
-                source=many_particle_source(),
-                datacube=datacube,
-                sph_kernel=CubicSplineKernel(),
-                spectral_model=DiracDeltaSpectrum(),
-                los_depth=self.los_depth,
-                interpolant=module_interpolants.sph,
-            )
+            self._make_mochi(many_particle_source(), datacube)
 
     @pytest.mark.parametrize("interpolant", interpolants)
     @pytest.mark.parametrize("refinement_strategy", refinement_strategies)
@@ -2384,15 +2390,11 @@ class TestMochi:
         """Check that the memory limit batches the interpolation onto the cell grid."""
 
         def make_mochi():
-            return Mochi(
-                source=many_particle_source(hsm_g=0.5 * U.kpc),
-                datacube=dc_zeros.copy(),
-                sph_kernel=CubicSplineKernel(),
-                spectral_model=DiracDeltaSpectrum(),
-                los_depth=self.los_depth,
+            return self._make_mochi(
+                many_particle_source(hsm_g=0.5 * U.kpc),
+                dc_zeros.copy(),
                 interpolant=module_interpolants.mfm,
                 adaptive_grid=adaptive_grid,
-                quiet=True,
             )
 
         m = make_mochi()
@@ -2445,14 +2447,10 @@ class TestMochi:
 
     def test_mem_lim_refinement(self, many_particle_source, dc_zeros):
         """Check that refinement stops with an error if the memory limit is too low."""
-        m = Mochi(
-            source=many_particle_source(hsm_g=0.5 * U.kpc),
-            datacube=dc_zeros.copy(),
-            sph_kernel=CubicSplineKernel(),
-            spectral_model=DiracDeltaSpectrum(),
-            los_depth=self.los_depth,
+        m = self._make_mochi(
+            many_particle_source(hsm_g=0.5 * U.kpc),
+            dc_zeros.copy(),
             interpolant=module_interpolants.mfm,
-            quiet=True,
         )
         cell_grid = m._make_cell_grid()
         cell_grid.init_particle_locations(m.source, m.sph_kernel)
@@ -2504,14 +2502,8 @@ class TestMochi:
             interpolate_fields(self, *args, source_fields=source_fields, **kwargs)
 
         monkeypatch.setattr(CellGrid, "interpolate_fields", record_fields)
-        m = Mochi(
-            source=many_particle_source(),
-            datacube=dc_zeros.copy(),
-            sph_kernel=CubicSplineKernel(),
-            spectral_model=spectral_model,
-            los_depth=self.los_depth,
-            interpolant=module_interpolants.sph,
-            quiet=True,
+        m = self._make_mochi(
+            many_particle_source(), dc_zeros.copy(), spectral_model=spectral_model
         )
         m.insert_source_in_cube()
         assert requested == [source_fields]
@@ -2529,15 +2521,7 @@ class TestMochi:
         Without numba it is shown by default unless ``quiet``, or if requested. With
         numba it is never shown, and requesting it warns.
         """
-        m = Mochi(
-            source=many_particle_source(),
-            datacube=dc_zeros.copy(),
-            sph_kernel=CubicSplineKernel(),
-            spectral_model=DiracDeltaSpectrum(),
-            los_depth=self.los_depth,
-            interpolant=module_interpolants.sph,
-            quiet=quiet,
-        )
+        m = self._make_mochi(many_particle_source(), dc_zeros.copy(), quiet=quiet)
         m._numba_enabled = numba_enabled
         capsys.readouterr()
         if numba_enabled and progressbar:
@@ -2582,6 +2566,83 @@ def check_inserted_mass_accuracy(m, expected_fraction=1.0):
     ).to(U.Msun)
 
     assert U.isclose(MHI, expected_fraction * m.source.mHI_g.sum(), rtol=1e-2)
+
+
+@pytest.fixture
+def mochi_factory(request):
+    """
+    Provide :class:`~martini.mochi.mochi.Mochi` with its Mochi-specific arguments set.
+
+    For the orientation checks of :mod:`test_martini` (e.g. ``check_known_positions``),
+    which take the class to test, or a callable taking the same keyword arguments.
+    Parametrize it indirectly with ``(interpolant, adaptive_grid)``, by default ``sph``
+    on an adaptive grid.
+
+    Parameters
+    ----------
+    request : ~pytest.FixtureRequest
+        Its ``param`` (if any) gives the interpolant and whether the grid is adaptive.
+
+    Yields
+    ------
+    functools.partial
+        :class:`~martini.mochi.mochi.Mochi` with ``los_depth``, ``interpolant`` and
+        ``adaptive_grid`` set.
+    """
+    interpolant, adaptive_grid = getattr(
+        request, "param", (module_interpolants.sph, True)
+    )
+    yield functools.partial(
+        Mochi,
+        los_depth=2 * U.kpc,
+        interpolant=interpolant,
+        adaptive_grid=adaptive_grid,
+    )
+
+
+class TestMochiOrientation:
+    """
+    Check that Mochi cubes are oriented on the sky as Martini cubes are.
+
+    The checks are shared with Martini (see :mod:`test_martini`), and measure where flux
+    lands on the sky and in velocity through the WCS of the cube.
+    """
+
+    @pytest.mark.parametrize(
+        "mochi_factory",
+        tuple(
+            itertools.product(
+                (module_interpolants.sph, module_interpolants.particle_in_cell),
+                (True, False),
+            )
+        ),
+        indirect=True,
+    )
+    def test_known_positions(self, mochi_factory, cross_source):
+        """Check that particles land at their known positions and velocities."""
+        check_known_positions(mochi_factory, cross_source)
+
+    @pytest.mark.parametrize(
+        "mochi_factory",
+        ((module_interpolants.sph, True), (module_interpolants.sph, False)),
+        indirect=True,
+    )
+    def test_xy_independence(self, mochi_factory, cross_source):
+        """Check that the x (RA) and y (Dec) axes are handled independently."""
+        check_xy_independence(mochi_factory, cross_source)
+
+    @pytest.mark.parametrize("bpa", (0 * U.deg, 45 * U.deg, 90 * U.deg, 135 * U.deg))
+    def test_beam_position_angle_on_sky(
+        self, mochi_factory, single_particle_source, bpa
+    ):
+        """Check that the beam convolved into the cube has the expected orientation."""
+        check_beam_position_angle_on_sky(mochi_factory, single_particle_source, bpa)
+
+    def test_asymmetric_beam_orientation_on_sky(
+        self, mochi_factory, single_particle_source
+    ):
+        """Check the orientation on the sky of a beam that is not symmetric."""
+        check_asymmetric_beam_orientation_on_sky(mochi_factory, single_particle_source)
 
 
 class TestMochiMassAccuracy:
