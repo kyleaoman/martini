@@ -469,9 +469,9 @@ class TestAdaptiveCellGrid:
         grid.init_particle_locations(source, sph_kernel)
         return grid, sph_kernel
 
-    def test_init(self, many_particle_source, dc_zeros):
+    def test_init(self, many_particle_source, dc_zeros_basic):
         """Check class initialization."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         initial_grid_size = 3
         source = many_particle_source()
         acg = AdaptiveCellGrid(
@@ -481,9 +481,9 @@ class TestAdaptiveCellGrid:
         assert len(acg.initial_cells) == initial_grid_size**3
         # insert checks on cell locations & sizes
 
-    def test_init_particle_locations(self, many_particle_source, dc_zeros):
+    def test_init_particle_locations(self, many_particle_source, dc_zeros_basic):
         """Test actual pixel coordinates in source module tests."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         acg, _ = self._located_grid(source, datacube, AdaptiveCellGrid)
         assert acg.positions.shape == (source.hsm_g.size, 3)
@@ -491,9 +491,9 @@ class TestAdaptiveCellGrid:
         assert acg.positions.unit == U.pix
         assert acg.radii.unit == U.pix
 
-    def test_eval_grid_refinement(self, many_particle_source, dc_zeros):
+    def test_eval_grid_refinement(self, many_particle_source, dc_zeros_basic):
         """Check normal completion of eval_grid_refinement."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube, AdaptiveCellGrid)
         grid.eval_grid_refinement(
@@ -501,13 +501,13 @@ class TestAdaptiveCellGrid:
         )
         assert grid.adaptive_cells.dtype == CELL_DTYPE
 
-    def test_mem_usage(self, many_particle_source, dc_zeros):
+    def test_mem_usage(self, many_particle_source, dc_zeros_basic):
         """
         Check the memory held by the cell grid as it is refined and interpolated onto.
 
         Arrays sharing memory (``initial_cells`` is ``cells``) are counted once.
         """
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube, AdaptiveCellGrid)
         initial = [
@@ -552,14 +552,16 @@ class TestAdaptiveCellGrid:
         assert _distinct_nbytes([(a * U.pix)[5:], U.Quantity(a, copy=False)]) == 1600
 
     @pytest.mark.parametrize("emits_tree", (True, False))
-    def test_octree(self, monkeypatch, many_particle_source, dc_zeros, emits_tree):
+    def test_octree(
+        self, monkeypatch, many_particle_source, dc_zeros_basic, emits_tree
+    ):
         """
         Check that the tree of cells is built once, and again after refinement.
 
         The refinement strategies provide the tree, which is not rebuilt. Strategies
         that return cells instead have their tree built when needed.
         """
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube, AdaptiveCellGrid)
         built = []
@@ -636,9 +638,9 @@ class TestAdaptiveCellGrid:
         assert trees[0] is not trees[1]
         assert built == ([] if emits_tree else trees)
 
-    def test_init_cell_centres(self, many_particle_source, dc_zeros):
+    def test_init_cell_centres(self, many_particle_source, dc_zeros_basic):
         """Check test_init_cell_centres increment half size to lower corner pos."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         grid.test_cells = np.array([(0, 0, 0, 1)], dtype=CELL_DTYPE)
@@ -646,9 +648,9 @@ class TestAdaptiveCellGrid:
         grid.init_cell_centres(prefix="test")
         assert np.all(grid.test_cell_centres == test_centres)
 
-    def test_init_cell_volumes(self, many_particle_source, dc_zeros):
+    def test_init_cell_volumes(self, many_particle_source, dc_zeros_basic):
         """Check that rectilinear volume and distortion correction are initialized."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         size = datacube.datacube_shape[0]
@@ -665,9 +667,9 @@ class TestAdaptiveCellGrid:
         grid.init_cell_distortion_corrections(source, datacube, prefix="test")
         assert np.allclose(grid.test_cell_distortion_corrections, 1, rtol=1e-6)
 
-    def test_init_cell_distances(self, many_particle_source, dc_zeros):
+    def test_init_cell_distances(self, many_particle_source, dc_zeros_basic):
         """Check that cell distances are log-spaced about the source distance."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         centre = datacube.datacube_shape[0] / 2 - 0.5
@@ -692,10 +694,10 @@ class TestAdaptiveCellGrid:
         assert U.allclose(grid.test_cell_distances, expected_distances, rtol=1e-6)
 
     def test_cell_distances_match_particle_distances(
-        self, many_particle_source, dc_zeros
+        self, many_particle_source, dc_zeros_basic
     ):
         """Check that cells centred on particles are at the particle distances."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube)
         grid.test_cells = np.array(
@@ -751,9 +753,11 @@ class TestAdaptiveCellGrid:
         assert np.allclose(corrections, corrections[:, ::-1], rtol=1e-6)
 
     @pytest.mark.parametrize("interpolant", interpolants)
-    def test_interpolate_fields(self, many_particle_source, dc_zeros, interpolant):
+    def test_interpolate_fields(
+        self, many_particle_source, dc_zeros_basic, interpolant
+    ):
         """Check that interpolate_fields correctly assigns fields."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube)
         grid.interpolate_fields(source, sph_kernel, interpolant)
@@ -769,9 +773,9 @@ class TestAdaptiveCellGrid:
         assert grid.interpolated_extra_fields["T_g"].unit == source.T_g.unit
         assert ~np.any(np.isnan(grid.interpolated_extra_fields["T_g"]))
 
-    def test_interpolate_fields_missing(self, many_particle_source, dc_zeros):
+    def test_interpolate_fields_missing(self, many_particle_source, dc_zeros_basic):
         """Check that an interpolant leaving out a requested field is rejected."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube)
 
@@ -803,10 +807,10 @@ class TestAdaptiveCellGrid:
     # (3, 8, 8) cells of 4px cover the 12px LoS and 32x32px datacube exactly
     @pytest.mark.parametrize("grid_shape", (grid_shape, (3, 8, 8)))
     def test_uniform_grid_search(
-        self, many_particle_source, dc_zeros, interpolant, grid_shape
+        self, many_particle_source, dc_zeros_basic, interpolant, grid_shape
     ):
         """Check the uniform grid search matches the search for arbitrary cells."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid, sph_kernel = self._located_grid(source, datacube, grid_shape=grid_shape)
         if grid_shape != self.grid_shape:
@@ -828,7 +832,7 @@ class TestAdaptiveCellGrid:
         ((grid_shape, None, 1.0), ((6, 16, 16), None, 2.0), ((2, 4, 4), 8.0, 8.0)),
     )
     def test_grid_extent(
-        self, many_particle_source, dc_zeros, grid_shape, cell_size, expected_size
+        self, many_particle_source, dc_zeros_basic, grid_shape, cell_size, expected_size
     ):
         """
         Check the extent of a grid with a given shape.
@@ -839,7 +843,7 @@ class TestAdaptiveCellGrid:
         """
         source = many_particle_source()
         grid = CellGrid(
-            source, dc_zeros, self.los_region, grid_shape, cell_size=cell_size
+            source, dc_zeros_basic, self.los_region, grid_shape, cell_size=cell_size
         )
         assert grid.grid_shape == grid_shape
         assert grid.cell_size == expected_size
@@ -853,7 +857,7 @@ class TestAdaptiveCellGrid:
         los_centre = grid.los_extent / 2 - 0.5
         grid.test_cells = np.array([(los_centre - 0.5, 0, 0, 1)], dtype=CELL_DTYPE)
         grid.init_cell_centres(prefix="test")
-        grid.init_cell_distances(source, dc_zeros, prefix="test")
+        grid.init_cell_distances(source, dc_zeros_basic, prefix="test")
         assert U.isclose(grid.test_cell_distances[0], source.distance)
 
     @pytest.mark.parametrize(
@@ -885,7 +889,7 @@ class TestAdaptiveCellGrid:
     )
     @pytest.mark.parametrize("ncpu", (1, 2))
     def test_radiative_transfer_excludes_beyond_region(
-        self, many_particle_source, dc_zeros, grid_kind, layer_weights, ncpu
+        self, many_particle_source, dc_zeros_basic, grid_kind, layer_weights, ncpu
     ):
         """
         Check that only the mass within the region along the LoS reaches the cube.
@@ -897,7 +901,7 @@ class TestAdaptiveCellGrid:
         data cube pixels and the case where cells cover multiple pixels and/or are covered
         by multiple pixels.
         """
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         if grid_kind == "adaptive 1px":
             grid, _ = self._located_grid(
@@ -932,7 +936,7 @@ class TestAdaptiveCellGrid:
             assert cube_full.sum() > 0
             assert U.allclose(cube, weight * cube_full, atol=0 * cube_full.unit)
 
-    def test_radiative_transfer_cell_size(self, many_particle_source, dc_zeros):
+    def test_radiative_transfer_cell_size(self, many_particle_source, dc_zeros_basic):
         """
         Check that a uniform grid of 2px cells gives the same mass as one of 1px cells.
 
@@ -940,7 +944,7 @@ class TestAdaptiveCellGrid:
         cover. The cell distances and distortion corrections differ slightly between the
         grids.
         """
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         mid_channel = datacube.velocity_channel_edges[7:9].mean()
         cubes = []
@@ -1069,14 +1073,14 @@ class TestAdaptiveCellGrid:
         assert expected.sum() > 0
         assert np.array_equal(cube.value, np.flip(np.moveaxis(expected, 1, 2), axis=2))
 
-    def test_radiative_transfer_uniform(self, many_particle_source, dc_zeros):
+    def test_radiative_transfer_uniform(self, many_particle_source, dc_zeros_basic):
         """
         Check the cube of a uniform grid of pixel-sized cells against a weighted sum.
 
         Each column of cells along the LoS maps onto one pixel, the sum is weighted by
         the fraction of each layer of cells inside the region.
         """
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         n_cells = len(grid.cells)
@@ -1111,9 +1115,11 @@ class TestAdaptiveCellGrid:
             cube.value, np.flip(np.moveaxis(expected, 1, 2), axis=2), rtol=1e-14, atol=0
         )
 
-    def test_radiative_transfer_outside_region(self, many_particle_source, dc_zeros):
+    def test_radiative_transfer_outside_region(
+        self, many_particle_source, dc_zeros_basic
+    ):
         """Check that a region along the LoS beyond all cells gives an empty cube."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         grid = self._refined_grid(many_particle_source(), datacube)
         grid.los_region = (1e3, 2e3)
         cube = optically_thin(grid, datacube, DiracDeltaSpectrum())
@@ -1121,9 +1127,11 @@ class TestAdaptiveCellGrid:
         assert cube.shape == (datacube.n_channels, *datacube.datacube_shape[1::-1])
         assert not cube.value.any()
 
-    def test_radiative_transfer_ncpu(self, many_particle_source, dc_zeros, monkeypatch):
+    def test_radiative_transfer_ncpu(
+        self, many_particle_source, dc_zeros_basic, monkeypatch
+    ):
         """Check that the number of threads reaches the spectral model."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         grid = self._refined_grid(many_particle_source(), datacube)
         spectral_model = GaussianSpectrum()
         requested = []
@@ -1159,10 +1167,10 @@ class TestAdaptiveCellGrid:
         assert requested and all(ncpu == 2 for ncpu in requested[1:])
 
     def test_radiative_transfer_insufficient_memory(
-        self, many_particle_source, dc_zeros
+        self, many_particle_source, dc_zeros_basic
     ):
         """Check that an allowance too small even for batches is rejected."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         grid = self._refined_grid(many_particle_source(), datacube)
         grid.los_region = (-1e3, 1e3)  # all cells contribute
         cells = grid.adaptive_cells
@@ -1214,7 +1222,7 @@ class TestAdaptiveCellGrid:
 
     @pytest.mark.parametrize("batched", (False, True))
     def test_radiative_transfer_fallback(
-        self, many_particle_source, dc_zeros, capsys, batched
+        self, many_particle_source, dc_zeros_basic, capsys, batched
     ):
         """
         Check that the serial fallback gives the same cube as compiled code.
@@ -1222,7 +1230,7 @@ class TestAdaptiveCellGrid:
         The fallback sums the spectra in each pixel with numpy, in a different order, so
         the cubes agree to rounding. Its progress bar is shown only if requested.
         """
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         grid = self._refined_grid(many_particle_source(), datacube)
         kwargs = {}
         if batched:
@@ -1250,7 +1258,7 @@ class TestAdaptiveCellGrid:
         assert U.allclose(fallback, cube, rtol=1e-12, atol=0 * cube.unit)
         assert np.array_equal(with_bar, fallback)
 
-    def test_radiative_transfer_thermal(self, many_particle_source, dc_zeros):
+    def test_radiative_transfer_thermal(self, many_particle_source, dc_zeros_basic):
         """
         Check that the spectral model evaluates its velocity dispersions on the cells.
 
@@ -1258,7 +1266,7 @@ class TestAdaptiveCellGrid:
         velocity dispersion of ``sqrt(k_B T / m_p)``. A constant dispersion ignores the
         temperatures.
         """
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         grid = self._refined_grid(many_particle_source(), datacube)
         n_cells = len(grid.adaptive_cells)
         temperature = 1e4 * U.K
@@ -1277,9 +1285,9 @@ class TestAdaptiveCellGrid:
             optically_thin(grid, datacube, GaussianSpectrum(sigma=sigma)), constant
         )
 
-    def test_radiative_transfer_misaligned(self, many_particle_source, dc_zeros):
+    def test_radiative_transfer_misaligned(self, many_particle_source, dc_zeros_basic):
         """Check that cells not aligned with the pixel grid are rejected."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source()
         grid = CellGrid(source, datacube, self.los_region, (self.n_px_z // 2, 16, 16))
         grid.cells["y"] += 0.5
@@ -1976,12 +1984,12 @@ class TestMochi:
             assert n + 2 * p == c * cell_size
         assert np.prod(np.array(coarse_shape) * cell_size) <= 1.1 * np.prod(shape)
 
-    def test_los_depth_required(self, many_particle_source, dc_zeros):
+    def test_los_depth_required(self, many_particle_source, dc_zeros_basic):
         """Check that the depth along the LoS must be given."""
         with pytest.raises(TypeError, match="los_depth"):
             Mochi(
                 source=many_particle_source(),
-                datacube=dc_zeros,
+                datacube=dc_zeros_basic,
                 sph_kernel=CubicSplineKernel(),
                 spectral_model=DiracDeltaSpectrum(),
                 interpolant=module_interpolants.sph,
@@ -1996,11 +2004,13 @@ class TestMochi:
         ),
     )
     def test_invalid_los_depth_raises(
-        self, many_particle_source, dc_zeros, los_depth, error
+        self, many_particle_source, dc_zeros_basic, los_depth, error
     ):
         """Check that the depth along the LoS must be a positive length within range."""
         with pytest.raises(error, match="los_depth|line-of-sight depth"):
-            self._make_mochi(many_particle_source(), dc_zeros, los_depth=los_depth)
+            self._make_mochi(
+                many_particle_source(), dc_zeros_basic, los_depth=los_depth
+            )
 
     def test_los_region(self):
         """
@@ -2019,7 +2029,7 @@ class TestMochi:
             with pytest.raises(ValueError, match="line-of-sight depth"):
                 Mochi._los_region(bad_depth, distance, px_size)
 
-    def test_prune_particles(self, dc_zeros):
+    def test_prune_particles(self, dc_zeros_basic):
         """
         Check that particles are pruned in RA, Dec and LoS distance only.
 
@@ -2055,7 +2065,7 @@ class TestMochi:
         )
         m = Mochi(
             source=source,
-            datacube=dc_zeros,
+            datacube=dc_zeros_basic,
             beam=GaussianBeam(),
             sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
@@ -2310,7 +2320,9 @@ class TestMochi:
         m.insert_source_in_cube()
         assert U.allclose(m.sph_kernel.sm_ranges, expected)
 
-    def test_pixcoords_match_padded_datacube(self, many_particle_source, dc_zeros):
+    def test_pixcoords_match_padded_datacube(
+        self, many_particle_source, dc_zeros_basic
+    ):
         """
         Check particle pixel coordinates after padding the datacube for the coarse grid.
 
@@ -2320,7 +2332,7 @@ class TestMochi:
         beam = GaussianBeam()
         m = Mochi(
             source=many_particle_source(),
-            datacube=dc_zeros,
+            datacube=dc_zeros_basic,
             beam=beam,
             sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
@@ -2359,14 +2371,14 @@ class TestMochi:
     def test_insert_source_in_cube(
         self,
         many_particle_source,
-        dc_zeros,
+        dc_zeros_basic,
         interpolant,
         refinement_strategy,
         spectral_model,
         adaptive_grid,
     ):
         """Check that API call resolves without error."""
-        datacube = dc_zeros
+        datacube = dc_zeros_basic
         source = many_particle_source(hsm_g=0.5 * U.kpc)
         beam = GaussianBeam()
         spectral_model = spectral_model()
@@ -2386,13 +2398,15 @@ class TestMochi:
         m.insert_source_in_cube()
 
     @pytest.mark.parametrize("adaptive_grid", [True, False])
-    def test_mem_lim(self, monkeypatch, many_particle_source, dc_zeros, adaptive_grid):
+    def test_mem_lim(
+        self, monkeypatch, many_particle_source, dc_zeros_basic, adaptive_grid
+    ):
         """Check that the memory limit batches the interpolation onto the cell grid."""
 
         def make_mochi():
             return self._make_mochi(
                 many_particle_source(hsm_g=0.5 * U.kpc),
-                dc_zeros.copy(),
+                dc_zeros_basic.copy(),
                 interpolant=module_interpolants.mfm,
                 adaptive_grid=adaptive_grid,
             )
@@ -2445,11 +2459,11 @@ class TestMochi:
             atol=1e-12 * np.abs(m.datacube._array).max(),
         )
 
-    def test_mem_lim_refinement(self, many_particle_source, dc_zeros):
+    def test_mem_lim_refinement(self, many_particle_source, dc_zeros_basic):
         """Check that refinement stops with an error if the memory limit is too low."""
         m = self._make_mochi(
             many_particle_source(hsm_g=0.5 * U.kpc),
-            dc_zeros.copy(),
+            dc_zeros_basic.copy(),
             interpolant=module_interpolants.mfm,
         )
         cell_grid = m._make_cell_grid()
@@ -2469,7 +2483,12 @@ class TestMochi:
         ),
     )
     def test_extra_fields(
-        self, monkeypatch, many_particle_source, dc_zeros, spectral_model, source_fields
+        self,
+        monkeypatch,
+        many_particle_source,
+        dc_zeros_basic,
+        spectral_model,
+        source_fields,
     ):
         """
         Check which source attributes are interpolated for each spectral model.
@@ -2503,7 +2522,7 @@ class TestMochi:
 
         monkeypatch.setattr(CellGrid, "interpolate_fields", record_fields)
         m = self._make_mochi(
-            many_particle_source(), dc_zeros.copy(), spectral_model=spectral_model
+            many_particle_source(), dc_zeros_basic.copy(), spectral_model=spectral_model
         )
         m.insert_source_in_cube()
         assert requested == [source_fields]
@@ -2513,7 +2532,13 @@ class TestMochi:
     @pytest.mark.parametrize("quiet", (True, False))
     @pytest.mark.parametrize("progressbar", (None, True, False))
     def test_progressbar(
-        self, many_particle_source, dc_zeros, capsys, numba_enabled, quiet, progressbar
+        self,
+        many_particle_source,
+        dc_zeros_basic,
+        capsys,
+        numba_enabled,
+        quiet,
+        progressbar,
     ):
         """
         Check that a progress bar is shown.
@@ -2521,7 +2546,7 @@ class TestMochi:
         Without numba it is shown by default unless ``quiet``, or if requested. With
         numba it is never shown, and requesting it warns.
         """
-        m = self._make_mochi(many_particle_source(), dc_zeros.copy(), quiet=quiet)
+        m = self._make_mochi(many_particle_source(), dc_zeros_basic.copy(), quiet=quiet)
         m._numba_enabled = numba_enabled
         capsys.readouterr()
         if numba_enabled and progressbar:
@@ -2533,6 +2558,30 @@ class TestMochi:
             progressbar or (progressbar is None and not quiet)
         )
         assert ("100%|" in capsys.readouterr().err) == shown
+
+    @pytest.mark.parametrize("out_mode", ("fits", "hdf5"))
+    def test_cube_variants(
+        self, dc_zeros, single_particle_source, out_mode, tmp_path_factory
+    ):
+        """
+        Check mass accuracy for each variant of the data cube.
+
+        The cube may have a Stokes axis and velocity or frequency channels, which Mochi
+        handles when assembling and writing the cube. The other tests use a single
+        variant (``dc_zeros_basic``), this one checks one configuration for all.
+        """
+        m = Mochi(
+            source=single_particle_source(),
+            datacube=dc_zeros,
+            beam=GaussianBeam(),
+            spectral_model=GaussianSpectrum(),
+            sph_kernel=CubicSplineKernel(),
+            los_depth=8 * U.kpc,  # deep enough to contain the particle's kernel
+            interpolant=module_interpolants.sph,
+            quiet=True,
+        )
+        m.insert_source_in_cube()
+        check_mass_accuracy(m, out_mode, tmp_path_factory.mktemp("cube"))
 
 
 def check_inserted_mass_accuracy(m, expected_fraction=1.0):
@@ -2655,7 +2704,7 @@ class TestMochiMassAccuracy:
     @pytest.mark.parametrize("out_mode", ("fits", "hdf5"))
     def test_mass_accuracy(
         self,
-        dc_zeros,
+        dc_zeros_basic,
         sph_kernel,
         interpolant,
         adaptive_grid,
@@ -2678,7 +2727,7 @@ class TestMochiMassAccuracy:
         # single_particle_source has a mass of 1E4Msun, temperature of 1E4K
         mochi_kwargs = dict(
             source=source,
-            datacube=dc_zeros,
+            datacube=dc_zeros_basic,
             beam=GaussianBeam(),
             noise=None,
             spectral_model=spectral_model(),
