@@ -893,39 +893,47 @@ class _BaseMartini:
                     equivalencies=[self._datacube.arcsec2_to_pix],
                 )
         if not quiet and not _no_summary:
-            # sum over (views of) the cube first, then apply scalar factors, to avoid
-            # allocating cube-sized temporary arrays:
-            cube_no_pad = self._datacube._array[self._datacube.pad_mask]
-            inserted_flux_density = (
-                np.sum(cube_no_pad) * self._datacube.px_size**2
-            ).to(U.Jy)
-            inserted_mass = (
-                2.36e5
-                * U.Msun
-                * self.source.distance.to_value(U.Mpc) ** 2
-                * np.sum(
-                    (cube_no_pad.sum((0, 1)) * self._datacube.px_size**2)
-                    .squeeze()
-                    .to_value(U.Jy)
-                    * np.abs(
-                        np.diff(
-                            self._datacube.velocity_channel_edges.to_value(U.km / U.s)
-                        )
-                    )
+            self._log_insertion_summary()
+        return
+
+    def _log_insertion_summary(self) -> None:
+        """
+        Log a summary of the cube after inserting the source.
+
+        The flux density and mass in the cube (excluding padding), with the mass as a
+        fraction of the initial source mass, and the maximum and median non-zero pixel.
+        """
+        # sum over (views of) the cube first, then apply scalar factors, to avoid
+        # allocating cube-sized temporary arrays:
+        cube_no_pad = self._datacube._array[self._datacube.pad_mask]
+        inserted_flux_density = (np.sum(cube_no_pad) * self._datacube.px_size**2).to(
+            U.Jy
+        )
+        inserted_mass = (
+            2.36e5
+            * U.Msun
+            * self.source.distance.to_value(U.Mpc) ** 2
+            * np.sum(
+                (cube_no_pad.sum((0, 1)) * self._datacube.px_size**2)
+                .squeeze()
+                .to_value(U.Jy)
+                * np.abs(
+                    np.diff(self._datacube.velocity_channel_edges.to_value(U.km / U.s))
                 )
             )
-            log.message(
-                f"Flux density in cube: {inserted_flux_density:.2e}",
-                f"Mass in cube (assuming distance {self.source.distance:.2f} and a"
-                " spatially resolved source):"
-                f" {inserted_mass:.2e}",
-                f"  [{inserted_mass / self.source.input_mass * 100 << 1:.0f}%"
-                " of initial source mass]",
-                f"Maximum pixel: {self._datacube._array.max():.2e}",
-                "Median non-zero pixel:"
-                f" {np.median(self._datacube._array[self._datacube._array > 0]):.2e}",
-                extra_indent=1,
-            )
+        )
+        self._logger.message(
+            f"Flux density in cube: {inserted_flux_density:.2e}",
+            f"Mass in cube (assuming distance {self.source.distance:.2f} and a"
+            " spatially resolved source):"
+            f" {inserted_mass:.2e}",
+            f"  [{inserted_mass / self.source.input_mass * 100 << 1:.0f}%"
+            " of initial source mass]",
+            f"Maximum pixel: {self._datacube._array.max():.2e}",
+            "Median non-zero pixel:"
+            f" {np.median(self._datacube._array[self._datacube._array > 0]):.2e}",
+            extra_indent=1,
+        )
         return
 
     def reset(self) -> None:
