@@ -4,6 +4,7 @@ Provides the generic :class:`~martini.sources.sph_source.SPHSource` class.
 Enables working with any SPH or similar simulation as input.
 """
 
+from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING
@@ -40,6 +41,10 @@ setattr(CartesianDifferential, "translate", translate_d)
 setattr(CartesianDifferential, "affine_transform", affine_transform_d)
 
 
+class EmptySourceWarning(UserWarning):
+    """Warn that a source has no particles."""
+
+
 def _index_spectralcoord(
     spectralcoord: SpectralCoord, index: slice | np.ndarray
 ) -> SpectralCoord:
@@ -62,8 +67,17 @@ def _index_spectralcoord(
     ~astropy.coordinates.SpectralCoord
         The indexed spectral coordinates.
     """
-    return spectralcoord[index].replicate(
-        target=spectralcoord.target[index], copy=False
+    # Construct directly instead of using ``SpectralCoord.replicate``: that falls back to
+    # the original target if the new one is empty (it checks truthiness, and an empty
+    # ``SkyCoord`` is falsy), leaving a mismatched target when indexing selects nothing.
+    # https://github.com/astropy/astropy/issues/20970
+    return SpectralCoord(
+        spectralcoord.quantity[index],
+        observer=spectralcoord.observer,
+        target=spectralcoord.target[index],
+        doppler_convention=spectralcoord.doppler_convention,
+        doppler_rest=spectralcoord.doppler_rest,
+        copy=False,
     )
 
 
@@ -278,6 +292,11 @@ class SPHSource(object):
         self.hsm_g = hsm_g
 
         self.npart = self.coordinates_g.size
+        if self.npart == 0:
+            warn(
+                f"{self.__class__.__name__} initialized without particles.",
+                EmptySourceWarning,
+            )
 
         self.ra = ra
         self.dec = dec
@@ -326,8 +345,17 @@ class SPHSource(object):
         self.coordinates_g.differentials["s"] = CartesianDifferential(
             self.coordinates_g.differentials["s"].d_xyz + vhubble_vectors
         )
+        # Realize the frame explicitly: ``SkyCoord(representation, frame=...)`` drops the
+        # velocity differentials of an empty (zero particle) representation.
+        # https://github.com/astropy/astropy/issues/20968
+        frame = self.coordinate_frame if self.coordinate_frame is not None else ICRS()
         self.skycoords = SkyCoord(
-            self.coordinates_g, frame=self.coordinate_frame, copy=True
+            frame.realize_frame(
+                self.coordinates_g.represent_as(
+                    frame.representation_type, frame.differential_type
+                )
+            ),
+            copy=True,
         )
         origin_skycoord = SkyCoord(
             x=0 * U.kpc,
@@ -424,14 +452,13 @@ class SPHSource(object):
         ----------
         mask : ~numpy.ndarray
             Boolean mask. Remove particles with indices corresponding to ``False`` values
-            from the source arrays.
+            from the source arrays. Masking out all particles is allowed, leaving an
+            empty source (that contributes nothing to a mock observation).
         """
+        mask = np.asarray(mask, dtype=bool)
         if mask.size != self.npart:
             raise ValueError("Mask must have same length as particle arrays.")
-        mask_sum = np.sum(mask)
-        if mask_sum == 0:
-            raise RuntimeError("No non-zero mHI source particles in target region.")
-        self.npart = mask_sum
+        self.npart = np.sum(mask)
         if self.T_g is not None and not self.T_g.isscalar:
             self.T_g = self.T_g[mask]
         if not self.mHI_g.isscalar:
@@ -815,12 +842,14 @@ class SPHSource(object):
             :class:`~astropy.units.Quantity`, with dimensions of angle.
             The coordinate axes extend from ``-lim`` to ``lim``. If unspecified, the
             maximum angular separation between the source centre defined by its ``ra`` and
-            ``dec`` and the particle sky positions is used.
+            ``dec`` and the particle sky positions is used (or 1 arcmin if the source has
+            no particles).
 
         vlim : ~astropy.units.Quantity, optional
             :class:`~astropy.units.Quantity`, with dimensions of speed.
             The velocity axes and colour bar extend from ``-vlim`` to ``vlim``. If
-            unspecified, the maximum absolute velocity of particles in the source is used.
+            unspecified, the maximum absolute velocity of particles in the source is used
+            (or 100 km/s if the source has no particles).
 
         point_scaling : str, optional
             By default points are scaled in size and transparency according to their HI
@@ -846,24 +875,31 @@ class SPHSource(object):
         self._init_skycoords()
         assert self.skycoords is not None  # placate mypy
 
-        lim = (
-            np.max(
+        # Default limits enclose all particles. Without particles (or if they're all at
+        # the centre) there's no extent to enclose, so fall back to fixed limits.
+        if lim is None:
+            lim = np.max(
                 SkyCoord(self.ra, self.dec, frame=self.coordinate_frame)
                 .separation(self.skycoords)
-                .to_value(U.deg)
-            )
-            if lim is None
-            else lim.to_value(U.deg)
-        )
-        vlim = (
-            np.max(
-                np.abs(
-                    (self.skycoords.radial_velocity - self.vsys).to_value(U.km / U.s)
+                .to_value(U.deg),
+                initial=0,
+            ) or (1 * U.arcmin).to_value(U.deg)
+        else:
+            lim = lim.to_value(U.deg)
+        if vlim is None:
+            vlim = (
+                np.max(
+                    np.abs(
+                        (self.skycoords.radial_velocity - self.vsys).to_value(
+                            U.km / U.s
+                        )
+                    ),
+                    initial=0,
                 )
+                or 100.0
             )
-            if vlim is None
-            else vlim.to_value(U.km / U.s)
-        )
+        else:
+            vlim = vlim.to_value(U.km / U.s)
         wrapped_ra = self.skycoords.ra.wrap_at(self.ra + 180 * U.deg)
         cmask = np.logical_and.reduce(
             (
@@ -892,7 +928,7 @@ class SPHSource(object):
         size_scale = (
             hsm_g.to_value(U.kpc)
             / (lim * U.deg * self.distance).to_value(U.kpc, U.dimensionless_angles())
-            if (hsm_g.isscalar or mask.size <= 1)
+            if hsm_g.isscalar
             else (
                 hsm_g[mask].to_value(U.kpc)
                 / (lim * U.deg * self.distance).to_value(

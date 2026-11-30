@@ -1,7 +1,7 @@
 """Provide classes to load many simuation data formats and create an HI source."""
 
 # generic source class:
-from .sph_source import SPHSource
+from .sph_source import SPHSource, EmptySourceWarning
 
 # toolkit-specific source classes:
 from .so_source import SOSource
@@ -18,6 +18,7 @@ from .combined_source import CombinedSource
 
 __all__ = [
     "SPHSource",
+    "EmptySourceWarning",
     "SOSource",
     "SWIFTGalaxySource",
     "ColibreSource",

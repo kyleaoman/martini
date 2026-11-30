@@ -1,6 +1,7 @@
 """Test functionality of HI source module."""
 
 import os
+import warnings
 import pytest
 import numpy as np
 import h5py
@@ -8,7 +9,7 @@ from requests.exceptions import HTTPError
 from scipy.spatial.transform import Rotation
 from astropy import units as U
 from martini.datacube import DataCube, HIfreq
-from martini.sources import SPHSource, TNGSource, CombinedSource
+from martini.sources import SPHSource, TNGSource, CombinedSource, EmptySourceWarning
 from martini.L_coords import L_coords
 from martini.sources._extra_cartesian_transforms import (
     translate,
@@ -25,9 +26,10 @@ from astropy.coordinates import (
     SpectralCoord,
     ICRS,
     FK5,
+    Angle,
 )
 from martini.__version__ import __version__
-from conftest import TNG_SERVER_ERRORS
+from conftest import TNG_SERVER_ERRORS, _SINGLE_PARTICLE, _NO_PARTICLES
 
 
 class TestSourceUtilities:
@@ -109,6 +111,42 @@ class TestSourceUtilities:
         m = np.ones(1) * U.Msun
         with pytest.raises(RuntimeError, match="exactly aligned"):
             L_align(xyz, vxyz, m)
+
+    @staticmethod
+    def _assert_z_aligned_rotation(rotmat):
+        """
+        Check that a matrix is a rotation that leaves the z-axis unchanged.
+
+        Parameters
+        ----------
+        rotmat : ~numpy.ndarray
+            The rotation matrix to check.
+        """
+        assert np.isfinite(rotmat).all()
+        assert np.allclose(rotmat.dot(rotmat.T), np.eye(3))
+        assert np.isclose(np.linalg.det(rotmat), 1)
+        assert np.allclose(rotmat.dot(np.array([0, 0, 1])), [0, 0, 1])
+
+    @pytest.mark.parametrize("shape", ((0, 3), (3, 0)))
+    def test_L_align_no_particles(self, shape):
+        """Check that without particles we get a rotation with z as the L axis."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rotmat = L_align(
+                np.zeros(shape) * U.kpc,
+                np.zeros(shape) * U.km / U.s,
+                np.zeros(0) * U.Msun,
+            )
+        self._assert_z_aligned_rotation(rotmat)
+
+    def test_L_align_zero_angular_momentum(self):
+        """Check that we warn and use z as the L axis if there is no net L."""
+        xyz = np.ones((5, 3)) * U.kpc
+        vxyz = np.zeros((5, 3)) * U.km / U.s
+        m = np.ones(5) * U.Msun
+        with pytest.warns(RuntimeWarning, match="zero net angular momentum"):
+            rotmat = L_align(xyz, vxyz, m)
+        self._assert_z_aligned_rotation(rotmat)
 
     def test_translate(self):
         """Check that cartesian representation transforms correctly."""
@@ -519,8 +557,8 @@ class TestSPHSource:
         # make sure we have a scalar value for one field to check it's handled
         assert particles_before["hsm_g"].isscalar
         mask = np.r_[
-            np.ones(npart_before_mask - npart_before_mask // 3, dtype=int),
-            np.zeros(npart_before_mask // 3, dtype=int),
+            np.ones(npart_before_mask - npart_before_mask // 3, dtype=bool),
+            np.zeros(npart_before_mask // 3, dtype=bool),
         ]
         s.apply_mask(mask)
         for k in particle_fields:
@@ -570,10 +608,62 @@ class TestSPHSource:
             ValueError, match="Mask must have same length as particle arrays."
         ):
             s.apply_mask(np.array([1, 2, 3]))
-        with pytest.raises(
-            RuntimeError, match="No non-zero mHI source particles in target region."
+
+    @pytest.mark.parametrize("dtype", (bool, int))
+    def test_apply_mask_all(self, s, dc_zeros, dtype):
+        """Check that masking out all particles leaves a consistent empty source."""
+        s._init_skycoords()
+        s._init_pixcoords(dc_zeros, n_px_z=8)
+        s.apply_mask(np.zeros(s.npart, dtype=dtype))
+        assert s.npart == 0
+        assert s.coordinates_g.shape == (0,)
+        assert s.skycoords.shape == (0,)
+        assert s.spectralcoords.shape == (0,)
+        assert s.spectralcoords.target.shape == (0,)
+        assert s.pixcoords.shape == (3, 0)
+        assert s.los_distance_pixcoords.shape == (0,)
+        for field in ("mHI_g", "T_g", "hsm_g"):
+            value = getattr(s, field)
+            assert value.isscalar or value.shape == (0,)
+
+    def test_no_particles_warns(self):
+        """Check that initializing a source warns only if it has no particles."""
+        with pytest.warns(
+            EmptySourceWarning, match="SPHSource initialized without particles"
         ):
-            s.apply_mask(np.zeros(s.npart, dtype=int))
+            SPHSource(**_NO_PARTICLES)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", EmptySourceWarning)
+            SPHSource(**_SINGLE_PARTICLE)
+
+    @pytest.mark.parametrize("has_particle", (True, False))
+    def test_no_coordinate_frame(self, has_particle, dc_zeros):
+        """Check that sky coordinates default to ICRS without a coordinate frame."""
+        if has_particle:
+            source = SPHSource(**{**_SINGLE_PARTICLE, "coordinate_frame": None})
+        else:
+            with pytest.warns(EmptySourceWarning):
+                source = SPHSource(**{**_NO_PARTICLES, "coordinate_frame": None})
+        source._init_skycoords()
+        assert isinstance(source.skycoords.frame, ICRS)
+        assert source.skycoords.radial_velocity.shape == (source.npart,)
+        source._init_pixcoords(dc_zeros)
+        assert source.pixcoords.shape == (3, source.npart)
+
+    def test_no_particles(self, no_particle_source, dc_zeros):
+        """Check that a source without particles can be initialized and transformed."""
+        source = no_particle_source
+        assert source.npart == 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            source.rotate(L_coords=L_coords())
+            source._init_skycoords()
+            source._init_pixcoords(dc_zeros, n_px_z=8)
+        assert source.skycoords.shape == (0,)
+        assert source.skycoords.radial_velocity.shape == (0,)
+        assert source.spectralcoords.shape == (0,)
+        assert source.pixcoords.shape == (3, 0)
+        assert source.los_distance_pixcoords.shape == (0,)
 
     def test_rotate_axis_angle(self, s):
         """Test that we can rotate by an axis-angle transformation."""
@@ -778,7 +868,9 @@ class TestSPHSource:
             s.load_affine_transformations(testfile)
 
 
-@pytest.mark.parametrize("source_fixture", ("s", "combined_source"))
+@pytest.mark.parametrize(
+    "source_fixture", ("s", "combined_source", "no_particle_source")
+)
 class TestPreview:
     """Tests of the source preview functionality."""
 
@@ -820,6 +912,30 @@ class TestPreview:
         source = request.getfixturevalue(source_fixture)
         testfile = str(tmp_path_factory.mktemp("preview") / f"preview.{ext}")
         plt.close(source.preview(save=testfile))
+
+
+@pytest.mark.parametrize(("lim", "n_in"), ((1e-3 * U.arcsec, 0), (10 * U.arcsec, 1)))
+def test_preview_few_particles_in_view(single_particle_source, lim, n_in):
+    """Check the preview with 0 or 1 particles (with own smoothing lengths) in view."""
+    pytest.importorskip(
+        "matplotlib", reason="matplotlib (optional dependency) not available."
+    )
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    matplotlib.use("Agg")
+
+    # one particle very near the centre (0.07 arcsec), one far away (> 1 deg)
+    source = single_particle_source(
+        T_g=np.ones(2) * 1.0e4 * U.K,
+        mHI_g=np.ones(2) * 1.0e4 * U.Msun,
+        xyz_g=U.Quantity([[1.0e-3, 1.0e-3, 1.0e-3], [0, 100, 0]], U.kpc),
+        vxyz_g=np.zeros((2, 3)) * U.km / U.s,
+        hsm_g=np.ones(2) * U.kpc,
+    )
+    figure = source.preview(lim=lim, vlim=100 * U.km / U.s)
+    assert len(figure.axes[0].collections[0].get_offsets()) == n_in
+    plt.close(figure)
 
 
 class TestEagleSource:
@@ -1586,6 +1702,100 @@ class TestCombinedSource:
         assert combined_source._spectralcoords is not None
         for source in combined_source.sources:
             assert (source.spectralcoords.radial_velocity != 0).all()
+
+    def test_mask_out_one_source(self, combined_source, dc_zeros):
+        """Check that masking out all particles of one source leaves it empty."""
+        combined_source._init_skycoords()
+        combined_source._init_pixcoords(dc_zeros)
+        n1, n2 = (source.npart for source in combined_source.sources)
+        combined_source.apply_mask(
+            np.r_[np.zeros(n1, dtype=bool), np.ones(n2, dtype=bool)]
+        )
+        assert combined_source.npart == n2
+        empty, full = combined_source.sources
+        assert empty.npart == 0
+        assert full.npart == n2
+        assert empty.skycoords.shape == (0,)
+        assert empty.spectralcoords.shape == (0,)
+        assert empty.spectralcoords.target.shape == (0,)
+        assert empty.pixcoords.shape == (3, 0)
+        assert combined_source.skycoords.shape == (n2,)
+        assert combined_source.pixcoords.shape == (3, n2)
+
+    def test_apply_badmask(self, combined_source):
+        """Check that a mask of the wrong length is rejected."""
+        with pytest.raises(
+            ValueError, match="Mask must have same length as particle arrays."
+        ):
+            combined_source.apply_mask(np.ones(combined_source.npart + 1, dtype=bool))
+
+    @pytest.mark.parametrize("prop", ("distance", "vsys"))
+    def test_scalar_properties_no_particles(self, combined_source, prop):
+        """Check that distance and vsys are plain means if no source has particles."""
+        combined_source.apply_mask(np.zeros(combined_source.npart, dtype=bool))
+        assert np.isclose(
+            getattr(combined_source, prop),
+            np.mean(
+                U.Quantity(
+                    [getattr(source, prop) for source in combined_source.sources]
+                )
+            ),
+        )
+
+    @pytest.mark.parametrize("props", (("ra", "dec"), ("dec", "ra")))
+    def test_sky_position(self, combined_source, props):
+        """Check that ra and dec are those of the mass-weighted mean direction."""
+        # sources are close together, so this is ~the mass-weighted mean ra and dec
+        masses = U.Quantity([source.mHI_g.sum() for source in combined_source.sources])
+        # either property can be evaluated first:
+        for prop in props:
+            assert U.isclose(
+                getattr(combined_source, prop),
+                np.sum(
+                    U.Quantity(
+                        [getattr(source, prop) for source in combined_source.sources]
+                    )
+                    * masses
+                )
+                / masses.sum(),
+                atol=1.0e-4 * U.deg,
+            )
+
+    def test_sky_position_wraps(self, single_particle_source):
+        """Check that the ra of sources either side of ra = 0 averages to ~0, not 180."""
+        combined_source = CombinedSource(
+            [
+                single_particle_source(ra=359.9 * U.deg),
+                single_particle_source(ra=0.1 * U.deg),
+            ]
+        )
+        assert U.isclose(
+            Angle(combined_source.ra).wrap_at(180 * U.deg), 0 * U.deg, atol=1e-6 * U.deg
+        )
+        assert U.isclose(combined_source.dec, 0 * U.deg, atol=1e-6 * U.deg)
+
+    def test_preview_with_empty_source(
+        self, single_particle_source, no_particle_source
+    ):
+        """Check that the preview skips sources without particles."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        source = single_particle_source()
+        combined_figure = CombinedSource([no_particle_source, source]).preview()
+        sp1 = combined_figure.axes[0]
+        # only the source with a particle is drawn, so the axis limits match its preview
+        assert len(sp1.collections) == 1
+        combined_xlim = sp1.get_xlim()
+        plt.close(combined_figure)
+        source_figure = source.preview()
+        assert np.allclose(combined_xlim, source_figure.axes[0].get_xlim())
+        plt.close(source_figure)
 
     @pytest.mark.parametrize("prop", ("distance", "vsys"))
     def test_scalar_properties(self, combined_source, prop):

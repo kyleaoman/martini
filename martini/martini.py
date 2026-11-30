@@ -22,7 +22,7 @@ import warnings
 from warnings import warn
 from martini.beams import _BaseBeam
 from martini.datacube import DataCube, _GlobalProfileDataCube
-from martini.sources import SPHSource
+from martini.sources import SPHSource, EmptySourceWarning
 from martini.sph_kernels import DiracDeltaKernel, _BaseSPHKernel
 from martini.spectral_models import _BaseSpectrum
 from martini.noise import _BaseNoise
@@ -397,6 +397,12 @@ class _BaseMartini:
                 f"{self.source.npart} particles remaining with total HI mass of "
                 f"{self.source.mHI_g.sum() << U.Msun:.2e}.",
                 quiet=self.quiet,
+            )
+        if self.source.npart == 0:
+            warn(
+                "No source particles remain after pruning, the"
+                f" {self._target_name} will contain no signal from the source.",
+                EmptySourceWarning,
             )
         return
 
@@ -922,16 +928,26 @@ class _BaseMartini:
                 )
             )
         )
+        positive_pixels = self._datacube._array[self._datacube._array > 0]
         self._logger.message(
             f"Flux density in cube: {inserted_flux_density:.2e}",
             f"Mass in cube (assuming distance {self.source.distance:.2f} and a"
             " spatially resolved source):"
             f" {inserted_mass:.2e}",
-            f"  [{inserted_mass / self.source.input_mass * 100 << 1:.0f}%"
-            " of initial source mass]",
+            *(
+                (
+                    f"  [{inserted_mass / self.source.input_mass * 100 << 1:.0f}%"
+                    " of initial source mass]",
+                )
+                if self.source.input_mass > 0
+                else ()
+            ),
             f"Maximum pixel: {self._datacube._array.max():.2e}",
-            "Median non-zero pixel:"
-            f" {np.median(self._datacube._array[self._datacube._array > 0]):.2e}",
+            *(
+                (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
+                if positive_pixels.size > 0
+                else ()
+            ),
             extra_indent=1,
         )
         return
@@ -1439,12 +1455,16 @@ class Martini(_BaseMartini):
                 equivalencies=U.beam_angular_area(self.beam.area),
             )
         if not self.quiet:
+            positive_pixels = self._datacube._array[self._datacube._array > 0]
             self._logger.message(
                 "Data cube RMS after beam convolution:"
                 f" {np.std(self._datacube._array):.2e}",
                 f"Maximum pixel: {self._datacube._array.max():.2e}",
-                "Median non-zero pixel:"
-                f" {np.median(self._datacube._array[self._datacube._array > 0]):.2e}",
+                *(
+                    (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
+                    if positive_pixels.size > 0
+                    else ()
+                ),
                 extra_indent=1,
             )
         return
@@ -2257,8 +2277,14 @@ class GlobalProfile(_BaseMartini):
                 f"Flux density in spectrum: {inserted_flux_density:.2e}",
                 f"Mass in spectrum (assuming distance {self.source.distance:.2f}):"
                 f" {inserted_mass:.2e}",
-                f"  [{inserted_mass / self.source.input_mass * 100:.0f}%"
-                " of initial source mass]",
+                *(
+                    (
+                        f"  [{inserted_mass / self.source.input_mass * 100:.0f}%"
+                        " of initial source mass]",
+                    )
+                    if self.source.input_mass > 0
+                    else ()
+                ),
                 extra_indent=1,
             )
 

@@ -11,6 +11,7 @@ from astropy.coordinates import (
     SkyCoord,
     SpectralCoord,
     CartesianRepresentation,
+    UnitSphericalRepresentation,
 )
 from martini.sources.sph_source import SPHSource, _index_spectralcoord
 from ..datacube import DataCube
@@ -251,6 +252,21 @@ class CombinedSource(SPHSource):
         edges = np.r_[0, np.cumsum([source.npart for source in self.sources])]
         return [slice(start, end) for start, end in zip(edges[:-1], edges[1:])]
 
+    def _source_weights(self) -> np.ndarray | None:
+        """
+        Get the weights of the combined sources for averaging their properties.
+
+        Returns
+        -------
+        ~numpy.ndarray or None
+            The HI mass of each source in solar masses, or ``None`` (meaning equal
+            weights) if the total HI mass is zero, for example if no source has particles.
+        """
+        weights = np.array(
+            [source.mHI_g.sum().to_value(U.Msun) for source in self.sources]
+        )
+        return weights if weights.sum() > 0 else None
+
     @property
     @U.quantity_input
     def distance(self) -> U.Quantity[U.Mpc]:
@@ -271,7 +287,7 @@ class CombinedSource(SPHSource):
         if self._distance is None:
             self._distance = np.average(
                 U.Quantity([source.distance for source in self.sources]),
-                weights=U.Quantity([source.mHI_g.sum() for source in self.sources]),
+                weights=self._source_weights(),
             )
         return self._distance
 
@@ -296,9 +312,72 @@ class CombinedSource(SPHSource):
         if self._vsys is None:
             self._vsys = np.average(
                 U.Quantity([source.vsys for source in self.sources]),
-                weights=U.Quantity([source.mHI_g.sum() for source in self.sources]),
+                weights=self._source_weights(),
             )
         return self._vsys
+
+    def _init_sky_position(self) -> None:
+        """
+        Estimate the sky position of the combined sources.
+
+        The position is the direction of the HI mass-weighted mean of the unit vectors
+        pointing to each of the combined sources. Handles wrapping RA.
+        """
+        unit_vectors = np.array(
+            [
+                UnitSphericalRepresentation(source.ra, source.dec)
+                .represent_as(CartesianRepresentation)
+                .xyz.to_value(U.dimensionless_unscaled)
+                for source in self.sources
+            ]
+        )
+        mean_direction = CartesianRepresentation(
+            np.average(unit_vectors, axis=0, weights=self._source_weights())
+        ).represent_as(UnitSphericalRepresentation)
+        self._ra = U.Quantity(mean_direction.lon, U.deg)
+        self._dec = U.Quantity(mean_direction.lat, U.deg)
+
+    @property
+    @U.quantity_input
+    def ra(self) -> U.Quantity[U.deg]:
+        """
+        The approximate right ascension of the source.
+
+        A :class:`~martini.sources.combined_source.CombinedSource` has no well-defined
+        position. This property estimates a right ascension as that of the HI
+        mass-weighted mean direction to the combined sources. This has no influence on the
+        output produced by :mod:`martini`, but is used to centre preview figures.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle. The right
+            ascension of the HI mass-weighted mean direction to the combined sources.
+        """
+        if self._ra is None:
+            self._init_sky_position()
+        return self._ra
+
+    @property
+    @U.quantity_input
+    def dec(self) -> U.Quantity[U.deg]:
+        """
+        The approximate declination of the source.
+
+        A :class:`~martini.sources.combined_source.CombinedSource` has no well-defined
+        position. This property estimates a declination as that of the HI mass-weighted
+        mean direction to the combined sources. This has no influence on the output
+        produced by :mod:`martini`, but is used to centre preview figures.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle. The declination of
+            the HI mass-weighted mean direction to the combined sources.
+        """
+        if self._dec is None:
+            self._init_sky_position()
+        return self._dec
 
     def preview(
         self,
@@ -360,8 +439,12 @@ class CombinedSource(SPHSource):
         """
         import matplotlib.pyplot as plt
 
-        # guaranteed by __init__ to have at least one source.
-        figure = self.sources[0].preview(
+        # skip empty sources unless all sources are empty
+        # guaranteed by __init__ to have at least one source
+        sources = [source for source in self.sources if source.npart > 0] or [
+            self.sources[0]
+        ]
+        figure = sources[0].preview(
             max_points=max_points,
             fig=fig,
             lim=lim,
@@ -370,7 +453,7 @@ class CombinedSource(SPHSource):
             title=title,
             save=None,
         )
-        for source in self.sources[1:]:
+        for source in sources[1:]:
             source.preview(
                 max_points=max_points,
                 fig=figure,
@@ -711,11 +794,13 @@ class CombinedSource(SPHSource):
         ----------
         mask : ~numpy.ndarray
             Boolean mask. Remove particles with indices corresponding to ``False`` values
-            from the source arrays.
+            from the source arrays. Masking out all particles (of some or all of the
+            combined sources) is allowed, leaving empty sources.
         """
+        if mask.size != self.npart:
+            raise ValueError("Mask must have same length as particle arrays.")
         self.npart = mask.sum()
         count = 0
-        # check that the mask is the right size here
         for source in self.sources:
             source_npart = source.npart  # changes when mask is applied
             source.apply_mask(mask[count : count + source_npart])
