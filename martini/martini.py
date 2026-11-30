@@ -948,6 +948,9 @@ class _BaseMartini:
             "ra": self._datacube.ra,
             "dec": self._datacube.dec,
             "stokes_axis": self._datacube.stokes_axis,
+            "coordinate_frame": self._datacube.coordinate_frame,
+            "specsys": self._datacube.specsys,
+            "cube_dtype": self._datacube.cube_dtype,
         }
         self._datacube = DataCube(**init_kwargs)
         if self.beam is not None:

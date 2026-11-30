@@ -272,6 +272,93 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
     return n, npart, m._datacube._array
 
 
+def _zeros_datacube(stokes_axis: bool = False, freq_channels: bool = False) -> DataCube:
+    """
+    Make the zeroed :class:`~martini.datacube.DataCube` of the ``dc_zeros`` fixtures.
+
+    32x32 pixels of 15 arcsec, 16 channels of 4 km/s centred at 210 km/s.
+
+    Parameters
+    ----------
+    stokes_axis : bool, optional
+        If ``True``, the cube has a Stokes axis.
+
+    freq_channels : bool, optional
+        If ``True``, the channels are spaced in frequency, otherwise in velocity.
+
+    Returns
+    -------
+    ~martini.datacube.DataCube
+        The data cube, allocated.
+    """
+    spectral_centre = 3 * 70 * U.km / U.s
+    channel_width = 4 * U.km / U.s
+    if freq_channels:
+        spectral_centre, channel_width = _frequency_channels(
+            spectral_centre, channel_width
+        )
+    dc = DataCube(
+        n_px_x=32,
+        n_px_y=32,
+        n_channels=16,
+        channel_width=channel_width,
+        spectral_centre=spectral_centre,
+        stokes_axis=stokes_axis,
+        px_size=15.0 * U.arcsec,
+    )
+    dc._allocate_cube()
+    return dc
+
+
+def _random_datacube(
+    stokes_axis: bool = False, freq_channels: bool = False, **dc_kwargs: object
+) -> DataCube:
+    """
+    Make the random-valued :class:`~martini.datacube.DataCube` of ``dc_random`` fixtures.
+
+    16x16 pixels of 15 arcsec, 16 channels of 4 km/s centred at 210 km/s, filled with
+    uniform random values (seed 0).
+
+    Parameters
+    ----------
+    stokes_axis : bool, optional
+        If ``True``, the cube has a Stokes axis.
+
+    freq_channels : bool, optional
+        If ``True``, the channels are spaced in frequency, otherwise in velocity.
+
+    **dc_kwargs
+        Further keyword arguments passed to :class:`~martini.datacube.DataCube`, e.g.
+        ``coordinate_frame``, ``specsys`` or ``cube_dtype``.
+
+    Returns
+    -------
+    ~martini.datacube.DataCube
+        The data cube, allocated and filled.
+    """
+    np.random.seed(0)
+    spectral_centre = 3 * 70 * U.km / U.s
+    channel_width = 4 * U.km / U.s
+    if freq_channels:
+        spectral_centre, channel_width = _frequency_channels(
+            spectral_centre, channel_width
+        )
+    dc = DataCube(
+        n_px_x=16,
+        n_px_y=16,
+        n_channels=16,
+        channel_width=channel_width,
+        spectral_centre=spectral_centre,
+        stokes_axis=stokes_axis,
+        px_size=15.0 * U.arcsec,
+        **dc_kwargs,
+    )
+    dc._array[...] = (
+        np.random.rand(dc._array.size).reshape(dc._array.shape) * dc._array.unit
+    )
+    return dc
+
+
 def _default_martini(noise: bool, freq_channels: bool = False) -> Martini:
     """
     Make the :class:`~martini.martini.Martini` of the ``m`` fixtures.
@@ -394,28 +481,8 @@ def dc_random(request: FixtureRequest) -> Generator[DataCube, None, None]:
     ~martini.datacube.DataCube
         The :class:`~martini.datacube.DataCube` instance.
     """
-    np.random.seed(0)
     stokes_axis, freq_channels = request.param
-    spectral_centre = 3 * 70 * U.km / U.s
-    channel_width = 4 * U.km / U.s
-    if freq_channels:
-        spectral_centre, channel_width = _frequency_channels(
-            spectral_centre, channel_width
-        )
-    dc = DataCube(
-        n_px_x=16,
-        n_px_y=16,
-        n_channels=16,
-        channel_width=channel_width,
-        spectral_centre=spectral_centre,
-        stokes_axis=stokes_axis,
-        px_size=15.0 * U.arcsec,
-    )
-    dc._array[...] = (
-        np.random.rand(dc._array.size).reshape(dc._array.shape) * dc._array.unit
-    )
-
-    yield dc
+    yield _random_datacube(stokes_axis=stokes_axis, freq_channels=freq_channels)
 
 
 @pytest.fixture(
