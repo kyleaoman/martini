@@ -6,6 +6,7 @@
 # selected files from external repositories; a direct copy is included here
 # to produce a self-contained package.
 
+from warnings import warn
 import numpy as np
 import astropy.units as U
 
@@ -50,7 +51,9 @@ def L_align(
     Returns
     -------
     ~numpy.ndarray
-        The rotation matrix to align with the angular momentum vector.
+        The rotation matrix to align with the angular momentum vector. If there are no
+        particles, or their net angular momentum is zero, the input z-axis is used in
+        place of the angular momentum vector.
     """
     transposed = False
     if xyz.ndim != 2:
@@ -79,14 +82,24 @@ def L_align(
     L = L[:, rsort]
     m = m[rsort]
     mcumul = np.cumsum(m) / np.sum(m)
-    Nfrac = np.argmin(np.abs(mcumul - frac))
+    Nfrac = np.argmin(np.abs(mcumul - frac)) if m.size > 0 else 0
     Nfrac = np.max([Nfrac, 100])  # use a minimum of 100 particles
     Nfrac = np.min([Nfrac, len(m)])  # unless this exceeds particle count
     p = p[:, :Nfrac]
     L = L[:, :Nfrac]
     Ltot = np.sqrt(np.sum(np.power(np.sum(L, axis=1), 2)))
-    Lhat = np.sum(L, axis=1) / Ltot
-    zhat = Lhat / np.sqrt(np.sum(np.power(Lhat, 2)))  # normalized
+    if Ltot == 0:
+        # no particles, or no net angular momentum
+        if m.size > 0:
+            warn(
+                "L_align: particles have zero net angular momentum, using the z-axis as"
+                " the angular momentum axis.",
+                RuntimeWarning,
+            )
+        zhat = np.array([0.0, 0.0, 1.0]) * U.dimensionless_unscaled
+    else:
+        Lhat = np.sum(L, axis=1) / Ltot
+        zhat = Lhat / np.sqrt(np.sum(np.power(Lhat, 2)))  # normalized
     xaxis = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)  # default unlikely Laxis
     if (zhat == xaxis).all():
         raise RuntimeError(

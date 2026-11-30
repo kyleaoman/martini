@@ -922,16 +922,26 @@ class _BaseMartini:
                 )
             )
         )
+        positive_pixels = self._datacube._array[self._datacube._array > 0]
         self._logger.message(
             f"Flux density in cube: {inserted_flux_density:.2e}",
             f"Mass in cube (assuming distance {self.source.distance:.2f} and a"
             " spatially resolved source):"
             f" {inserted_mass:.2e}",
-            f"  [{inserted_mass / self.source.input_mass * 100 << 1:.0f}%"
-            " of initial source mass]",
+            *(
+                (
+                    f"  [{inserted_mass / self.source.input_mass * 100 << 1:.0f}%"
+                    " of initial source mass]",
+                )
+                if self.source.input_mass > 0
+                else ()
+            ),
             f"Maximum pixel: {self._datacube._array.max():.2e}",
-            "Median non-zero pixel:"
-            f" {np.median(self._datacube._array[self._datacube._array > 0]):.2e}",
+            *(
+                (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
+                if positive_pixels.size > 0
+                else ()
+            ),
             extra_indent=1,
         )
         return
@@ -1439,12 +1449,16 @@ class Martini(_BaseMartini):
                 equivalencies=U.beam_angular_area(self.beam.area),
             )
         if not self.quiet:
+            positive_pixels = self._datacube._array[self._datacube._array > 0]
             self._logger.message(
                 "Data cube RMS after beam convolution:"
                 f" {np.std(self._datacube._array):.2e}",
                 f"Maximum pixel: {self._datacube._array.max():.2e}",
-                "Median non-zero pixel:"
-                f" {np.median(self._datacube._array[self._datacube._array > 0]):.2e}",
+                *(
+                    (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
+                    if positive_pixels.size > 0
+                    else ()
+                ),
                 extra_indent=1,
             )
         return
@@ -2257,8 +2271,14 @@ class GlobalProfile(_BaseMartini):
                 f"Flux density in spectrum: {inserted_flux_density:.2e}",
                 f"Mass in spectrum (assuming distance {self.source.distance:.2f}):"
                 f" {inserted_mass:.2e}",
-                f"  [{inserted_mass / self.source.input_mass * 100:.0f}%"
-                " of initial source mass]",
+                *(
+                    (
+                        f"  [{inserted_mass / self.source.input_mass * 100:.0f}%"
+                        " of initial source mass]",
+                    )
+                    if self.source.input_mass > 0
+                    else ()
+                ),
                 extra_indent=1,
             )
 

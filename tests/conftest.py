@@ -114,6 +114,16 @@ _SINGLE_PARTICLE = dict(
     coordinate_frame=ICRS(),
 )
 
+# no particles, otherwise like the single particle source (same distance, position, etc.):
+_NO_PARTICLES = dict(
+    _SINGLE_PARTICLE,
+    T_g=np.zeros(0) * U.K,
+    mHI_g=np.zeros(0) * U.Msun,
+    xyz_g=np.zeros((0, 3)) * U.kpc,
+    vxyz_g=np.zeros((0, 3)) * U.km * U.s**-1,
+    hsm_g=np.zeros(0) * U.kpc,
+)
+
 # 100 particles of 10^4 Msun with smoothing lengths of 1 kpc and temperatures of 10^4 K,
 # at random positions between -5 and 5 kpc from the source centroid along each axis and
 # with random velocities between -20 and 20 km/s, in the Hubble flow (h = 0.7) at 3 Mpc:
@@ -359,7 +369,9 @@ def _random_datacube(
     return dc
 
 
-def _default_martini(noise: bool, freq_channels: bool = False) -> Martini:
+def _default_martini(
+    noise: bool, freq_channels: bool = False, source: SPHSource | None = None
+) -> Martini:
     """
     Make the :class:`~martini.martini.Martini` of the ``m`` fixtures.
 
@@ -375,13 +387,18 @@ def _default_martini(noise: bool, freq_channels: bool = False) -> Martini:
         If ``True``, the channels of the cube are spaced in frequency, otherwise in
         velocity.
 
+    source : ~martini.sources.sph_source.SPHSource, optional
+        A source to use instead of the single particle source. The cube is still centred
+        on the systemic velocity of the single particle source.
+
     Returns
     -------
     ~martini.martini.Martini
         The martini object, without the source inserted yet.
     """
-    source = SPHSource(**_SINGLE_PARTICLE)
-    spectral_centre = source.vsys
+    if source is None:
+        source = SPHSource(**_SINGLE_PARTICLE)
+    spectral_centre = SPHSource(**_SINGLE_PARTICLE).vsys
     channel_width = 4 * U.km / U.s
     if freq_channels:
         spectral_centre, channel_width = _frequency_channels(
@@ -719,6 +736,79 @@ def single_particle_source() -> Generator[
 
 
 @pytest.fixture(scope="function")
+def no_particle_source() -> Generator[SPHSource, None, None]:
+    """
+    Create a :class:`~martini.sources.sph_source.SPHSource` without particles.
+
+    Yields
+    ------
+    ~martini.sources.sph_source.SPHSource
+        The :class:`~martini.sources.sph_source.SPHSource`, otherwise like the single
+        particle source (same distance, position, etc.).
+    """
+    yield SPHSource(**_NO_PARTICLES)
+
+
+@pytest.fixture(
+    scope="function",
+    params=(
+        "no_particles",
+        "pruned_away",
+        "combined_no_particles",
+        "combined_pruned_away",
+        "combined_one_empty",
+    ),
+)
+def empty_source(
+    request: FixtureRequest,
+    single_particle_source: Callable[..., SPHSource],
+    no_particle_source: SPHSource,
+) -> Generator[tuple[SPHSource, bool], None, None]:
+    """
+    Make sources that leave no particles in the data cube after pruning.
+
+    Also includes a combined source with one source with a particle, for which only the
+    other source is empty.
+
+    Parameters
+    ----------
+    request : FixtureRequest
+        Its ``param`` selects the kind of empty source.
+
+    single_particle_source : ~collections.abc.Callable
+        Makes a :class:`~martini.sources.sph_source.SPHSource` with one particle.
+
+    no_particle_source : ~martini.sources.sph_source.SPHSource
+        A :class:`~martini.sources.sph_source.SPHSource` without particles.
+
+    Yields
+    ------
+    tuple
+        The source and a boolean that is ``True`` if the source has a particle that should
+        contribute to the data cube.
+    """
+    # 500 km/s puts the particle well outside the 64 km/s bandwidth of the cube made by
+    # _default_martini (and the spectrum of _default_global_profile):
+    pruned_away = single_particle_source(vpeculiar=500 * U.km / U.s)
+    yield {
+        "no_particles": (no_particle_source, False),
+        "pruned_away": (pruned_away, False),
+        "combined_no_particles": (
+            CombinedSource([no_particle_source, SPHSource(**_NO_PARTICLES)]),
+            False,
+        ),
+        "combined_pruned_away": (
+            CombinedSource([pruned_away, no_particle_source]),
+            False,
+        ),
+        "combined_one_empty": (
+            CombinedSource([no_particle_source, single_particle_source(), pruned_away]),
+            True,
+        ),
+    }[request.param]
+
+
+@pytest.fixture(scope="function")
 def many_particle_source() -> Generator[
     Callable[
         [
@@ -780,23 +870,28 @@ def adaptive_kernel_test_source() -> Generator[
     yield functools.partial(SPHSource, **_ADAPTIVE_KERNEL_TEST_PARTICLES)
 
 
-def _default_global_profile() -> GlobalProfile:
+def _default_global_profile(source: SPHSource | None = None) -> GlobalProfile:
     """
     Make the :class:`~martini.martini.GlobalProfile` of the ``gp`` fixtures.
 
     A single particle source, 16 channels of 4 km/s and a Gaussian spectral model.
+
+    Parameters
+    ----------
+    source : ~martini.sources.sph_source.SPHSource, optional
+        A source to use instead of the single particle source. The spectrum is still
+        centred on the systemic velocity of the single particle source.
 
     Returns
     -------
     ~martini.martini.GlobalProfile
         The global profile object, without the source inserted yet.
     """
-    source = SPHSource(**_SINGLE_PARTICLE)
     return GlobalProfile(
-        source=source,
+        source=SPHSource(**_SINGLE_PARTICLE) if source is None else source,
         spectral_model=GaussianSpectrum(),
         n_channels=16,
-        spectral_centre=source.vsys,
+        spectral_centre=SPHSource(**_SINGLE_PARTICLE).vsys,
         channel_width=4 * U.km / U.s,
     )
 
