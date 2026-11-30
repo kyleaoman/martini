@@ -636,6 +636,20 @@ class TestSPHSource:
             warnings.simplefilter("error", EmptySourceWarning)
             SPHSource(**_SINGLE_PARTICLE)
 
+    @pytest.mark.parametrize("has_particle", (True, False))
+    def test_no_coordinate_frame(self, has_particle, dc_zeros):
+        """Check that sky coordinates default to ICRS without a coordinate frame."""
+        if has_particle:
+            source = SPHSource(**{**_SINGLE_PARTICLE, "coordinate_frame": None})
+        else:
+            with pytest.warns(EmptySourceWarning):
+                source = SPHSource(**{**_NO_PARTICLES, "coordinate_frame": None})
+        source._init_skycoords()
+        assert isinstance(source.skycoords.frame, ICRS)
+        assert source.skycoords.radial_velocity.shape == (source.npart,)
+        source._init_pixcoords(dc_zeros)
+        assert source.pixcoords.shape == (3, source.npart)
+
     def test_no_particles(self, no_particle_source, dc_zeros):
         """Check that a source without particles can be initialized and transformed."""
         source = no_particle_source
@@ -1728,11 +1742,13 @@ class TestCombinedSource:
             ),
         )
 
-    def test_sky_position(self, combined_source):
+    @pytest.mark.parametrize("props", (("ra", "dec"), ("dec", "ra")))
+    def test_sky_position(self, combined_source, props):
         """Check that ra and dec are those of the mass-weighted mean direction."""
         # sources are close together, so this is ~the mass-weighted mean ra and dec
         masses = U.Quantity([source.mHI_g.sum() for source in combined_source.sources])
-        for prop in ("ra", "dec"):
+        # either property can be evaluated first:
+        for prop in props:
             assert U.isclose(
                 getattr(combined_source, prop),
                 np.sum(
