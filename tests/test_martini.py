@@ -1353,6 +1353,33 @@ class TestMartini:
         m._datacube._allocate_cube()
         assert m.datacube._array.shape == expected_shape
 
+    def test_reset_preserves_init_options(self, single_particle_source):
+        """Check that reset keeps the datacube's coordinate frame, specsys and dtype."""
+        datacube = DataCube(
+            n_px_x=32,
+            n_px_y=32,
+            n_channels=64,
+            px_size=15 * U.arcsec,
+            channel_width=10 * U.km / U.s,  # wide, to cover the specsys velocity offset
+            spectral_centre=3 * 70 * U.km / U.s,
+            coordinate_frame=FK5(equinox="J1975"),
+            specsys="galactocentric",
+            cube_dtype=np.float32,
+        )
+        m = Martini(
+            source=single_particle_source(coordinate_frame=FK5(equinox="J1975")),
+            datacube=datacube,
+            beam=GaussianBeam(),
+            noise=None,
+            spectral_model=DiracDeltaSpectrum(),
+            sph_kernel=DiracDeltaKernel(),
+        )
+        m.reset()
+        assert isinstance(m.datacube.coordinate_frame, FK5)
+        assert m.datacube.coordinate_frame.is_equivalent_frame(FK5(equinox="J1975"))
+        assert m.datacube.specsys == "galactocentric"
+        assert m.datacube.cube_dtype is np.float32
+
     def test_preview(self, m_init, tmp_path):
         """Simply check that the preview visualisation runs without error."""
         pytest.importorskip(

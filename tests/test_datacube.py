@@ -4,14 +4,55 @@ import pytest
 import os
 import numpy as np
 from astropy import wcs
+from astropy.coordinates import FK5
 from astropy import units as U
 from martini import DataCube
 from martini.datacube import HIfreq
+from conftest import _random_datacube
 from martini import Martini
 from martini.beams import GaussianBeam
 from martini.sph_kernels import CubicSplineKernel
 from martini.noise import GaussianNoise
 from martini.spectral_models import GaussianSpectrum
+
+# non-default init options that must survive a copy or reload:
+_INIT_OPTIONS = dict(
+    stokes_axis=True,
+    coordinate_frame=FK5(equinox="J1975"),
+    specsys="galactocentric",
+    cube_dtype=np.float32,
+)
+
+
+def _check_init_options_match(dc, other):
+    """
+    Check that two datacubes agree on the init options not covered by size/position.
+
+    Parameters
+    ----------
+    dc : ~martini.datacube.DataCube
+        Reference datacube.
+
+    other : ~martini.datacube.DataCube
+        Datacube to compare against the reference.
+    """
+    assert other.stokes_axis == dc.stokes_axis
+    assert other.specsys == dc.specsys
+    assert type(other.coordinate_frame) is type(dc.coordinate_frame)
+    assert other.coordinate_frame.is_equivalent_frame(dc.coordinate_frame)
+    assert other.cube_dtype == dc.cube_dtype
+    assert other.wcs.naxis == dc.wcs.naxis
+    assert other.wcs.wcs.specsys == dc.wcs.wcs.specsys
+    assert other._array.shape == dc._array.shape
+    # the conversion uses cube_dtype as a callable:
+    assert U.allclose(
+        (1 * U.Jy * U.arcsec**-2).to(
+            U.Jy * U.pix**-2, equivalencies=[other.arcsec2_to_pix]
+        ),
+        (1 * U.Jy * U.arcsec**-2).to(
+            U.Jy * U.pix**-2, equivalencies=[dc.arcsec2_to_pix]
+        ),
+    )
 
 
 def check_wcs_match(wcs1, wcs2):
@@ -249,6 +290,36 @@ class TestDataCube:
             else:
                 assert getattr(copy, attr) is None
         check_wcs_match(dc_random.wcs, copy.wcs)
+        _check_init_options_match(dc_random, copy)
+
+    @pytest.mark.parametrize("with_pad", (False, True))
+    def test_copy_preserves_init_options(self, with_pad):
+        """Check that a copy keeps Stokes axis, coordinate frame, specsys and dtype."""
+        dc = _random_datacube(**_INIT_OPTIONS)
+        if with_pad:
+            dc.add_pad((3, 3))
+        copy = dc.copy()
+        _check_init_options_match(dc, copy)
+        check_wcs_match(dc.wcs, copy.wcs)
+
+    @pytest.mark.parametrize("pad_copy", (True, False))
+    def test_copy_independent(self, pad_copy):
+        """Check that modifying a copy leaves the original untouched, and vice versa."""
+        dc = _random_datacube(**_INIT_OPTIONS)
+        copy = dc.copy()
+        changed, unchanged = (copy, dc) if pad_copy else (dc, copy)
+        crpix = unchanged.wcs.wcs.crpix.copy()
+        shape = unchanged._array.shape
+        changed.add_pad((3, 4))
+        assert (unchanged.padx, unchanged.pady) == (0, 0)
+        assert np.array_equal(unchanged.wcs.wcs.crpix, crpix)
+        assert unchanged._array.shape == shape
+        assert not np.array_equal(changed.wcs.wcs.crpix, crpix)
+        original = unchanged._array.copy()
+        changed._array[...] = 0
+        assert U.allclose(unchanged._array, original)
+        changed.drop_pad()
+        check_wcs_match(changed.wcs, unchanged.wcs)
 
     @pytest.mark.parametrize("with_pad", (False, True))
     def test_save_and_load_state(self, dc_random, with_pad, tmp_path_factory):
@@ -286,6 +357,20 @@ class TestDataCube:
         ):
             assert U.allclose(getattr(dc_random, attr), getattr(loaded, attr))
         check_wcs_match(dc_random.wcs, loaded.wcs)
+        _check_init_options_match(dc_random, loaded)
+
+    def test_save_and_load_state_preserves_init_options(self, tmp_path):
+        """Check that a reloaded datacube keeps its frame, specsys and dtype."""
+        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
+        dc = _random_datacube(**_INIT_OPTIONS)
+        dc.add_pad((3, 3))
+        filename = str(tmp_path / "savestate.hdf5")
+        dc.save_state(filename)
+        loaded = DataCube.load_state(filename)
+        _check_init_options_match(dc, loaded)
+        check_wcs_match(dc.wcs, loaded.wcs)
+        # a reloaded cube can itself be saved:
+        loaded.save_state(str(tmp_path / "resave.hdf5"))
 
     def test_init_with_mixed_spectral_centre_and_channel_width_units(
         self, frequency_channels
