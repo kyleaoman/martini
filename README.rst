@@ -151,7 +151,7 @@ Installation Notes
 
 .. INSTALLATION_NOTES_START_LABEL
 
-MARTINI works with ``python3`` (version ``3.10`` or higher).
+MARTINI works with ``python3`` (version ``3.11`` or higher).
 
 Stable releases are available via PyPI_:
 

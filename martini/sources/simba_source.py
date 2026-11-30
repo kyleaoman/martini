@@ -6,16 +6,12 @@ Facilitates working with Simba simulations as input.
 
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Union
 from .sph_source import SPHSource
 from ..sph_kernels import _CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
 from os.path import join
 from astropy import units as U, constants as C
-from astropy.coordinates import ICRS
-
-if TYPE_CHECKING:
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
+from astropy.coordinates import BaseRADecFrame, ICRS
 
 
 class SimbaSource(SPHSource):
@@ -111,11 +107,10 @@ class SimbaSource(SPHSource):
         distance: U.Quantity[U.Mpc] = 3.0 * U.Mpc,
         vpeculiar: U.Quantity[U.km / U.s] = 0 * U.km / U.s,
         rotation: Rotation | None = None,
-        L_coords: Union[L_coords, None] = None,
+        L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        # Union avoid trating string as units
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         if snapPath is None:
             raise ValueError("Provide snapPath argument to SimbaSource.")

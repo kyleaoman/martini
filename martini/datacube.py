@@ -1,20 +1,17 @@
 """Provide the :class:`~martini.datacube.DataCube` class for creating a data cube."""
 
-from typing import TYPE_CHECKING, Union
+from typing import Self
 from types import EllipsisType
 from collections.abc import Callable, Iterator
 import numpy as np
 import astropy.units as U
 from astropy import wcs
 from astropy.wcs.wcs import WCS
-from astropy.coordinates import ICRS, SpectralCoord
+from astropy.coordinates import BaseRADecFrame, ICRS, SpectralCoord
 import warnings
 from astropy.coordinates import frame_transform_graph
 from ._util import HIfreq
 
-if TYPE_CHECKING:
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
-    from typing_extensions import Self
 
 _supported_specsys = frame_transform_graph.get_names()
 
@@ -168,8 +165,7 @@ class DataCube(object):
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
         stokes_axis: bool = False,
-        # Union avoids treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
         specsys: str = "icrs",
         cube_dtype: type = np.float64,
     ) -> None:
@@ -280,7 +276,7 @@ class DataCube(object):
         self._cube_data = value
 
     @classmethod
-    def from_wcs(cls, input_wcs: WCS, specsys: str | None = None) -> "Self":
+    def from_wcs(cls, input_wcs: WCS, specsys: str | None = None) -> Self:
         """
         Create a DataCube from a World Coordinate System (WCS).
 
@@ -819,7 +815,7 @@ class DataCube(object):
         self.padx, self.pady = 0, 0
         return
 
-    def copy(self) -> "Self":
+    def copy(self) -> Self:
         """
         Produce a copy of the :class:`~martini.datacube.DataCube`.
 
@@ -923,7 +919,7 @@ class DataCube(object):
         return
 
     @classmethod
-    def load_state(cls, filename: str) -> "Self":
+    def load_state(cls, filename: str) -> Self:
         """
         Initialize a :class:`~martini.datacube.DataCube` from a state saved.
 

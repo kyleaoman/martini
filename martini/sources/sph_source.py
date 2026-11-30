@@ -6,8 +6,9 @@ Enables working with any SPH or similar simulation as input.
 
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING
 from astropy.coordinates import (
+    BaseRADecFrame,
     CartesianRepresentation,
     CartesianDifferential,
     SphericalRepresentation,
@@ -29,7 +30,6 @@ from ..L_coords import L_coords
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
 
 # Extend CartesianRepresentation to allow more transformations
 setattr(CartesianRepresentation, "translate", translate)
@@ -205,7 +205,7 @@ class SPHSource(object):
         distance: U.Quantity[U.Mpc],
         vpeculiar: U.Quantity[U.km / U.s] = 0.0 * U.km / U.s,
         rotation: Rotation | None = None,
-        L_coords: Union[L_coords, None] = None,
+        L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
         h: float = 0.7,
@@ -215,8 +215,7 @@ class SPHSource(object):
         vxyz_g: U.Quantity[U.km / U.s],
         hsm_g: U.Quantity[U.kpc] | None = None,
         coordinate_axis: int | None = None,
-        # Union avoid treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         if isinstance(rotation, dict):
             raise ValueError(

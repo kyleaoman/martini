@@ -9,15 +9,12 @@ import os
 import numpy as np
 from scipy.spatial.transform import Rotation
 from astropy import units as U, constants as C
-from astropy.coordinates import ICRS
+from astropy.coordinates import BaseRADecFrame, ICRS
 from .sph_source import SPHSource
 from ..sph_kernels import _CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
-from typing import Any, TYPE_CHECKING, Union
+from typing import Any
 from requests.models import Response
-
-if TYPE_CHECKING:
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
 
 
 def api_get(path: str, *, params: dict | None = None, api_key: str) -> Response | dict:
@@ -187,11 +184,10 @@ class TNGSource(SPHSource):
         distance: U.Quantity[U.Mpc],
         vpeculiar: U.Quantity[U.km / U.s] = 0 * U.km / U.s,
         rotation: Rotation | None = None,
-        L_coords: Union[L_coords, None] = None,
+        L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        # Union avoids treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         # optional dependencies for this source class
         import h5py

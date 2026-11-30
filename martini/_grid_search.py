@@ -4,7 +4,7 @@ import math
 import numpy as np
 import contextlib
 from collections.abc import Sequence
-from typing import NamedTuple, TYPE_CHECKING
+from typing import NamedTuple, Self, TYPE_CHECKING
 from martini._util import NUMBA_AVAILABLE, numba_threads
 
 if NUMBA_AVAILABLE:
@@ -1763,7 +1763,7 @@ class Octree:
     @classmethod
     def _from_arrays(
         cls, octree: _OctreeArrays, cell_centres: np.ndarray, cell_sizes: np.ndarray
-    ) -> "Octree":
+    ) -> Self:
         """
         Create the tree from arrays that are already built, without validation.
 

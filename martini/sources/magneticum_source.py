@@ -6,15 +6,11 @@ Facilitates working with Magneticum simulations as input.
 
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Union
 import astropy.units as U
-from astropy.coordinates import ICRS
+from astropy.coordinates import BaseRADecFrame, ICRS
 from ..sph_kernels import _WendlandC6Kernel, find_fwhm
 from ..L_coords import L_coords
 from .sph_source import SPHSource
-
-if TYPE_CHECKING:
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
 
 
 class MagneticumSource(SPHSource):
@@ -143,11 +139,10 @@ class MagneticumSource(SPHSource):
         distance: U.Quantity[U.Mpc],
         vpeculiar: U.Quantity[U.km / U.s] = 0 * U.km / U.s,
         rotation: Rotation | None = None,
-        L_coords: Union[L_coords, None] = None,
+        L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0 * U.deg,
         dec: U.Quantity[U.deg] = 0 * U.deg,
-        # Union avoids treating string as units
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         from g3read import GadgetFile, read_particles_in_box
 
