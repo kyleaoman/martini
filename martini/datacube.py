@@ -1,20 +1,17 @@
 """Provide the :class:`~martini.datacube.DataCube` class for creating a data cube."""
 
-from typing import TYPE_CHECKING, Union
+from typing import Self
 from types import EllipsisType
 from collections.abc import Callable, Iterator
 import numpy as np
 import astropy.units as U
 from astropy import wcs
 from astropy.wcs.wcs import WCS
-from astropy.coordinates import ICRS, SpectralCoord
+from astropy.coordinates import BaseRADecFrame, ICRS, SpectralCoord
 import warnings
 from astropy.coordinates import frame_transform_graph
 from ._util import HIfreq
 
-if TYPE_CHECKING:
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
-    from typing_extensions import Self
 
 _supported_specsys = frame_transform_graph.get_names()
 
@@ -168,8 +165,7 @@ class DataCube(object):
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
         stokes_axis: bool = False,
-        # Union avoids treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
         specsys: str = "icrs",
         cube_dtype: type = np.float64,
     ) -> None:
@@ -280,7 +276,7 @@ class DataCube(object):
         self._cube_data = value
 
     @classmethod
-    def from_wcs(cls, input_wcs: WCS, specsys: str | None = None) -> "Self":
+    def from_wcs(cls, input_wcs: WCS, specsys: str | None = None) -> Self:
         """
         Create a DataCube from a World Coordinate System (WCS).
 
@@ -819,7 +815,7 @@ class DataCube(object):
         self.padx, self.pady = 0, 0
         return
 
-    def copy(self) -> "Self":
+    def copy(self) -> Self:
         """
         Produce a copy of the :class:`~martini.datacube.DataCube`.
 
@@ -840,13 +836,21 @@ class DataCube(object):
             spectral_centre=self.spectral_centre,
             ra=self.ra,
             dec=self.dec,
+            stokes_axis=self.stokes_axis,
+            coordinate_frame=self.coordinate_frame,
+            specsys=self.specsys,
             cube_dtype=self.cube_dtype,
         )
         copy.padx, copy.pady = self.padx, self.pady
-        copy._wcs = self.wcs.copy()
+        # WCS.copy() is shallow (shares the underlying Wcsprm), so deep copy:
+        copy._wcs = self.wcs.deepcopy()
         copy._freq_channel_mode = self._freq_channel_mode
-        copy._channel_edges = self._channel_edges
-        copy._channel_mids = self._channel_mids
+        copy._channel_edges = (
+            self._channel_edges.copy() if self._channel_edges is not None else None
+        )
+        copy._channel_mids = (
+            self._channel_mids.copy() if self._channel_mids is not None else None
+        )
         copy._cube_data = (
             self._cube_data.copy() if self._cube_data is not None else None
         )
@@ -910,11 +914,12 @@ class DataCube(object):
             f["_array"].attrs["pady"] = self.pady
             f["_array"].attrs["_freq_channel_mode"] = int(self._freq_channel_mode)
             f["_array"].attrs["stokes_axis"] = self.stokes_axis
+            f["_array"].attrs["specsys"] = self.specsys
             f["_array"].attrs["wcs_hdr"] = self.wcs.to_header_string()
         return
 
     @classmethod
-    def load_state(cls, filename: str) -> "Self":
+    def load_state(cls, filename: str) -> Self:
         """
         Initialize a :class:`~martini.datacube.DataCube` from a state saved.
 
@@ -954,7 +959,10 @@ class DataCube(object):
             ra = f["_array"].attrs["ra"] * U.Unit(f["_array"].attrs["ra_unit"])
             dec = f["_array"].attrs["dec"] * U.Unit(f["_array"].attrs["dec_unit"])
             stokes_axis = bool(f["_array"].attrs["stokes_axis"])
-            cube_dtype = np.dtype(f["_array"].attrs["cube_dtype"])
+            cube_dtype = np.dtype(f["_array"].attrs["cube_dtype"]).type
+            # files saved by older versions lack "specsys", fall back to default:
+            specsys = str(f["_array"].attrs.get("specsys", "icrs"))
+            saved_wcs = wcs.WCS(f["_array"].attrs["wcs_hdr"])
             D = cls(
                 n_px_x=n_px_x,
                 n_px_y=n_px_y,
@@ -965,6 +973,8 @@ class DataCube(object):
                 ra=ra,
                 dec=dec,
                 stokes_axis=stokes_axis,
+                coordinate_frame=wcs.utils.wcs_to_celestial_frame(saved_wcs),
+                specsys=specsys,
                 cube_dtype=cube_dtype,
             )
             D.add_pad((f["_array"].attrs["padx"], f["_array"].attrs["pady"]))
@@ -973,7 +983,7 @@ class DataCube(object):
                 U.Unit(f["_array"].attrs["datacube_unit"]),
             )
             # must be after add_pad:
-            D._wcs = wcs.WCS(f["_array"].attrs["wcs_hdr"])
+            D._wcs = saved_wcs
         return D
 
     def __repr__(self) -> str:

@@ -7,13 +7,12 @@ Enables using the :mod:`simobj` interface to simulations.
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING, Union
 import astropy.units as U
-from astropy.coordinates import ICRS
+from astropy.coordinates import BaseRADecFrame, ICRS
 from .sph_source import SPHSource
 from ..L_coords import L_coords
 
 if TYPE_CHECKING:
     from simobj import SimObj
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
 
 
 class SOSource(SPHSource):
@@ -98,12 +97,12 @@ class SOSource(SPHSource):
         distance: U.Quantity[U.Mpc],
         vpeculiar: U.Quantity[U.km / U.s] = 0 * U.km / U.s,
         rotation: Rotation | None = None,
-        L_coords: Union[L_coords, None] = None,
+        L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        # Union avoid treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
         SO_args: dict | None = None,
+        # forward ref inside Union: quantity_input parses a bare string as a unit
         SO_instance: Union["SimObj", None] = None,
         rescale_hsm_g: float = 1.0,
     ) -> None:

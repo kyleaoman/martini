@@ -12,11 +12,13 @@ import martini._util
 import martini.martini
 from martini._util import resolve_ncpu
 from martini.beams import GaussianBeam
+from martini.noise import GaussianNoise
 from test_sph_kernels import simple_kernels, recommended_kernels
 from test_beams import OffsetBeam
+from conftest import _default_martini, _default_global_profile, _warns_pruned_empty
 from martini.sph_kernels import _CubicSplineKernel, _GaussianKernel, DiracDeltaKernel
 from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
-from martini.sources import SPHSource, CombinedSource
+from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from astropy import units as U
 from astropy.io import fits
 from astropy import wcs
@@ -974,11 +976,9 @@ class TestMartini:
         }
         # if more than 3px (datacube) + ~1.4px (sm_range) then expect to prune
         if not expect_particle:
-            with pytest.raises(
-                RuntimeError,
-                match="No non-zero mHI source particles in target region.",
-            ):
-                _LOSDistanceMartini(**kwargs)
+            with _warns_pruned_empty():
+                pruned = _LOSDistanceMartini(**kwargs)
+            assert pruned.source.npart == 0
         else:
             assert _LOSDistanceMartini(**kwargs).source.npart == 1
 
@@ -1023,11 +1023,9 @@ class TestMartini:
                 m.source.los_distance_pixcoords[0], z_px * U.pix, atol=1e-3 * U.pix
             )
         else:
-            with pytest.raises(
-                RuntimeError,
-                match="No non-zero mHI source particles in target region.",
-            ):
-                _LOSDistanceMartini(**kwargs)
+            with _warns_pruned_empty():
+                pruned = _LOSDistanceMartini(**kwargs)
+            assert pruned.source.npart == 0
 
     def test_prune_nothing_preserves_shape(self, many_particle_source):
         """Check that pruning with no active conditions leaves array shapes unchanged."""
@@ -1353,6 +1351,33 @@ class TestMartini:
         m._datacube._allocate_cube()
         assert m.datacube._array.shape == expected_shape
 
+    def test_reset_preserves_init_options(self, single_particle_source):
+        """Check that reset keeps the datacube's coordinate frame, specsys and dtype."""
+        datacube = DataCube(
+            n_px_x=32,
+            n_px_y=32,
+            n_channels=64,
+            px_size=15 * U.arcsec,
+            channel_width=10 * U.km / U.s,  # wide, to cover the specsys velocity offset
+            spectral_centre=3 * 70 * U.km / U.s,
+            coordinate_frame=FK5(equinox="J1975"),
+            specsys="galactocentric",
+            cube_dtype=np.float32,
+        )
+        m = Martini(
+            source=single_particle_source(coordinate_frame=FK5(equinox="J1975")),
+            datacube=datacube,
+            beam=GaussianBeam(),
+            noise=None,
+            spectral_model=DiracDeltaSpectrum(),
+            sph_kernel=DiracDeltaKernel(),
+        )
+        m.reset()
+        assert isinstance(m.datacube.coordinate_frame, FK5)
+        assert m.datacube.coordinate_frame.is_equivalent_frame(FK5(equinox="J1975"))
+        assert m.datacube.specsys == "galactocentric"
+        assert m.datacube.cube_dtype is np.float32
+
     def test_preview(self, m_init, tmp_path):
         """Simply check that the preview visualisation runs without error."""
         pytest.importorskip(
@@ -1482,11 +1507,8 @@ class TestMartini:
             dec=source.dec,
             coordinate_frame=FK5(equinox="J1950"),
         )
-        with pytest.raises(
-            RuntimeError,
-            match="No non-zero mHI source particles in target region.",
-        ):
-            Martini(
+        with _warns_pruned_empty():
+            pruned = Martini(
                 source=source,
                 datacube=datacube_fk5_J1950,
                 beam=GaussianBeam(),
@@ -1494,6 +1516,7 @@ class TestMartini:
                 sph_kernel=DiracDeltaKernel(),
                 spectral_model=DiracDeltaSpectrum(),
             )
+        assert pruned.source.npart == 0
 
     def test_source_to_datacube_specsys_transformation(self, single_particle_source):
         """
@@ -1563,11 +1586,8 @@ class TestMartini:
             specsys="galactocentric",
         )
         assert datacube_galactocentric.wcs.wcs.specsys == "galactocentric"
-        with pytest.raises(
-            RuntimeError,
-            match="No non-zero mHI source particles in target region.",
-        ):
-            Martini(
+        with _warns_pruned_empty():
+            pruned = Martini(
                 source=source,
                 datacube=datacube_galactocentric,
                 beam=GaussianBeam(),
@@ -1575,6 +1595,7 @@ class TestMartini:
                 sph_kernel=DiracDeltaKernel(),
                 spectral_model=DiracDeltaSpectrum(),
             )
+        assert pruned.source.npart == 0
 
     def test_hdf5_grids(self, m, tmp_path_factory):
         """Check the explicit RA, Dec and spectral grid optionally output in HDF5 mode."""
@@ -1648,6 +1669,156 @@ class TestMartini:
             assert np.allclose(ra_vx_idx, expected_vx_idx[0])
             assert np.allclose(dec_vx_idx, expected_vx_idx[1])
             assert np.allclose(spec_vx_idx, expected_vx_idx[2])
+
+
+class TestEmptySource:
+    """
+    Test mock observations of sources without particles in the data cube.
+
+    In pipelines that process many particle sets, some may be empty or entirely outside
+    of the data cube. These should give empty (or noise-only) data cubes, not errors.
+    """
+
+    @pytest.mark.parametrize("noise", (False, True))
+    def test_martini_pipeline(self, empty_source, noise, tmp_path):
+        """Check that an empty source gives a zero (or noise-only) cube without errors."""
+        source, has_particles = empty_source
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)  # e.g. 0/0 in logs
+            # astropy concatenating coordinates can wrap uninitialized memory:
+            warnings.filterwarnings(
+                "ignore", category=RuntimeWarning, module=r"astropy\.coordinates"
+            )
+            # an empty source warns only where expected, below:
+            warnings.simplefilter("error", EmptySourceWarning)
+            with _warns_pruned_empty(expected=not has_particles):
+                m = _default_martini(noise=noise, source=source)
+            assert (m.source.npart > 0) == has_particles
+            m.insert_source_in_cube(progressbar=False)
+            assert m._datacube._array.value.any() == has_particles
+            if not has_particles:
+                if noise:
+                    m.add_noise()
+                    # the cube was zero, so it now holds exactly the noise realization:
+                    expected_noise = GaussianNoise(
+                        rms=1.0e-9 * U.Jy * U.beam**-1, seed=0
+                    ).generate(m._datacube, m.beam)
+                    assert m._datacube._array.unit == expected_noise.unit
+                    assert np.array_equal(
+                        m._datacube._array.value, expected_noise.value
+                    )
+                m.convolve_beam()
+                assert m._datacube._array.value.any() == noise
+            else:
+                m.convolve_beam()
+            m.write_fits(str(tmp_path / "cube.fits"))
+            m.write_beam_fits(str(tmp_path / "beam.fits"))
+            pytest.importorskip(
+                "h5py", reason="h5py (optional dependency) not available."
+            )
+            m.write_hdf5(str(tmp_path / "cube.hdf5"))
+
+    def test_same_cube_as_without_empty_sources(
+        self, single_particle_source, no_particle_source
+    ):
+        """Check that empty sources in a combined source do not change the cube."""
+        m = _default_martini(noise=False)
+        m.insert_source_in_cube(progressbar=False)
+        m_combined = _default_martini(
+            noise=False,
+            source=CombinedSource(
+                [
+                    no_particle_source,
+                    single_particle_source(),
+                    single_particle_source(vpeculiar=500 * U.km / U.s),
+                ]
+            ),
+        )
+        m_combined.insert_source_in_cube(progressbar=False)
+        assert m_combined.source.npart == 1
+        assert U.allclose(m_combined.datacube._array, m.datacube._array)
+
+    def test_global_profile(self, empty_source):
+        """Check that an empty source gives a zero spectrum without errors."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        source, has_particles = empty_source
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)  # e.g. 0/0 in logs
+            # astropy concatenating coordinates can wrap uninitialized memory:
+            warnings.filterwarnings(
+                "ignore", category=RuntimeWarning, module=r"astropy\.coordinates"
+            )
+            # an empty source warns only where expected, below:
+            warnings.simplefilter("error", EmptySourceWarning)
+            with _warns_pruned_empty(expected=not has_particles):
+                gp = _default_global_profile(source=source)
+            assert (gp.source.npart > 0) == has_particles
+            gp.insert_source_in_spectrum()
+            assert gp.spectrum.value.any() == has_particles
+            plt.close(gp.plot_spectrum(fig=1))
+            plt.close(gp.preview(fig=2))
+
+    def test_preview(self, empty_source):
+        """Check that the source and martini previews work for empty sources."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        source, has_particles = empty_source
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)  # e.g. 0/0 in logs
+            # astropy concatenating coordinates can wrap uninitialized memory:
+            warnings.filterwarnings(
+                "ignore", category=RuntimeWarning, module=r"astropy\.coordinates"
+            )
+            # an empty source warns only where expected, below:
+            warnings.simplefilter("error", EmptySourceWarning)
+            plt.close(source.preview(fig=1))
+            with _warns_pruned_empty(expected=not has_particles):
+                m = _default_martini(noise=False, source=source)
+            plt.close(m.preview(fig=2))
+            plt.close(m.preview(lim="datacube", fig=3))
+
+    def test_warns_without_pruning(self, single_particle_source, no_particle_source):
+        """
+        Check the warnings for empty sources if pruning conditions are disabled.
+
+        Initializing a source without particles warns, and so does a mock observation
+        without particles even when no particles are pruned.
+        """
+        prune_kwargs = {"spatial": False, "spectral": False, "mass": False}
+        datacube = _tiny_datacube(no_particle_source)
+        with _warns_pruned_empty():
+            m = _BaseMartini(
+                source=no_particle_source,
+                datacube=datacube,
+                sph_kernel=_CubicSplineKernel(),
+                spectral_model=GaussianSpectrum(),
+                _prune_kwargs=prune_kwargs,
+            )
+        assert m.source.npart == 0
+        # a particle far outside the cube is kept without pruning, so there's no warning:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", EmptySourceWarning)
+            m = _BaseMartini(
+                source=single_particle_source(vpeculiar=500 * U.km / U.s),
+                datacube=_tiny_datacube(no_particle_source),
+                sph_kernel=_CubicSplineKernel(),
+                spectral_model=GaussianSpectrum(),
+                _prune_kwargs=prune_kwargs,
+            )
+        assert m.source.npart == 1
 
 
 class TestParallel:
@@ -2007,11 +2178,9 @@ class TestGlobalProfile:
         }
         # if more than 1px (datacube) + 4px (4*spectrum_half_width) then expect to prune
         if not expect_particle:
-            with pytest.raises(
-                RuntimeError,
-                match="No non-zero mHI source particles in target region.",
-            ):
-                GlobalProfile(**kwargs)
+            with _warns_pruned_empty():
+                pruned = GlobalProfile(**kwargs)
+            assert pruned.source.npart == 0
         else:
             assert GlobalProfile(**kwargs).source.npart == 1
 
