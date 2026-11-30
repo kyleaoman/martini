@@ -65,6 +65,7 @@ def _index_spectralcoord(
     # Construct directly instead of using ``SpectralCoord.replicate``: that falls back to
     # the original target if the new one is empty (it checks truthiness, and an empty
     # ``SkyCoord`` is falsy), leaving a mismatched target when indexing selects nothing.
+    # https://github.com/astropy/astropy/issues/20970
     return SpectralCoord(
         spectralcoord.quantity[index],
         observer=spectralcoord.observer,
@@ -336,6 +337,7 @@ class SPHSource(object):
         )
         # Realize the frame explicitly: ``SkyCoord(representation, frame=...)`` drops the
         # velocity differentials of an empty (zero particle) representation.
+        # https://github.com/astropy/astropy/issues/20968
         frame = self.coordinate_frame if self.coordinate_frame is not None else ICRS()
         self.skycoords = SkyCoord(
             frame.realize_frame(
