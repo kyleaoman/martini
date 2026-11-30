@@ -4,6 +4,7 @@ Provides the generic :class:`~martini.sources.sph_source.SPHSource` class.
 Enables working with any SPH or similar simulation as input.
 """
 
+from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING
@@ -38,6 +39,10 @@ setattr(CartesianRepresentation, "affine_transform", affine_transform)
 # Extend CartesianDifferential to allow more transformations
 setattr(CartesianDifferential, "translate", translate_d)
 setattr(CartesianDifferential, "affine_transform", affine_transform_d)
+
+
+class EmptySourceWarning(UserWarning):
+    """Warn that a source has no particles."""
 
 
 def _index_spectralcoord(
@@ -287,6 +292,11 @@ class SPHSource(object):
         self.hsm_g = hsm_g
 
         self.npart = self.coordinates_g.size
+        if self.npart == 0:
+            warn(
+                f"{self.__class__.__name__} initialized without particles.",
+                EmptySourceWarning,
+            )
 
         self.ra = ra
         self.dec = dec

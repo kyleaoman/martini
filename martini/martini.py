@@ -22,7 +22,7 @@ import warnings
 from warnings import warn
 from martini.beams import _BaseBeam
 from martini.datacube import DataCube, _GlobalProfileDataCube
-from martini.sources import SPHSource
+from martini.sources import SPHSource, EmptySourceWarning
 from martini.sph_kernels import DiracDeltaKernel, _BaseSPHKernel
 from martini.spectral_models import _BaseSpectrum
 from martini.noise import _BaseNoise
@@ -397,6 +397,12 @@ class _BaseMartini:
                 f"{self.source.npart} particles remaining with total HI mass of "
                 f"{self.source.mHI_g.sum() << U.Msun:.2e}.",
                 quiet=self.quiet,
+            )
+        if self.source.npart == 0:
+            warn(
+                "No source particles remain after pruning, the"
+                f" {self._target_name} will contain no signal from the source.",
+                EmptySourceWarning,
             )
         return
 

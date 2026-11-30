@@ -3,6 +3,7 @@
 import pytest
 from pytest import FixtureRequest
 import os
+import contextlib
 import functools
 import numpy as np
 from typing import TYPE_CHECKING, Generator, Callable
@@ -13,7 +14,7 @@ from martini.martini import Martini, GlobalProfile, _BaseMartini
 from martini.datacube import DataCube, HIfreq
 from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
-from martini.sources import SPHSource, CombinedSource
+from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from martini.spectral_models import GaussianSpectrum
 from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel
 
@@ -171,6 +172,42 @@ _CROSS = dict(
     dec=0 * U.deg,
     vpeculiar=0 * U.km / U.s,
 )
+
+
+def _no_particle_source() -> SPHSource:
+    """
+    Make a :class:`~martini.sources.sph_source.SPHSource` without particles.
+
+    Also checks that initializing it warns that it has no particles.
+
+    Returns
+    -------
+    ~martini.sources.sph_source.SPHSource
+        The source, otherwise like the single particle source.
+    """
+    with pytest.warns(EmptySourceWarning, match="initialized without particles"):
+        return SPHSource(**_NO_PARTICLES)
+
+
+def _warns_pruned_empty(
+    expected: bool = True,
+) -> "pytest.WarningsRecorder | contextlib.nullcontext[None]":
+    """
+    Expect a warning that no source particles remain after pruning.
+
+    Parameters
+    ----------
+    expected : bool, optional
+        If ``False``, expect nothing (the context manager does nothing).
+
+    Returns
+    -------
+    ~pytest.WarningsRecorder or ~contextlib.nullcontext
+        Context manager checking for the warning.
+    """
+    if not expected:
+        return contextlib.nullcontext()
+    return pytest.warns(EmptySourceWarning, match="No source particles remain")
 
 
 def _frequency_channels(
@@ -746,7 +783,7 @@ def no_particle_source() -> Generator[SPHSource, None, None]:
         The :class:`~martini.sources.sph_source.SPHSource`, otherwise like the single
         particle source (same distance, position, etc.).
     """
-    yield SPHSource(**_NO_PARTICLES)
+    yield _no_particle_source()
 
 
 @pytest.fixture(
@@ -794,7 +831,7 @@ def empty_source(
         "no_particles": (no_particle_source, False),
         "pruned_away": (pruned_away, False),
         "combined_no_particles": (
-            CombinedSource([no_particle_source, SPHSource(**_NO_PARTICLES)]),
+            CombinedSource([no_particle_source, _no_particle_source()]),
             False,
         ),
         "combined_pruned_away": (

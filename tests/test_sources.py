@@ -9,7 +9,7 @@ from requests.exceptions import HTTPError
 from scipy.spatial.transform import Rotation
 from astropy import units as U
 from martini.datacube import DataCube, HIfreq
-from martini.sources import SPHSource, TNGSource, CombinedSource
+from martini.sources import SPHSource, TNGSource, CombinedSource, EmptySourceWarning
 from martini.L_coords import L_coords
 from martini.sources._extra_cartesian_transforms import (
     translate,
@@ -29,7 +29,7 @@ from astropy.coordinates import (
     Angle,
 )
 from martini.__version__ import __version__
-from conftest import TNG_SERVER_ERRORS
+from conftest import TNG_SERVER_ERRORS, _SINGLE_PARTICLE, _NO_PARTICLES
 
 
 class TestSourceUtilities:
@@ -625,6 +625,16 @@ class TestSPHSource:
         for field in ("mHI_g", "T_g", "hsm_g"):
             value = getattr(s, field)
             assert value.isscalar or value.shape == (0,)
+
+    def test_no_particles_warns(self):
+        """Check that initializing a source warns only if it has no particles."""
+        with pytest.warns(
+            EmptySourceWarning, match="SPHSource initialized without particles"
+        ):
+            SPHSource(**_NO_PARTICLES)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", EmptySourceWarning)
+            SPHSource(**_SINGLE_PARTICLE)
 
     def test_no_particles(self, no_particle_source, dc_zeros):
         """Check that a source without particles can be initialized and transformed."""
