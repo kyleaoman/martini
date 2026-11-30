@@ -14,7 +14,6 @@ from astropy import units as U
 import numpy as np
 from functools import partial
 from typing import Callable, Generator, NamedTuple, TYPE_CHECKING
-from collections.abc import Iterable
 from martini.sph_kernels import (
     _AdaptiveKernel,
     _BaseSPHKernel,
@@ -580,11 +579,6 @@ class _ScatterInterpolant(_BaseInterpolant):
                     "See the kernels in `martini.sph_kernels` for examples."
                 )
         n_pos = len(field_positions)
-        if not isinstance(d_volume, Iterable):
-            # Is this required, or will it just broadcast if scalar?
-            d_volume = np.ones(n_pos) * d_volume
-        if not isinstance(distortion_corrections, Iterable):
-            distortion_corrections = np.ones(n_pos) * distortion_corrections
         assert field_positions.unit == positions.unit
         assert field_positions.unit == smoothing_lengths.unit
         cell_volumes = d_volume.to_value(positions.unit**3)
@@ -1664,10 +1658,6 @@ class ParticleInCellInterpolant(_BaseInterpolant):
             # more than one dimension of velocity is given, use radial velocity
             velocities = velocities[:, 0]
         n_pos = len(field_positions)
-        if not isinstance(d_volume, Iterable):
-            d_volume = np.ones(n_pos) * d_volume
-        if not isinstance(distortion_corrections, Iterable):
-            distortion_corrections = np.ones(n_pos) * distortion_corrections
         length_unit = field_positions.unit
         coords = positions.to_value(U.pix)
         if cell_grid.uniform_grid is not None:

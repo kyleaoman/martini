@@ -168,7 +168,9 @@ class _BaseRadiativeTransfer(metaclass=ABCMeta):
         -------
         ~astropy.units.Quantity
             The mock spectral cube, of HI mass divided by distance squared in each pixel
-            and channel.
+            and channel, with the axis order of the
+            :class:`~martini.datacube.DataCube` array (without any Stokes axis), i.e.
+            shape ``(*datacube.datacube_shape[:2], n_channels)``.
         """
         pass  # pragma: no cover
 
@@ -238,7 +240,9 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         -------
         ~astropy.units.Quantity
             The mock spectral cube, of HI mass divided by distance squared in each pixel
-            and channel.
+            and channel, with the axis order of the
+            :class:`~martini.datacube.DataCube` array (without any Stokes axis), i.e.
+            shape ``(*datacube.datacube_shape[:2], n_channels)``.
         """
         adaptive = hasattr(cell_grid, "adaptive_cells")
         cells = cell_grid.adaptive_cells if adaptive else cell_grid.cells
@@ -344,7 +348,7 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
                 )
             # free this batch before evaluating the next:
             del spectra, intersections, cell_indices, strides
-        return np.flip(np.moveaxis(cube, (0, 1, 2), (2, 1, 0)), axis=2) * cube_unit
+        return U.Quantity(cube, cube_unit, copy=False)
 
     @staticmethod
     def calculate_field_spectrum(
@@ -407,8 +411,6 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
             * cell_distortion_corrections[mask]
             / cell_distances[mask].to(U.Mpc) ** 2
         )
-        # Casting to Quantity is not ideal, could use SpectralCoord for the interpolated
-        # velocity field (or can it at least be a view?).
         extra_data = spectral_model.get_spectral_function_extra_data(
             _CellSource(
                 {
@@ -421,10 +423,10 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
             datacube,
         )
         field_spectrum = spectral_model.spectral_function(
-            U.Quantity(datacube.velocity_channel_edges[np.newaxis, 1:]).astype(
+            datacube.velocity_channel_edges[np.newaxis, 1:].astype(
                 spectral_model.spec_dtype
             ),
-            U.Quantity(datacube.velocity_channel_edges[np.newaxis, :-1]).astype(
+            datacube.velocity_channel_edges[np.newaxis, :-1].astype(
                 spectral_model.spec_dtype
             ),
             field_velocities[:, np.newaxis].astype(spectral_model.spec_dtype),

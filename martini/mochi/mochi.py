@@ -19,7 +19,7 @@ from martini.mochi.refinement import _BaseRefinementStrategy
 from martini.mochi.radiative_transfer import _BaseRadiativeTransfer
 from martini.mochi.interpolants import _BaseInterpolant
 from martini._unit_conversion import MHI_to_Jy_inplace
-from martini._util import resolve_ncpu
+from martini._util import resolve_ncpu, _to_unit_in_place
 
 
 def _coarse_shape(
@@ -583,6 +583,7 @@ class Mochi(Martini):
                     source_fields=self.spectral_model.extra_data_source_fields(),
                     **interpolant_kwargs,
                 )
+                cell_grid.free_particle_locations()
                 step.end = (
                     f"Interpolated {self.source.npart} particles onto the cells "
                     f"({self.interpolant})"
@@ -608,11 +609,12 @@ class Mochi(Martini):
             with log.step(
                 "Converting cube to Jy/arcsec^2...", "Converted cube", quiet=quiet
             ):
-                # can the unit conversion be merged with martini?
+                # As Martini's insertion (see _BaseSpectrum.init_spectra), but for the
+                # whole cube rather than per spectrum: divide by the channel widths and
+                # convert HI mass to flux density, all in place.
                 datacube_array /= np.abs(
                     np.diff(self._datacube.velocity_channel_edges)
-                ).to(U.km / U.s)[:, np.newaxis, np.newaxis]
-
+                ).to(U.km / U.s)
                 if np.isnan(datacube_array).any():
                     raise RuntimeError(
                         "NaN values in the MOCHI spectral cube, this indicates a bug "
@@ -620,14 +622,10 @@ class Mochi(Martini):
                     )
                 MHI_to_Jy_inplace(datacube_array)
                 datacube_array /= U.pix**2
-                datacube_array = datacube_array.to(
-                    U.Jy / U.arcsec**2, equivalencies=[self._datacube.arcsec2_to_pix]
-                )
-                datacube_array = np.flip(datacube_array, 2)
-                datacube_array = np.moveaxis(
+                datacube_array = _to_unit_in_place(
                     datacube_array,
-                    (0, 1, 2),
-                    (2, 1, 0),
+                    U.Jy / U.arcsec**2,
+                    equivalencies=[self._datacube.arcsec2_to_pix],
                 )
                 if self._datacube.stokes_axis:
                     datacube_array = datacube_array[..., np.newaxis]

@@ -197,7 +197,6 @@ class CellGrid:
             The module specifying the SPH kernel.
 
         """
-        # Perhaps undesirable copy of the pixel coordinates, but awkward to avoid.
         self.positions = np.column_stack(
             (
                 source.los_distance_pixcoords,
@@ -206,6 +205,16 @@ class CellGrid:
             )
         )
         self.radii = sph_kernel.sm_ranges
+
+    def free_particle_locations(self) -> None:
+        """
+        Release the particle locations, which are not needed after interpolation.
+
+        Frees the copy of the particle pixel coordinates made by
+        :meth:`init_particle_locations` (and drops the reference to the kernel radii), so
+        that they do not count against the memory available to the radiative transfer.
+        """
+        del self.positions, self.radii
 
     def init_cell_centres(self, prefix: str = "") -> None:
         """
@@ -565,7 +574,8 @@ class CellGrid:
         ~astropy.units.Quantity
             The spectral cube with units of solar masses per square megaparsec (i.e. HI
             mass contained in each pixel and channel, with each contribution divided by
-            the square of its distance from the observer).
+            the square of its distance from the observer), with the axis order of the
+            :class:`~martini.datacube.DataCube` array (without any Stokes axis).
         """
         return radiative_transfer.radiative_transfer(  # store as state instead?
             self,

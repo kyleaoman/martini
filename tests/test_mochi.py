@@ -806,6 +806,18 @@ class TestAdaptiveCellGrid:
         assert acg.positions.unit == U.pix
         assert acg.radii.unit == U.pix
 
+    def test_free_particle_locations(self, many_particle_source, dc_zeros_basic):
+        """Check that freeing the particle locations releases their memory."""
+        acg, _ = self._located_grid(
+            many_particle_source(), dc_zeros_basic, AdaptiveCellGrid
+        )
+        mem_before = acg._mem_usage_GB()
+        positions_GB = acg.positions.nbytes / 1024**3
+        acg.free_particle_locations()
+        assert not hasattr(acg, "positions")
+        assert not hasattr(acg, "radii")
+        assert acg._mem_usage_GB() <= mem_before - positions_GB
+
     def test_eval_grid_refinement(self, many_particle_source, dc_zeros_basic):
         """Check normal completion of eval_grid_refinement."""
         datacube = dc_zeros_basic
@@ -1368,7 +1380,8 @@ class TestAdaptiveCellGrid:
                 weight * field_spectra[:, i, None, None]
             )
         assert expected.sum() > 0
-        assert np.array_equal(cube.value, np.flip(np.moveaxis(expected, 1, 2), axis=2))
+        # the cube is in the axis order of the datacube array, channels last:
+        assert np.array_equal(cube.value, np.moveaxis(expected, 0, 2))
 
     def test_radiative_transfer_uniform(self, many_particle_source, dc_zeros_basic):
         """
@@ -1410,9 +1423,7 @@ class TestAdaptiveCellGrid:
             layer_weights,
         )
         assert cube.unit == field_spectra.unit
-        assert np.allclose(
-            cube.value, np.flip(np.moveaxis(expected, 1, 2), axis=2), rtol=1e-14, atol=0
-        )
+        assert np.allclose(cube.value, np.moveaxis(expected, 0, 2), rtol=1e-14, atol=0)
 
     def test_radiative_transfer_outside_region(
         self, many_particle_source, dc_zeros_basic
@@ -1425,7 +1436,7 @@ class TestAdaptiveCellGrid:
             grid, datacube, DiracDeltaSpectrum()
         )
         assert cube.unit == U.Msun / U.Mpc**2
-        assert cube.shape == (datacube.n_channels, *datacube.datacube_shape[1::-1])
+        assert cube.shape == (*datacube.datacube_shape[:2], datacube.n_channels)
         assert not cube.value.any()
 
     def test_radiative_transfer_ncpu(
@@ -1864,6 +1875,29 @@ class TestComponentClasses:
             radiative_transfer=OpticallyThinRadiativeTransfer(),
             refinement_strategy=refinement.HalfParticleScaleRefinement(),
         )
+
+    @pytest.mark.parametrize("stokes_axis", (False, True))
+    def test_cube_layout(self, many_particle_source, stokes_axis):
+        """Check that Mochi leaves a C-contiguous cube in the datacube's axis order."""
+        kwargs = self._mochi_kwargs(many_particle_source)
+        datacube = kwargs["datacube"]
+        kwargs["datacube"] = DataCube(
+            n_px_x=datacube.n_px_x,
+            n_px_y=datacube.n_px_y + 4,  # not square, to catch transposed axes
+            n_channels=datacube.n_channels,
+            px_size=datacube.px_size,
+            channel_width=datacube.channel_width,
+            spectral_centre=datacube.spectral_centre,
+            stokes_axis=stokes_axis,
+        )
+        m = Mochi(quiet=True, **kwargs)
+        expected_shape = m.datacube._array.shape
+        m.insert_source_in_cube(progressbar=False)
+        cube = m.datacube._array
+        assert cube.shape == expected_shape
+        assert cube.unit == U.Jy / U.arcsec**2
+        assert cube.flags.c_contiguous
+        assert cube.sum() > 0
 
     @pytest.mark.parametrize(
         ("argument", "base"),
