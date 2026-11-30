@@ -7,13 +7,12 @@ Facilitates working with Colibre simulations as input.
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING, Union
 from astropy import units as U
-from astropy.coordinates import ICRS
+from astropy.coordinates import BaseRADecFrame, ICRS
 from .swiftgalaxy_source import SWIFTGalaxySource
 from ..L_coords import L_coords
 
 if TYPE_CHECKING:
     from swiftgalaxy import SWIFTGalaxy
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
 
 
 class ColibreSource(SWIFTGalaxySource):
@@ -79,7 +78,7 @@ class ColibreSource(SWIFTGalaxySource):
     @U.quantity_input
     def __init__(
         self,
-        # Union avoids treating string as units:
+        # forward ref inside Union: quantity_input parses a bare string as a unit
         galaxy: Union["SWIFTGalaxy", None],
         *,
         distance: U.Quantity[U.Mpc],
@@ -88,8 +87,7 @@ class ColibreSource(SWIFTGalaxySource):
         L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        # Union avoids treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         assert galaxy is not None
         # No special functionality wanted/needed:

@@ -9,11 +9,10 @@ from typing import TYPE_CHECKING, Union
 from .sph_source import SPHSource
 from ..L_coords import L_coords
 from astropy import units as U
-from astropy.coordinates import ICRS
+from astropy.coordinates import BaseRADecFrame, ICRS
 
 if TYPE_CHECKING:
     from swiftgalaxy import SWIFTGalaxy
-    from astropy.coordinates.builtin_frames.baseradecframe import BaseRADecFrame
 
 
 class SWIFTGalaxySource(SPHSource):
@@ -81,7 +80,7 @@ class SWIFTGalaxySource(SPHSource):
     @U.quantity_input
     def __init__(
         self,
-        # Union avoids treating string as units:
+        # forward ref inside Union: quantity_input parses a bare string as a unit
         galaxy: Union["SWIFTGalaxy", None],
         *,
         distance: U.Quantity[U.Mpc],
@@ -90,8 +89,7 @@ class SWIFTGalaxySource(SPHSource):
         L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        # Union avoids treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
         _mHI_g: U.Quantity[U.Msun] | None = None,
     ) -> None:
         assert galaxy is not None

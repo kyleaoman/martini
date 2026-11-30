@@ -6,15 +6,11 @@ Facilitates working with FIRE simulations.
 
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Union
 from ..sph_kernels import _CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
 from astropy import units as U, constants as C
-from astropy.coordinates import ICRS
+from astropy.coordinates import BaseRADecFrame, ICRS
 from .sph_source import SPHSource
-
-if TYPE_CHECKING:
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
 
 
 class FIRESource(SPHSource):
@@ -127,7 +123,7 @@ class FIRESource(SPHSource):
         L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         import gizmo_analysis as gizmo
 

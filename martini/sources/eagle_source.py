@@ -6,16 +6,12 @@ Facilitates working with EAGLE simulations as input.
 
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Union
 from .sph_source import SPHSource
 from ..sph_kernels import _WendlandC2Kernel, find_fwhm
 from ..L_coords import L_coords
 from os.path import join, normpath, sep
 import astropy.units as U
-from astropy.coordinates import ICRS
-
-if TYPE_CHECKING:
-    from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
+from astropy.coordinates import BaseRADecFrame, ICRS
 
 
 class EAGLESource(SPHSource):
@@ -130,8 +126,7 @@ class EAGLESource(SPHSource):
         L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        # Union avoids treating string as units:
-        coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),
+        coordinate_frame: BaseRADecFrame | None = ICRS(),
         print_query: bool = False,
     ) -> None:
         # optional dependencies for this source class
