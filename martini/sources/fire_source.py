@@ -124,7 +124,7 @@ class FIRESource(SPHSource):
         distance: U.Quantity[U.Mpc],
         vpeculiar: U.Quantity[U.km / U.s] = 0 * U.km / U.s,
         rotation: Rotation | None = None,
-        L_coords: Union[L_coords, None] = None,
+        L_coords: L_coords | None = None,
         ra: U.Quantity[U.deg] = 0.0 * U.deg,
         dec: U.Quantity[U.deg] = 0.0 * U.deg,
         coordinate_frame: Union["BaseRADecFrame", None] = ICRS(),

@@ -1,6 +1,6 @@
 """Provide the :class:`~martini.datacube.DataCube` class for creating a data cube."""
 
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Self, Union
 from types import EllipsisType
 from collections.abc import Callable, Iterator
 import numpy as np
@@ -14,7 +14,6 @@ from ._util import HIfreq
 
 if TYPE_CHECKING:
     from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
-    from typing_extensions import Self
 
 _supported_specsys = frame_transform_graph.get_names()
 
@@ -280,7 +279,7 @@ class DataCube(object):
         self._cube_data = value
 
     @classmethod
-    def from_wcs(cls, input_wcs: WCS, specsys: str | None = None) -> "Self":
+    def from_wcs(cls, input_wcs: WCS, specsys: str | None = None) -> Self:
         """
         Create a DataCube from a World Coordinate System (WCS).
 
@@ -819,7 +818,7 @@ class DataCube(object):
         self.padx, self.pady = 0, 0
         return
 
-    def copy(self) -> "Self":
+    def copy(self) -> Self:
         """
         Produce a copy of the :class:`~martini.datacube.DataCube`.
 
@@ -923,7 +922,7 @@ class DataCube(object):
         return
 
     @classmethod
-    def load_state(cls, filename: str) -> "Self":
+    def load_state(cls, filename: str) -> Self:
         """
         Initialize a :class:`~martini.datacube.DataCube` from a state saved.
 

@@ -11,7 +11,6 @@ from astropy.coordinates import (
     SkyCoord,
     SpectralCoord,
     CartesianRepresentation,
-    CartesianDifferential,
 )
 from martini.sources.sph_source import SPHSource, _index_spectralcoord
 from ..datacube import DataCube
@@ -19,15 +18,6 @@ from .._util import HIfreq
 from ..L_coords import L_coords
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING
-
-from importlib.metadata import version
-from packaging.version import Version
-
-ASTROPY_VERSION = Version(version("astropy"))
-if ASTROPY_VERSION < Version("7.0.0"):  # pragma: no cover
-    from astropy.coordinates import concatenate
-else:
-    concatenate = np.concatenate
 
 if TYPE_CHECKING:
     from martplotlib.figure import Figure
@@ -200,7 +190,7 @@ class CombinedSource(SPHSource):
         """
         for source in self.sources:
             source._init_skycoords(_reset=_reset)
-        skycoords = concatenate([source.skycoords for source in self.sources])
+        skycoords = np.concatenate([source.skycoords for source in self.sources])
         self.skycoords = skycoords
         self.spectralcoords = self._combine_spectralcoords(skycoords)
 
@@ -522,23 +512,6 @@ class CombinedSource(SPHSource):
             The combined :class:`~astropy.coordinates.CartesianRepresentation` object
             (including differentials).
         """
-        if ASTROPY_VERSION < Version("7.0.0"):  # pragma: no cover
-            # Neither np.concatenate nor astropy.coordinates.concatenate can handle
-            # this, despite what astropy.coordinates.concatenate docs claim. Do it
-            # "by hand".
-            return CartesianRepresentation(
-                np.hstack([source.coordinates_g.xyz for source in self.sources]),
-                differentials={
-                    "s": CartesianDifferential(
-                        np.hstack(
-                            [
-                                source.coordinates_g.differentials["s"].d_xyz
-                                for source in self.sources
-                            ]
-                        ),
-                    )
-                },
-            )
         return np.concatenate([source.coordinates_g for source in self.sources])
 
     @coordinates_g.setter
