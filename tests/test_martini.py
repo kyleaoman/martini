@@ -17,7 +17,11 @@ from test_sph_kernels import simple_kernels, recommended_kernels
 from test_beams import OffsetBeam
 from conftest import _default_martini, _default_global_profile, _warns_pruned_empty
 from martini.sph_kernels import _CubicSplineKernel, _GaussianKernel, DiracDeltaKernel
-from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
+from martini.spectral_models import (
+    DiracDeltaSpectrum,
+    GaussianSpectrum,
+    _FlatSpectra,
+)
 from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from astropy import units as U
 from astropy.io import fits
@@ -1258,6 +1262,45 @@ class TestMartini:
         )
         assert m.source.pixcoords.shape == (3, 1)
 
+    @pytest.mark.parametrize("sigma", (7 * U.km / U.s, "thermal"))
+    def test_truncated_spectra(self, many_particle_source, sigma):
+        """
+        Check that truncating Gaussian spectra at 5 sigma barely changes the cube.
+
+        Without truncation the spectra cover all channels and particles are pruned at
+        4 half-widths from the bandpass. With truncation the spectra cover far fewer
+        channels, particles are pruned at 5 sigma, and a fraction of less than about
+        ``6e-7`` of the flux of each particle is lost. The largest difference in a voxel
+        is at most the value of a line just beyond 5 sigma, ``exp(-12.5) ~ 3.7e-6`` of its
+        peak.
+        """
+        cubes = {}
+        for truncate in (None, 5.0):
+            datacube = DataCube(
+                n_px_ra=16,
+                n_px_dec=16,
+                n_channels=96,
+                px_size=15 * U.arcsec,
+                channel_width=2 * U.km / U.s,
+                spectral_centre=3 * 70 * U.km / U.s,
+            )
+            m = Martini(
+                source=many_particle_source(),
+                datacube=datacube,
+                beam=None,
+                noise=None,
+                spectral_model=GaussianSpectrum(sigma=sigma, truncate=truncate),
+                sph_kernel=_CubicSplineKernel(),
+                quiet=True,
+            )
+            m.insert_source_in_cube(progressbar=False)
+            cubes[truncate] = m.datacube._array
+        full, truncated = cubes[None], cubes[5.0]
+        assert full.sum() > 0
+        lost = (full - truncated).sum() / full.sum()
+        assert 0 <= lost < 1e-6
+        assert U.allclose(truncated, full, rtol=0, atol=4e-6 * full.max())
+
     @pytest.mark.parametrize(
         ("prune_kwargs", "expected_npart"),
         (
@@ -1923,9 +1966,13 @@ class TestParallel:
             strides=np.empty((0, 2), dtype=np.int64),
         )
         before = m_init.datacube._array.copy()
-        m_init._insert_weighted_spectra(
-            np.empty((0, m_init.datacube.n_channels)), gs, slice(0, 0), kernel_arrays, 1
+        no_spectra = _FlatSpectra(
+            np.empty(0) * U.Jy,
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+            np.zeros(1, dtype=np.int64),
         )
+        m_init._insert_weighted_spectra(no_spectra, gs, slice(0, 0), kernel_arrays, 1)
         assert U.allclose(m_init.datacube._array, before)
 
     def test_numba_related_warnings(self, m_init):
@@ -2006,8 +2053,12 @@ class TestBatched:
             m.sph_kernel.sm_ranges.to_value(U.pix), np.sqrt(2) / 2, np.inf
         )
         weight_and_insert = numba_on
+        intervals = m.spectral_model._source_channel_intervals(m.source, m._datacube)
         mem_estimate, overhead = m._insertion_mem_estimate(
-            m._count_px_hits(sm_ranges, 1), sm_ranges, weight_and_insert
+            m._count_px_hits(sm_ranges, 1),
+            sm_ranges,
+            weight_and_insert,
+            m.datacube.n_channels if intervals is None else intervals[1],
         )
         assert mem_estimate.max() < 0.5 * mem_estimate.sum()
         with pytest.warns(RuntimeWarning, match="Requested memory limit"):

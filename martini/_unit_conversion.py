@@ -15,7 +15,8 @@ def MHI_to_Jy_inplace(x: U.Quantity[U.Msun]) -> None:
     ----------
     x : ~astropy.units.Quantity
         :class:`~astropy.units.Quantity`, with dimensions of
-        mass / length^2 / velocity.
+        mass / length^2 / velocity (or mass / length^2, giving flux density times
+        velocity).
     """
     input_units = U.Msun * U.Mpc**-2 * (U.km * U.s**-1) ** -1
     np.divide(x, 2.36e5, out=x)
