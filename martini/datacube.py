@@ -1001,7 +1001,7 @@ class DataCube(object):
         Returns
         -------
         str
-            Text representation of the :attr:`~martini.datacube.DataCube._array` contents.
+            Text representation of the :attr:`~martini.datacube.DataCube._cube_data`.
         """
         return self._cube_data.__repr__() if self._cube_data is not None else ""
 

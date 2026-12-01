@@ -17,7 +17,11 @@ from test_sph_kernels import simple_kernels, recommended_kernels
 from test_beams import OffsetBeam
 from conftest import _default_martini, _default_global_profile, _warns_pruned_empty
 from martini.sph_kernels import _CubicSplineKernel, _GaussianKernel, DiracDeltaKernel
-from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
+from martini.spectral_models import (
+    DiracDeltaSpectrum,
+    GaussianSpectrum,
+    _FlatSpectra,
+)
 from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from astropy import units as U
 from astropy.io import fits
@@ -1258,6 +1262,45 @@ class TestMartini:
         )
         assert m.source.pixcoords.shape == (3, 1)
 
+    @pytest.mark.parametrize("sigma", (7 * U.km / U.s, "thermal"))
+    def test_truncated_spectra(self, many_particle_source, sigma):
+        """
+        Check that truncating Gaussian spectra at 5 sigma barely changes the cube.
+
+        Without truncation the spectra cover all channels and particles are pruned at
+        4 half-widths from the bandpass. With truncation the spectra cover far fewer
+        channels, particles are pruned at 5 sigma, and a fraction of less than about
+        ``6e-7`` of the flux of each particle is lost. The largest difference in a voxel
+        is at most the value of a line just beyond 5 sigma, ``exp(-12.5) ~ 3.7e-6`` of its
+        peak.
+        """
+        cubes = {}
+        for truncate in (None, 5.0):
+            datacube = DataCube(
+                n_px_ra=16,
+                n_px_dec=16,
+                n_channels=96,
+                px_size=15 * U.arcsec,
+                channel_width=2 * U.km / U.s,
+                spectral_centre=3 * 70 * U.km / U.s,
+            )
+            m = Martini(
+                source=many_particle_source(),
+                datacube=datacube,
+                beam=None,
+                noise=None,
+                spectral_model=GaussianSpectrum(sigma=sigma, truncate=truncate),
+                sph_kernel=_CubicSplineKernel(),
+                quiet=True,
+            )
+            m.insert_source_in_cube(progressbar=False)
+            cubes[truncate] = m.datacube._array
+        full, truncated = cubes[None], cubes[5.0]
+        assert full.sum() > 0
+        lost = (full - truncated).sum() / full.sum()
+        assert 0 <= lost < 1e-6
+        assert U.allclose(truncated, full, rtol=0, atol=4e-6 * full.max())
+
     @pytest.mark.parametrize(
         ("prune_kwargs", "expected_npart"),
         (
@@ -1598,6 +1641,50 @@ class TestMartini:
             )
         assert pruned.source.npart == 0
 
+    @pytest.mark.parametrize(
+        "spectral_model", (DiracDeltaSpectrum(), GaussianSpectrum(sigma=2 * U.km / U.s))
+    )
+    def test_specsys_spectra_channels(self, single_particle_source, spectral_model):
+        """
+        Check that spectra are centred on the velocity in the datacube's specsys.
+
+        The datacube's spectral axis is centred on the systemic velocity in a different
+        specsys (Galactocentric) than the source (ICRS), so the particle (and its
+        spectrum) is offset from the centre by the velocity difference between the frames.
+        """
+        source = single_particle_source(hsm_g=0.01 * U.kpc)
+        datacube = DataCube(
+            n_px_ra=8,
+            n_px_dec=8,
+            n_channels=400,
+            channel_width=2 * U.km / U.s,
+            px_size=10 * U.arcsec,
+            spectral_centre=source.vsys,
+            ra=source.ra,
+            dec=source.dec,
+            coordinate_frame=ICRS(),
+            specsys="galactocentric",
+        )
+        m = Martini(
+            source=source,
+            datacube=datacube,
+            beam=None,
+            noise=None,
+            sph_kernel=DiracDeltaKernel(),
+            spectral_model=spectral_model,
+            quiet=True,
+        )
+        expected_channel = m.source.pixcoords[2, 0].to_value(U.pix)
+        # the frames differ by many channels, else this test is not sensitive:
+        assert np.abs(expected_channel - (datacube.n_channels - 1) / 2) > 10
+        m.insert_source_in_cube(progressbar=False)
+        spectrum = m.datacube._array.sum(axis=(0, 1)).to_value(m.datacube._array.unit)
+        if isinstance(spectral_model, DiracDeltaSpectrum):
+            assert np.flatnonzero(spectrum).tolist() == [round(expected_channel)]
+        else:
+            centroid = np.sum(spectrum * np.arange(spectrum.size)) / spectrum.sum()
+            assert np.isclose(centroid, expected_channel, rtol=0, atol=1e-3)
+
     def test_hdf5_grids(self, m, tmp_path_factory):
         """Check the explicit RA, Dec and spectral grid optionally output in HDF5 mode."""
         h5py = pytest.importorskip(
@@ -1923,9 +2010,13 @@ class TestParallel:
             strides=np.empty((0, 2), dtype=np.int64),
         )
         before = m_init.datacube._array.copy()
-        m_init._insert_weighted_spectra(
-            np.empty((0, m_init.datacube.n_channels)), gs, slice(0, 0), kernel_arrays, 1
+        no_spectra = _FlatSpectra(
+            np.empty(0) * U.Jy,
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+            np.zeros(1, dtype=np.int64),
         )
+        m_init._insert_weighted_spectra(no_spectra, gs, slice(0, 0), kernel_arrays, 1)
         assert U.allclose(m_init.datacube._array, before)
 
     def test_numba_related_warnings(self, m_init):
@@ -2006,8 +2097,12 @@ class TestBatched:
             m.sph_kernel.sm_ranges.to_value(U.pix), np.sqrt(2) / 2, np.inf
         )
         weight_and_insert = numba_on
+        intervals = m.spectral_model._source_channel_intervals(m.source, m._datacube)
         mem_estimate, overhead = m._insertion_mem_estimate(
-            m._count_px_hits(sm_ranges, 1), sm_ranges, weight_and_insert
+            m._count_px_hits(sm_ranges, 1),
+            sm_ranges,
+            weight_and_insert,
+            m.datacube.n_channels if intervals is None else intervals[1],
         )
         assert mem_estimate.max() < 0.5 * mem_estimate.sum()
         with pytest.warns(RuntimeWarning, match="Requested memory limit"):

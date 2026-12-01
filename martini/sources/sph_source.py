@@ -208,6 +208,7 @@ class SPHSource(object):
     coordinate_frame: "BaseRADecFrame"
     pixcoords: U.Quantity[U.pix]
     los_distance_pixcoords: U.Quantity[U.pix]
+    specsys_velocities: U.Quantity[U.km / U.s]
     input_mass: U.Quantity[U.Msun]
     skycoords: SkyCoord | None
     spectralcoords: SpectralCoord | None
@@ -311,6 +312,7 @@ class SPHSource(object):
         self.spectralcoords = None
         self.pixcoords = None
         self.los_distance_pixcoords = None
+        self.specsys_velocities = None
         return
 
     def _init_skycoords(self, _reset: bool = True) -> None:
@@ -394,6 +396,10 @@ class SPHSource(object):
         """
         Initialize pixel coordinates of the particles.
 
+        Also stores the line-of-sight velocities of the particles in the spectral
+        reference frame (``specsys``) of the datacube, as ``self.specsys_velocities``
+        (radio convention, like the velocity channels of the datacube).
+
         Parameters
         ----------
         datacube : ~martini.datacube.DataCube
@@ -418,6 +424,7 @@ class SPHSource(object):
         spectralcoords_df_specsys = (
             self.spectralcoords.with_observer_stationary_relative_to(datacube.specsys)
         )
+        self.specsys_velocities = spectralcoords_df_specsys.to(U.km / U.s)
         # pixels indexed from 0 (not like in FITS!) for better use with numpy
         self.pixcoords = (
             np.vstack(
@@ -472,6 +479,8 @@ class SPHSource(object):
             self.pixcoords = self.pixcoords[:, mask]
         if self.los_distance_pixcoords is not None:
             self.los_distance_pixcoords = self.los_distance_pixcoords[mask]
+        if self.specsys_velocities is not None:
+            self.specsys_velocities = self.specsys_velocities[mask]
         if self.hsm_g is not None and not self.hsm_g.isscalar:
             self.hsm_g = self.hsm_g[mask]
         return
