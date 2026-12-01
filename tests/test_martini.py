@@ -213,7 +213,7 @@ def _on_sky_offsets(datacube, centre, weights=None):
         The position that the offsets are measured from.
 
     weights : ~numpy.ndarray, optional
-        Weights of the pixels, shape of the image (``(n_px_x, n_px_y)`` including any
+        Weights of the pixels, shape of the image (``(n_px_ra, n_px_dec)`` including any
         padding). If given, the weighted centroid of the offsets is returned instead.
 
     Returns
@@ -268,8 +268,8 @@ def check_known_positions(make, cross_source):
     )
     # the arms reach 1-4kpc (about 70-275arcsec) from the centre:
     datacube = DataCube(
-        n_px_x=64,
-        n_px_y=56,
+        n_px_ra=64,
+        n_px_dec=56,
         n_channels=16,
         px_size=12 * U.arcsec,
         channel_width=8 * U.km / U.s,
@@ -441,8 +441,8 @@ def check_xy_independence(make, cross_source):
             source.rotate(Rotation.from_euler("x", 90, degrees=True))
         n_px = (24, 16) if rotate else (16, 24)
         datacube = DataCube(
-            n_px_x=n_px[0],
-            n_px_y=n_px[1],
+            n_px_ra=n_px[0],
+            n_px_dec=n_px[1],
             n_channels=8,
             px_size=40 * U.arcsec,  # the arms reach up to 4kpc, about 7px
             channel_width=8 * U.km / U.s,
@@ -464,7 +464,7 @@ def check_xy_independence(make, cross_source):
             spectral_model=GaussianSpectrum(sigma=10 * U.km / U.s),
             quiet=True,
         )
-        pad = (m.datacube.padx, m.datacube.pady)
+        pad = (m.datacube.pad_ra, m.datacube.pad_dec)
         m.insert_source_in_cube(skip_validation=True)
         m.convolve_beam()
         return pad, m.datacube._array
@@ -507,8 +507,8 @@ def check_beam_position_angle_on_sky(make, single_particle_source, bpa):
         dec=20 * U.deg,
     )
     datacube = DataCube(
-        n_px_x=80,
-        n_px_y=60,
+        n_px_ra=80,
+        n_px_dec=60,
         n_channels=5,
         px_size=1 * U.arcsec,
         channel_width=4 * U.km / U.s,
@@ -564,8 +564,8 @@ def check_asymmetric_beam_orientation_on_sky(make, single_particle_source):
         dec=20 * U.deg,
     )
     datacube = DataCube(
-        n_px_x=40,
-        n_px_y=30,
+        n_px_ra=40,
+        n_px_dec=30,
         n_channels=5,
         px_size=1 * U.arcsec,
         channel_width=4 * U.km / U.s,
@@ -610,8 +610,8 @@ def _tiny_datacube(source):
         The data cube.
     """
     return DataCube(
-        n_px_x=2,
-        n_px_y=2,
+        n_px_ra=2,
+        n_px_dec=2,
         n_channels=2,
         spectral_centre=source.vsys,
         px_size=1 * U.arcsec,
@@ -752,7 +752,8 @@ class TestMartini:
                 fftconvolve(spatial_slice, m.beam.kernel, mode="same") * unit
             )
         convolved_cube = unconvolved_cube[
-            m.datacube.padx : -m.datacube.padx, m.datacube.pady : -m.datacube.pady
+            m.datacube.pad_ra : -m.datacube.pad_ra,
+            m.datacube.pad_dec : -m.datacube.pad_dec,
         ]
         convolved_cube = convolved_cube.to(
             U.Jy * U.beam**-1,
@@ -765,8 +766,8 @@ class TestMartini:
         """Check that convolving without a beam fails."""
         source = single_particle_source()
         datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             n_channels=16,
             spectral_centre=source.distance * source.h * 100 * U.km / U.s / U.Mpc,
             px_size=15 * U.arcsec,
@@ -1079,8 +1080,8 @@ class TestMartini:
         """
         source = single_particle_source(hsm_g=np.ones(1) * 1.0e-3 * U.kpc)
         datacube = DataCube(
-            n_px_x=4,
-            n_px_y=4,
+            n_px_ra=4,
+            n_px_dec=4,
             n_channels=8,
             px_size=10 * U.arcsec,
             channel_width=4 * U.km / U.s,
@@ -1120,8 +1121,8 @@ class TestMartini:
             distance=distance,
         )
         datacube = DataCube(
-            n_px_x=4,
-            n_px_y=4,
+            n_px_ra=4,
+            n_px_dec=4,
             n_channels=8,
             px_size=px_size,
             channel_width=4 * U.km / U.s,
@@ -1183,8 +1184,8 @@ class TestMartini:
             distance=3 * U.Mpc,
         )
         datacube = DataCube(
-            n_px_x=4,
-            n_px_y=6,
+            n_px_ra=4,
+            n_px_dec=6,
             n_channels=2,
             px_size=10 * U.arcsec,
             channel_width=1 * U.km / U.s,
@@ -1233,8 +1234,8 @@ class TestMartini:
             distance=10 * U.Mpc,
         )
         datacube = DataCube(
-            n_px_x=2,
-            n_px_y=2,
+            n_px_ra=2,
+            n_px_dec=2,
             n_channels=2,
             channel_width=1 * U.km / U.s,
             px_size=10 * U.arcsec,
@@ -1354,8 +1355,8 @@ class TestMartini:
     def test_reset_preserves_init_options(self, single_particle_source):
         """Check that reset keeps the datacube's coordinate frame, specsys and dtype."""
         datacube = DataCube(
-            n_px_x=32,
-            n_px_y=32,
+            n_px_ra=32,
+            n_px_dec=32,
             n_channels=64,
             px_size=15 * U.arcsec,
             channel_width=10 * U.km / U.s,  # wide, to cover the specsys velocity offset
@@ -1414,9 +1415,9 @@ class TestMartini:
 
         matplotlib.use("Agg")
 
-        m_init._datacube.px_size = 20 * U.deg / m_init._datacube.n_px_x
-        assert m_init._datacube.px_size * m_init._datacube.n_px_x > 10 * U.deg
-        assert m_init._datacube.px_size * m_init._datacube.n_px_y > 10 * U.deg
+        m_init._datacube.px_size = 20 * U.deg / m_init._datacube.n_px_ra
+        assert m_init._datacube.px_size * m_init._datacube.n_px_ra > 10 * U.deg
+        assert m_init._datacube.px_size * m_init._datacube.n_px_dec > 10 * U.deg
         with (
             pytest.warns(UserWarning, match="DataCube RA range > 5deg"),
             pytest.warns(UserWarning, match="DataCube Dec range > 5deg"),
@@ -1446,8 +1447,8 @@ class TestMartini:
         source = single_particle_source(hsm_g=0.01 * U.kpc)
         assert source.coordinate_frame.name == "icrs"
         datacube_icrs = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             n_channels=16,
             channel_width=4 * U.km / U.s,
             px_size=10 * U.arcsec,
@@ -1481,12 +1482,12 @@ class TestMartini:
             """
             datacube = m.datacube
             return m.datacube._array[
-                datacube.n_px_x // 2 - 1 + datacube.padx : datacube.n_px_x // 2
+                datacube.n_px_ra // 2 - 1 + datacube.pad_ra : datacube.n_px_ra // 2
                 + 1
-                + datacube.padx,
-                datacube.n_px_y // 2 - 1 + datacube.pady : datacube.n_px_y // 2
+                + datacube.pad_ra,
+                datacube.n_px_dec // 2 - 1 + datacube.pad_dec : datacube.n_px_dec // 2
                 + 1
-                + datacube.pady,
+                + datacube.pad_dec,
             ]
 
         m_icrs._datacube._allocate_cube()
@@ -1497,8 +1498,8 @@ class TestMartini:
         # ICRS is ~J2000 equinox. J1950 equinox is about a degree off,
         # so we should completely miss the cube (16 pix of 10 arcsec).
         datacube_fk5_J1950 = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             n_channels=16,
             channel_width=4 * U.km / U.s,
             px_size=10 * U.arcsec,
@@ -1527,8 +1528,8 @@ class TestMartini:
         """
         source = single_particle_source(hsm_g=0.01 * U.kpc)
         datacube_icrs = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             n_channels=16,
             channel_width=4 * U.km / U.s,
             px_size=10 * U.arcsec,
@@ -1574,8 +1575,8 @@ class TestMartini:
         # ICRS and Galactocentric are offset by many km/s depending on direction
         # so with 4 channels of 1 km/s we should completely miss the cube
         datacube_galactocentric = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             n_channels=4,
             channel_width=1 * U.km / U.s,
             px_size=10 * U.arcsec,
@@ -1629,8 +1630,8 @@ class TestMartini:
             dec_idx = dec_idx.reshape((m.datacube._array.shape))
             spec_idx = spec_idx.reshape((m.datacube._array.shape))
             expected_idx = np.meshgrid(
-                np.arange(m.datacube.n_px_x),
-                np.arange(m.datacube.n_px_y),
+                np.arange(m.datacube.n_px_ra),
+                np.arange(m.datacube.n_px_dec),
                 np.arange(m.datacube.n_channels),
                 indexing="ij",
             )
@@ -1661,8 +1662,8 @@ class TestMartini:
             dec_vx_idx = dec_vx_idx.reshape(shape)
             spec_vx_idx = spec_vx_idx.reshape(shape)
             expected_vx_idx = np.meshgrid(
-                np.arange(m.datacube.n_px_x + 1) - 0.5,
-                np.arange(m.datacube.n_px_y + 1) - 0.5,
+                np.arange(m.datacube.n_px_ra + 1) - 0.5,
+                np.arange(m.datacube.n_px_dec + 1) - 0.5,
                 np.arange(m.datacube.n_channels + 1) - 0.5,
                 indexing="ij",
             )

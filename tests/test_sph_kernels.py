@@ -254,8 +254,8 @@ class TestSPHKernels:
                 hsm_g=np.ones(1) * threshold * factor * U.kpc
             )
             datacube = DataCube(
-                n_px_x=100,
-                n_px_y=100,
+                n_px_ra=100,
+                n_px_dec=100,
                 n_channels=32,
                 px_size=68.75493542 * U.arcsec,
                 channel_width=10 * U.km / U.s,

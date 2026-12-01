@@ -34,8 +34,8 @@ class TestGaussianSpectrum:
         else:
             raise ValueError("Unknown channel mode.")
         datacube = DataCube(
-            n_px_x=256,
-            n_px_y=256,
+            n_px_ra=256,
+            n_px_dec=256,
             px_size=15 * U.arcsec,
             n_channels=64,
             channel_width=channel_width,
@@ -69,8 +69,8 @@ class TestGaussianSpectrum:
         source._init_skycoords()
         spectral_model = GaussianSpectrum(sigma=sigma)
         datacube = DataCube(
-            n_px_x=256,
-            n_px_y=256,
+            n_px_ra=256,
+            n_px_dec=256,
             px_size=15 * U.arcsec,
             n_channels=64,
             channel_width=4 * U.km / U.s,
@@ -116,8 +116,8 @@ class TestGaussianSpectrum:
         source._init_skycoords()
         spectral_model = GaussianSpectrum(sigma=sigma)
         datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             px_size=15 * U.arcsec,
             n_channels=64,
             channel_width=4 * U.km / U.s,
@@ -143,8 +143,8 @@ class TestGaussianSpectrum:
         source._init_skycoords()
         spectral_model = GaussianSpectrum(sigma=sigma)
         datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             px_size=15 * U.arcsec,
             n_channels=64,
             channel_width=4 * U.km / U.s,
@@ -187,8 +187,8 @@ class TestDiracDeltaSpectrum:
         else:
             raise ValueError("Unknown channel mode.")
         datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             px_size=15 * U.arcsec,
             n_channels=64,
             channel_width=channel_width,
@@ -213,8 +213,8 @@ class TestDiracDeltaSpectrum:
         source._init_skycoords()
         spectral_model = DiracDeltaSpectrum()
         datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             px_size=15 * U.arcsec,
             n_channels=64,
             channel_width=4 * U.km / U.s,
@@ -232,8 +232,8 @@ class TestDiracDeltaSpectrum:
         source = single_particle_source()
         source._init_skycoords()
         datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             px_size=15 * U.arcsec,
             n_channels=64,
             channel_width=4 * U.km / U.s,
@@ -253,8 +253,8 @@ def test_spectrum_precision(SpectralModel, dtype, single_particle_source):
     source._init_skycoords()
     spectral_model = SpectralModel(spec_dtype=dtype)
     datacube = DataCube(
-        n_px_x=256,
-        n_px_y=256,
+        n_px_ra=256,
+        n_px_dec=256,
         n_channels=64,
         px_size=15.0 * U.arcsec,
         channel_width=4.0 * U.km / U.s,
@@ -278,8 +278,8 @@ def test_parallel_spectra(SpectralModel, cross_source):
     source._init_skycoords()
     spectral_model = SpectralModel()
     datacube = DataCube(
-        n_px_x=256,
-        n_px_y=256,
+        n_px_ra=256,
+        n_px_dec=256,
         n_channels=64,
         px_size=15.0 * U.arcsec,
         channel_width=4.0 * U.km / U.s,

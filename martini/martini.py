@@ -354,9 +354,11 @@ class _BaseMartini:
                         < -0.5 * U.pix
                     ).any(axis=0),
                     self.source.pixcoords[0] - self.sph_kernel.sm_ranges
-                    > (self._datacube.n_px_x + self._datacube.padx * 2 - 0.5) * U.pix,
+                    > (self._datacube.n_px_ra + self._datacube.pad_ra * 2 - 0.5)
+                    * U.pix,
                     self.source.pixcoords[1] - self.sph_kernel.sm_ranges
-                    > (self._datacube.n_px_y + self._datacube.pady * 2 - 0.5) * U.pix,
+                    > (self._datacube.n_px_dec + self._datacube.pad_dec * 2 - 0.5)
+                    * U.pix,
                     np.isnan(self.source.pixcoords[:2]).any(axis=0),
                 )
                 if spatial
@@ -955,8 +957,8 @@ class _BaseMartini:
     def reset(self) -> None:
         """Re-initialize the :class:`~martini.datacube.DataCube` with zero-values."""
         init_kwargs = {
-            "n_px_x": self._datacube.n_px_x,
-            "n_px_y": self._datacube.n_px_y,
+            "n_px_ra": self._datacube.n_px_ra,
+            "n_px_dec": self._datacube.n_px_dec,
             "n_channels": self._datacube.n_channels,
             "px_size": self._datacube.px_size,
             "channel_width": self._datacube.channel_width,
@@ -1060,10 +1062,10 @@ class _BaseMartini:
         )
         z_cube = self._datacube.dec.to_value(U.deg)
         v_cube = self._datacube.spectral_centre.to_value(U.km / U.s)
-        dy_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_x).to_value(
+        dy_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_ra).to_value(
             U.deg
         )  # half-length
-        dz_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_y).to_value(
+        dz_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_dec).to_value(
             U.deg
         )  # half-length
         dv_cube = 0.5 * (
@@ -1296,8 +1298,8 @@ class Martini(_BaseMartini):
         )
 
         datacube = DataCube(
-            n_px_x=128,
-            n_px_y=128,
+            n_px_ra=128,
+            n_px_dec=128,
             n_channels=32,
             px_size=10.0 * U.arcsec,
             channel_width=10.0 * U.km * U.s**-1,
@@ -1429,8 +1431,8 @@ class Martini(_BaseMartini):
             return
 
         minimum_padding = self.beam.needs_pad()
-        if (self._datacube.padx < minimum_padding[0]) or (
-            self._datacube.pady < minimum_padding[1]
+        if (self._datacube.pad_ra < minimum_padding[0]) or (
+            self._datacube.pad_dec < minimum_padding[1]
         ):
             raise ValueError(
                 "datacube padding insufficient for beam convolution (perhaps you loaded a"
@@ -1582,8 +1584,8 @@ class Martini(_BaseMartini):
             header.append(("SIMPLE", "T"))
             header.append(("BITPIX", 16))
             header.append(("NAXIS", wcs_header["NAXIS"]))
-            header.append(("NAXIS1", self._datacube.n_px_x))
-            header.append(("NAXIS2", self._datacube.n_px_y))
+            header.append(("NAXIS1", self._datacube.n_px_ra))
+            header.append(("NAXIS2", self._datacube.n_px_dec))
             header.append(("NAXIS3", self._datacube.n_channels))
             if self._datacube.stokes_axis:
                 header.append(("NAXIS4", 1))

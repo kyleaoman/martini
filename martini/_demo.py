@@ -120,8 +120,8 @@ def demo(
     source = demo_source()
 
     datacube = DataCube(
-        n_px_x=128,
-        n_px_y=128,
+        n_px_ra=128,
+        n_px_dec=128,
         n_channels=32,
         px_size=10.0 * U.arcsec,
         channel_width=10.0 * U.km * U.s**-1,

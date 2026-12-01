@@ -85,8 +85,8 @@ class TestDataCube:
         """Check that we get an error for an invalid specsys."""
         with pytest.raises(ValueError, match="Supported specsys values are"):
             DataCube(
-                n_px_x=16,
-                n_px_y=16,
+                n_px_ra=16,
+                n_px_dec=16,
                 n_channels=16,
                 px_size=15 * U.arcsec,
                 channel_width=4 * U.km / U.s,
@@ -96,8 +96,8 @@ class TestDataCube:
     def test_datacube_dimensions(self):
         """Check that dimensions are as requested."""
         datacube = DataCube(
-            n_px_x=10,
-            n_px_y=11,
+            n_px_ra=10,
+            n_px_dec=11,
             n_channels=12,
             px_size=15 * U.arcsec,
             channel_width=4 * U.km / U.s,
@@ -120,7 +120,7 @@ class TestDataCube:
         """Check that iterators over slices give us expected lengths."""
         assert len(list(dc_zeros.channel_maps)) == dc_zeros.n_channels
         assert len(list(dc_zeros.spatial_slices)) == dc_zeros.n_channels
-        assert len(list(dc_zeros.spectra)) == dc_zeros.n_px_x * dc_zeros.n_px_y
+        assert len(list(dc_zeros.spectra)) == dc_zeros.n_px_ra * dc_zeros.n_px_dec
 
     def test_stokes_index(self, dc_zeros):
         """Check that we locate the Stokes' axis, if present."""
@@ -133,8 +133,8 @@ class TestDataCube:
     def test_iterators_single_channel(self, stokes_axis):
         """Check that iterators only drop the Stokes' axis, not other length-1 axes."""
         dc = DataCube(
-            n_px_x=2,
-            n_px_y=3,
+            n_px_ra=2,
+            n_px_dec=3,
             n_channels=1,
             px_size=1 * U.arcsec,
             channel_width=1 * U.km / U.s,
@@ -200,8 +200,8 @@ class TestDataCube:
         if dc_zeros.stokes_axis:
             expected_shape = expected_shape + (old_shape[3],)
         assert dc_zeros._array.shape == expected_shape
-        assert dc_zeros.padx == pad[0]
-        assert dc_zeros.pady == pad[1]
+        assert dc_zeros.pad_ra == pad[0]
+        assert dc_zeros.pad_dec == pad[1]
 
     def test_add_pad_already_padded(self, dc_zeros):
         """Check that we can't double-pad."""
@@ -226,8 +226,8 @@ class TestDataCube:
             expected_shape = expected_shape + (old_shape[3],)
         assert dc_zeros._array.shape == initial_shape
         assert dc_zeros._array.shape == expected_shape
-        assert dc_zeros.padx == 0
-        assert dc_zeros.pady == 0
+        assert dc_zeros.pad_ra == 0
+        assert dc_zeros.pad_dec == 0
 
     @pytest.mark.parametrize("pad", ((0, 0), (2, 3), (0, 3), (2, 0)))
     def test_pad_mask(self, dc_zeros, pad):
@@ -248,11 +248,11 @@ class TestDataCube:
 
     def test_drop_pad_already_dropped(self, dc_zeros):
         """Check that dropping already dropped pad gives no change."""
-        assert dc_zeros.padx == 0
-        assert dc_zeros.pady == 0
+        assert dc_zeros.pad_ra == 0
+        assert dc_zeros.pad_dec == 0
         dc_zeros.drop_pad()
-        assert dc_zeros.padx == 0
-        assert dc_zeros.pady == 0
+        assert dc_zeros.pad_ra == 0
+        assert dc_zeros.pad_dec == 0
 
     @pytest.mark.parametrize("with_pad", (False, True))
     def test_copy(self, dc_random, with_pad):
@@ -261,11 +261,11 @@ class TestDataCube:
             dc_random.add_pad((3, 3))
         copy = dc_random.copy()
         for attr in (
-            "n_px_x",
-            "n_px_y",
+            "n_px_ra",
+            "n_px_dec",
             "n_channels",
-            "padx",
-            "pady",
+            "pad_ra",
+            "pad_dec",
         ):
             assert getattr(dc_random, attr) == getattr(copy, attr)
         for attr in (
@@ -311,7 +311,7 @@ class TestDataCube:
         crpix = unchanged.wcs.wcs.crpix.copy()
         shape = unchanged._array.shape
         changed.add_pad((3, 4))
-        assert (unchanged.padx, unchanged.pady) == (0, 0)
+        assert (unchanged.pad_ra, unchanged.pad_dec) == (0, 0)
         assert np.array_equal(unchanged.wcs.wcs.crpix, crpix)
         assert unchanged._array.shape == shape
         assert not np.array_equal(changed.wcs.wcs.crpix, crpix)
@@ -331,11 +331,11 @@ class TestDataCube:
         dc_random.save_state(filename, overwrite=True)
         loaded = DataCube.load_state(filename)
         for attr in (
-            "n_px_x",
-            "n_px_y",
+            "n_px_ra",
+            "n_px_dec",
             "n_channels",
-            "padx",
-            "pady",
+            "pad_ra",
+            "pad_dec",
         ):
             assert getattr(dc_random, attr) == getattr(loaded, attr)
         for attr in (
@@ -377,8 +377,8 @@ class TestDataCube:
     ):
         """Check that giving channel spacing and central channel in mixed units works."""
         const_kwargs = {
-            "n_px_x": 16,
-            "n_px_y": 16,
+            "n_px_ra": 16,
+            "n_px_dec": 16,
             "n_channels": 16,
             "px_size": 15 * U.arcsec,
         }
@@ -465,8 +465,8 @@ class TestDataCube:
     def test_cube_dtype(self, single_particle_source, cube_dtype, spec_dtype):
         """Check that the requested cube data type is respected."""
         dc = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             n_channels=16,
             px_size=15 * U.arcsec,
             channel_width=4 * U.km / U.s,
@@ -499,6 +499,29 @@ class TestDataCube:
         """Check that string representation is informative."""
         assert "Quantity" in str(dc_zeros)
         assert "Jy / pix2" in str(dc_zeros)
+
+    def test_n_px_deprecated(self):
+        """Check that the old n_px_x and n_px_y arguments are deprecated."""
+        with pytest.warns(
+            DeprecationWarning, match="Keyword argument 'n_px_x' is deprecated"
+        ):
+            DataCube(
+                n_px_x=16,
+                n_px_dec=16,
+                n_channels=16,
+                px_size=15 * U.arcsec,
+                channel_width=4 * U.km / U.s,
+            )
+        with pytest.warns(
+            DeprecationWarning, match="Keyword argument 'n_px_y' is deprecated"
+        ):
+            DataCube(
+                n_px_ra=16,
+                n_px_y=16,
+                n_channels=16,
+                px_size=15 * U.arcsec,
+                channel_width=4 * U.km / U.s,
+            )
 
 
 class TestDataCubeFromWCS:
@@ -561,11 +584,11 @@ class TestDataCubeFromWCS:
         """
         from_wcs = DataCube.from_wcs(dc_random.wcs)
         for attr in (
-            "n_px_x",
-            "n_px_y",
+            "n_px_ra",
+            "n_px_dec",
             "n_channels",
-            "padx",
-            "pady",
+            "pad_ra",
+            "pad_dec",
         ):
             assert getattr(dc_random, attr) == getattr(from_wcs, attr)
         for attr in (
@@ -636,11 +659,11 @@ class TestDataCubeFromWCS:
         ):
             if i == hdr_wcs.wcs.lng:
                 assert U.isclose(dc.px_size, -spacing * U.Unit(unit, format="fits"))
-                assert dc.n_px_x == len_ax
+                assert dc.n_px_ra == len_ax
                 assert U.isclose(dc.ra, centre_coord * U.Unit(unit, format="fits"))
             elif i == hdr_wcs.wcs.lat:
                 assert U.isclose(dc.px_size, spacing * U.Unit(unit, format="fits"))
-                assert dc.n_px_y == len_ax
+                assert dc.n_px_dec == len_ax
                 assert U.isclose(dc.dec, centre_coord * U.Unit(unit, format="fits"))
             elif i == hdr_wcs.wcs.spec:
                 # This breaks if spacing is in Hz,

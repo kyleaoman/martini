@@ -2,7 +2,8 @@
 
 from warnings import warn
 import contextlib
-from typing import Generator
+import functools
+from typing import Generator, Mapping, Callable, ParamSpec, TypeVar, Protocol
 import numpy as np
 import astropy.units as U
 
@@ -167,3 +168,76 @@ def _plan_segments(mem_estimate: np.ndarray, allowance: float) -> list[slice]:
         segments.append(slice(segment_start, segment_end))
         segment_start = segment_end
     return segments
+
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+class _Decorator(Protocol):
+    """
+    Protocol for decorators that preserve the signature of the function that they wrap.
+
+    Any object whose ``__call__`` matches this signature satisfies the protocol.
+    """
+
+    def __call__(self, func: Callable[P, R]) -> Callable[P, R]:
+        """
+        Wrap ``func`` and return a callable with the same signature.
+
+        Parameters
+        ----------
+        func : Callable[P, R]
+            The function to decorate.
+
+        Returns
+        -------
+        Callable[P, R]
+            The decorated function, typed identically to ``func``.
+        """
+
+
+def deprecated_args(kwarg_map: Mapping[str, str]) -> _Decorator:
+    """
+    Produce ``DeprecationWarning`` when an argument with a new name is used.
+
+    Intended for use as a decorator.
+
+    Parameters
+    ----------
+    kwarg_map : Mapping
+        A dictionary containing the old argument names as keys and new argument names as
+        corresponding values.
+
+    Returns
+    -------
+    Callable
+        The decorated function.
+
+    Examples
+    --------
+    ::
+
+        @deprecated_args({"old_arg": "new_arg"})
+        def f(new_arg):
+            return
+    """
+
+    def decorator(func: Callable[P, R]) -> Callable[P, R]:  # numpydoc ignore=GL08
+        @functools.wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:  # numpydoc ignore=GL08
+            new_kwargs = {}
+            for k, v in kwargs.items():
+                if k in kwarg_map:
+                    warn(
+                        f"Keyword argument '{k}' is deprecated."
+                        f" Use '{kwarg_map[k]}' instead.",
+                        DeprecationWarning,
+                    )
+                new_kwargs[kwarg_map.get(k, k)] = v
+            # Keyword names are remapped, so new_kwargs cannot satisfy P.kwargs.
+            return func(*args, **new_kwargs)  # type: ignore[arg-type]
+
+        return wrapper
+
+    return decorator

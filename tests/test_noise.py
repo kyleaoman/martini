@@ -16,8 +16,8 @@ class TestNoise:
         rms = 1.0 * U.Jy * U.beam**-1
         noise_generator = GaussianNoise(rms=rms)
         datacube = DataCube(
-            n_px_x=256,
-            n_px_y=256,
+            n_px_ra=256,
+            n_px_dec=256,
             n_channels=64,
             px_size=15 * U.arcsec,
             channel_width=4 * U.km / U.s,
@@ -41,8 +41,8 @@ class TestNoise:
         rms = 1.0 * U.Jy * U.beam**-1
         seed = 0
         datacube = DataCube(
-            n_px_x=256,
-            n_px_y=256,
+            n_px_ra=256,
+            n_px_dec=256,
             n_channels=64,
             px_size=15 * U.arcsec,
             channel_width=4 * U.km / U.s,
@@ -60,8 +60,8 @@ class TestNoise:
         rms = 1.0 * U.Jy * U.beam**-1
         seed = None
         datacube = DataCube(
-            n_px_x=256,
-            n_px_y=256,
+            n_px_ra=256,
+            n_px_dec=256,
             n_channels=64,
             px_size=15 * U.arcsec,
             channel_width=4 * U.km / U.s,
@@ -79,8 +79,8 @@ class TestNoise:
         rms = 1.0 * U.Jy * U.beam**-1
         seed = 0
         datacube = DataCube(
-            n_px_x=256,
-            n_px_y=256,
+            n_px_ra=256,
+            n_px_dec=256,
             n_channels=64,
             px_size=15 * U.arcsec,
             channel_width=4 * U.km / U.s,
@@ -168,8 +168,8 @@ class TestNoiseUnits:
         rms = 1.0 * U.Jy * U.beam**-1
         seed = 3
         datacube = DataCube(
-            n_px_x=32,
-            n_px_y=32,
+            n_px_ra=32,
+            n_px_dec=32,
             n_channels=8,
             px_size=15 * U.arcsec,
             channel_width=4 * U.km / U.s,

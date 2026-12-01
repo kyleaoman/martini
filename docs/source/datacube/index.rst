@@ -29,13 +29,13 @@ Initialization parameters
 +++++++++++++++++++++++++
 
 The footprint of the mock observation on the sky is set by the five parameters: ``ra``,
-``dec``, ``px_size``, ``n_px_x``, ``n_px_y``. It is recommended to choose even numbers of
-pixels along each axis for ``n_px_x`` (RA axis) and ``n_px_y`` (Dec axis). The ``ra`` and
-``dec`` parameters then control the location of the boundary between the two centremost
-pixels along each axis, the the boundaries of pixels going out from this centre are each
-offset in angle by ``px_size`` from their neighbour. For users accustomed to the FITS_
-standard, the ``px_size`` corresponds to ``CDELT`` and ``ra`` and ``dec`` correspond to
-``CRVAL``, with ``CRPIX`` set to the boundary between the two central pixels (or the
+``dec``, ``px_size``, ``n_px_ra``, ``n_px_dec``. It is recommended to choose even numbers
+of pixels along each axis for ``n_px_ra`` (RA axis) and ``n_px_dec`` (Dec axis). The
+``ra`` and ``dec`` parameters then control the location of the boundary between the two
+centremost pixels along each axis, the the boundaries of pixels going out from this centre
+are each offset in angle by ``px_size`` from their neighbour. For users accustomed to the
+FITS_ standard, the ``px_size`` corresponds to ``CDELT`` and ``ra`` and ``dec`` correspond
+to ``CRVAL``, with ``CRPIX`` set to the boundary between the two central pixels (or the
 central pixel if an odd number is chosen). There is also an option to initialize the data
 cube from a FITS_ header (see below). The ``ra``, ``dec`` and ``px_size`` parameters
 should be provided with :mod:`astropy.units` with dimensions of angle.
@@ -73,8 +73,8 @@ A possible initialization of a :class:`~martini.datacube.DataCube` looks like:
     from astropy.coordinates import ICRS
 
     datacube = DataCube(
-        n_px_x=256,
-        n_px_y=256,
+        n_px_ra=256,
+        n_px_dec=256,
         n_channels=64,
         px_size=15 * U.arcsec,
         channel_width=4 * U.km / U.s,
@@ -109,8 +109,8 @@ the particle data in the source initialization):
     # the source provides an attribute called vsys
     # defined as h * 100km/s * distance + vpeculiar
     datacube = DataCube(
-        n_px_x=256,
-        n_px_y=256,
+        n_px_ra=256,
+        n_px_dec=256,
         n_channels=64,
         px_size=15 * U.arcsec,
         channel_width=4 * U.km / U.s,
@@ -135,7 +135,7 @@ The default is double-precision (``np.float64``). Setting single-precision
 factor of ``2``. Consider adjusting this if single-precision is sufficient and memory
 is tight. A 1024 pixel by 1024 pixel by 1024 channel data cube at double precision
 occupies 8 GB of memory, this scales linearly with the product
-``n_px_x * n_px_y * n_channels``.
+``n_px_ra * n_px_dec * n_channels``.
 
 Coordinate frames and standard of rest
 ++++++++++++++++++++++++++++++++++++++
