@@ -1326,7 +1326,13 @@ class TestAdaptiveCellGrid:
     @pytest.mark.parametrize("spectral_model", (GaussianSpectrum, DiracDeltaSpectrum))
     @pytest.mark.parametrize("batched", (False, True))
     def test_radiative_transfer_matches_loop(
-        self, many_particle_source, dc_zeros, ncpu, spectral_model, batched
+        self,
+        many_particle_source,
+        dc_zeros,
+        ncpu,
+        spectral_model,
+        batched,
+        dense_spectra,
     ):
         """
         Check the cube of a refined grid against adding one cell at a time.
@@ -1340,7 +1346,9 @@ class TestAdaptiveCellGrid:
         cells = grid.adaptive_cells
         spectral_model = spectral_model()
         if batched:
-            mem_estimate, overhead, baseline = _rt_mem_estimate(cells, datacube)
+            mem_estimate, overhead, baseline = _rt_mem_estimate(
+                grid, datacube, spectral_model
+            )
             mem_allowance_GB = overhead + baseline + np.sum(mem_estimate) / 3
             with pytest.warns(RuntimeWarning, match="Processing in batches"):
                 cube = OpticallyThinRadiativeTransfer().radiative_transfer(
@@ -1355,14 +1363,17 @@ class TestAdaptiveCellGrid:
                 grid, datacube, spectral_model, ncpu=ncpu
             )
         # reference: add the spectrum of one cell at a time to the pixels it covers
-        field_spectra = OpticallyThinRadiativeTransfer.calculate_field_spectrum(
-            grid,
-            datacube,
-            spectral_model,
-            grid.adaptive_cell_volumes,
-            grid.adaptive_cell_distortion_corrections,
-            grid.adaptive_cell_distances,
-        )
+        field_spectra = dense_spectra(
+            OpticallyThinRadiativeTransfer.calculate_field_spectrum(
+                grid,
+                datacube,
+                spectral_model,
+                grid.adaptive_cell_volumes,
+                grid.adaptive_cell_distortion_corrections,
+                grid.adaptive_cell_distances,
+            ),
+            datacube.n_channels,
+        )[0].T
         begin = np.floor(np.column_stack([cells["y"], cells["z"]]) + 0.5).astype(int)
         end = np.ceil(
             np.column_stack([cells["y"], cells["z"]]) + 0.5 + cells["size"][:, None]
@@ -1387,7 +1398,9 @@ class TestAdaptiveCellGrid:
         # the cube is in the axis order of the datacube array, channels last:
         assert np.array_equal(cube.value, np.moveaxis(expected, 0, 2))
 
-    def test_radiative_transfer_uniform(self, many_particle_source, dc_zeros_basic):
+    def test_radiative_transfer_uniform(
+        self, many_particle_source, dc_zeros_basic, dense_spectra
+    ):
         """
         Check the cube of a uniform grid of pixel-sized cells against a weighted sum.
 
@@ -1410,14 +1423,17 @@ class TestAdaptiveCellGrid:
         cube = OpticallyThinRadiativeTransfer().radiative_transfer(
             grid, datacube, spectral_model
         )
-        field_spectra = OpticallyThinRadiativeTransfer.calculate_field_spectrum(
-            grid,
-            datacube,
-            spectral_model,
-            grid.cell_volumes,
-            grid.cell_distortion_corrections,
-            grid.cell_distances,
-        )
+        field_spectra = dense_spectra(
+            OpticallyThinRadiativeTransfer.calculate_field_spectrum(
+                grid,
+                datacube,
+                spectral_model,
+                grid.cell_volumes,
+                grid.cell_distortion_corrections,
+                grid.cell_distances,
+            ),
+            datacube.n_channels,
+        )[0].T
         layer_weights = OpticallyThinRadiativeTransfer._los_overlap(
             grid.cells["x"].reshape(self.grid_shape)[:, 0, 0], 1.0, *self.los_region
         )
@@ -1451,7 +1467,7 @@ class TestAdaptiveCellGrid:
         grid = self._refined_grid(many_particle_source(), datacube)
         spectral_model = GaussianSpectrum()
         requested = []
-        spectral_function = spectral_model.spectral_function
+        spectral_function = spectral_model._eval_interval_spectra
 
         def recording_spectral_function(*args, ncpu=1, **kwargs):
             """
@@ -1460,13 +1476,13 @@ class TestAdaptiveCellGrid:
             Parameters
             ----------
             *args : tuple
-                Arguments of the spectral function.
+                Arguments of the evaluation of the spectral function.
 
             ncpu : int, optional
                 Number of threads.
 
             **kwargs : dict
-                Keyword arguments of the spectral function.
+                Keyword arguments of the evaluation of the spectral function.
 
             Returns
             -------
@@ -1477,12 +1493,12 @@ class TestAdaptiveCellGrid:
             return spectral_function(*args, ncpu=ncpu, **kwargs)
 
         monkeypatch.setattr(
-            spectral_model, "spectral_function", recording_spectral_function
+            spectral_model, "_eval_interval_spectra", recording_spectral_function
         )
         OpticallyThinRadiativeTransfer().radiative_transfer(
             grid, datacube, spectral_model, ncpu=2
         )
-        assert requested and all(ncpu == 2 for ncpu in requested[1:])
+        assert requested and all(ncpu == 2 for ncpu in requested)
 
     def test_radiative_transfer_insufficient_memory(
         self, many_particle_source, dc_zeros_basic
@@ -1491,8 +1507,9 @@ class TestAdaptiveCellGrid:
         datacube = dc_zeros_basic
         grid = self._refined_grid(many_particle_source(), datacube)
         grid.los_region = (-1e3, 1e3)  # all cells contribute
-        cells = grid.adaptive_cells
-        mem_estimate, overhead, baseline = _rt_mem_estimate(cells, datacube)
+        mem_estimate, overhead, baseline = _rt_mem_estimate(
+            grid, datacube, DiracDeltaSpectrum()
+        )
         for mem_allowance_GB in (
             0.0,  # not enough for the cube
             overhead + baseline + mem_estimate.max() / 2,  # not enough for one cell
@@ -1553,7 +1570,7 @@ class TestAdaptiveCellGrid:
         kwargs = {}
         if batched:
             mem_estimate, overhead, baseline = _rt_mem_estimate(
-                grid.adaptive_cells, datacube
+                grid, datacube, GaussianSpectrum()
             )
             kwargs["mem_allowance_GB"] = overhead + baseline + np.sum(mem_estimate) / 3
         with warnings.catch_warnings():
@@ -1632,25 +1649,32 @@ class TestAdaptiveCellGrid:
             )
 
 
-def _rt_mem_estimate(cells, datacube):
+def _rt_mem_estimate(grid, datacube, spectral_model):
     """
-    Estimate the memory of the radiative transfer of cells into a data cube.
+    Estimate the memory of the radiative transfer of the cells of a grid into a cube.
 
     Parameters
     ----------
-    cells : ~numpy.ndarray
-        The cells (with their ``"size"`` in pixels).
+    grid : ~martini.mochi.cell_grid.AdaptiveCellGrid
+        The refined cell grid, with interpolated fields.
 
     datacube : ~martini.datacube.DataCube
         The data cube.
+
+    spectral_model : ~martini.spectral_models._BaseSpectrum
+        The spectral model, which sets the channel intervals of the spectra.
 
     Returns
     -------
     tuple
         See ``OpticallyThinRadiativeTransfer._radiative_transfer_mem_estimate``.
     """
+    _, count = OpticallyThinRadiativeTransfer._field_channel_intervals(
+        grid, datacube, spectral_model
+    )
     return OpticallyThinRadiativeTransfer._radiative_transfer_mem_estimate(
-        np.maximum(cells["size"], 1) ** 2,
+        np.maximum(grid.adaptive_cells["size"], 1) ** 2,
+        count,
         datacube.n_channels,
         8,
         np.prod(datacube.datacube_shape[:2]),

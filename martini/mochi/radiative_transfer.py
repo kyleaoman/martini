@@ -4,10 +4,17 @@ import warnings
 from abc import ABCMeta, abstractmethod
 import numpy as np
 from typing import TYPE_CHECKING
-from martini._util import NUMBA_AVAILABLE, _plan_segments, resolve_ncpu
+from martini._util import (
+    NUMBA_AVAILABLE,
+    _plan_segments,
+    resolve_ncpu,
+)
 from martini._grid_search import _balanced_blocks, _threads
 from martini.datacube import DataCube
-from martini.spectral_models import _BaseSpectrum
+from martini.spectral_models import (
+    _BaseSpectrum,
+    _FlatSpectra,
+)
 from martini.mochi.cell_grid import CellGrid
 import astropy.units as U
 from tqdm.auto import tqdm
@@ -23,6 +30,9 @@ else:
 def _insert_cell_spectra_loop(
     cube: np.ndarray,
     spectra: np.ndarray,
+    first: np.ndarray,
+    count: np.ndarray,
+    offset: np.ndarray,
     weights: np.ndarray,
     intersections: np.ndarray,
     cell_indices: np.ndarray,
@@ -44,7 +54,17 @@ def _insert_cell_spectra_loop(
         The cube array, shape ``(ny, nz, n_channels)``, modified in place.
 
     spectra : ~numpy.ndarray
-        The spectra of the cells, shape ``(n_cells, n_channels)``.
+        The spectra of the cells over their channel intervals, concatenated (see
+        :class:`~martini.spectral_models._FlatSpectra`).
+
+    first : ~numpy.ndarray
+        The first channel of the channel interval of each cell.
+
+    count : ~numpy.ndarray
+        The number of channels in the channel interval of each cell.
+
+    offset : ~numpy.ndarray
+        The start of the spectrum of each cell in ``spectra``.
 
     weights : ~numpy.ndarray
         The weight of each cell.
@@ -64,7 +84,6 @@ def _insert_cell_spectra_loop(
         (indices into ``cell_indices``).
     """
     nz = cube.shape[1]
-    n_channels = cube.shape[2]
     for b in prange(block_edges.size - 1):
         for c in range(block_edges[b], block_edges[b + 1]):
             i = cell_indices[c] // nz
@@ -72,8 +91,13 @@ def _insert_cell_spectra_loop(
             for m in range(strides[c, 0], strides[c, 1]):
                 p = intersections[m]
                 w = weights[p]
-                for k in range(n_channels):
-                    cube[i, j, k] += w * spectra[p, k]
+                # slices indexed by the loop variable alone let the compiler drop
+                # negative-index checks and vectorize:
+                n = count[p]
+                target = cube[i, j, first[p] : first[p] + n]
+                source = spectra[offset[p] : offset[p] + n]
+                for k in range(n):
+                    target[k] += w * source[k]
 
 
 if NUMBA_AVAILABLE:
@@ -280,10 +304,7 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         image_shape = (datacube.datacube_shape[0], datacube.datacube_shape[1])
         n_channels = datacube.velocity_channel_edges.size - 1
         ncpu = resolve_ncpu(ncpu)
-        field_spectrum_args = (
-            cell_grid,
-            datacube,
-            spectral_model,
+        cell_volumes, cell_distortion_corrections, cell_distances = (
             cell_grid.adaptive_cell_volumes if adaptive else cell_grid.cell_volumes,
             (
                 cell_grid.adaptive_cell_distortion_corrections
@@ -296,14 +317,19 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         # OpticallyThinRadiativeTransfer.calculate_field_spectrum:
         cube_unit = (
             cell_grid.interpolated_fields["masses_HI"].unit
-            * field_spectrum_args[3].unit
-            * field_spectrum_args[4].unit
+            * cell_volumes.unit
+            * cell_distortion_corrections.unit
             / U.Mpc**2
         )
         cube = np.zeros(image_shape + (n_channels,))
+        # the channel intervals of the spectra, to size the batches:
+        first, count = self._field_channel_intervals(
+            cell_grid, datacube, spectral_model, mask=contributing
+        )
         segments = (
             self._plan_radiative_transfer_segments(
                 footprints[contributing],
+                count,
                 n_channels,
                 np.dtype(spectral_model.spec_dtype).itemsize,
                 image_shape[0] * image_shape[1],
@@ -314,14 +340,24 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         )
         for segment in segments:
             batch = contributing[segment]
-            field_spectra = self.calculate_field_spectrum(
-                *field_spectrum_args, mask=batch, ncpu=ncpu
+            # one row per cell, shared equally between the pixels that the cell covers
+            # (folded into the scaling of the spectra, applied in a single pass):
+            numerators = self._field_spectrum_numerators(
+                cell_grid,
+                cell_volumes,
+                cell_distortion_corrections,
+                cell_distances,
+                mask=batch,
             )
-            # one row per cell, shared equally between the pixels that the cell covers:
-            spectra = np.ascontiguousarray(
-                (field_spectra / footprints[batch]).to_value(cube_unit).T
+            spectra = self._eval_field_spectra(
+                cell_grid,
+                datacube,
+                spectral_model,
+                (numerators / footprints[batch]).to(cube_unit),
+                mask=batch,
+                ncpu=ncpu,
+                channel_intervals=(first[segment], count[segment]),
             )
-            del field_spectra
             intersections, cell_indices, strides = self._cell_pixel_overlaps(
                 cells_begin[batch], cells_end[batch], image_shape
             )
@@ -329,7 +365,10 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
                 with _threads(ncpu):
                     _insert_cell_spectra_loop(
                         cube,
-                        spectra,
+                        spectra.values.view(np.ndarray),
+                        spectra.first,
+                        spectra.length,
+                        spectra.offset,
                         weights[batch],
                         intersections,
                         cell_indices,
@@ -351,6 +390,94 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         return U.Quantity(cube, cube_unit, copy=False)
 
     @staticmethod
+    def _field_spectral_inputs(
+        cell_grid: CellGrid,
+        datacube: DataCube,
+        spectral_model: _BaseSpectrum,
+        mask: slice | np.ndarray = slice(None),
+    ) -> tuple[U.Quantity[U.km / U.s], dict[str, U.Quantity]]:
+        """
+        Get the velocities and extra data of the spectral model for cells.
+
+        Parameters
+        ----------
+        cell_grid : ~martini.mochi.cell_grid.CellGrid
+            The cell grid with interpolated fields available.
+
+        datacube : ~martini.datacube.DataCube
+            Target datacube object.
+
+        spectral_model : _BaseSpectrum
+            Spectral model used to evaluate the spectra.
+
+        mask : slice or ~numpy.ndarray, optional
+            Selects the cells.
+
+        Returns
+        -------
+        tuple
+            The velocities of the cells, shape ``(n_cells, 1)``, and the extra data of the
+            spectral model (see
+            :meth:`~martini.spectral_models._BaseSpectrum.get_spectral_function_extra_data`).
+        """
+        field_velocities = cell_grid.interpolated_fields["velocities"][mask]
+        extra_data = spectral_model.get_spectral_function_extra_data(
+            _CellSource(
+                {
+                    name: field[mask]
+                    for name, field in getattr(
+                        cell_grid, "interpolated_extra_fields", {}
+                    ).items()
+                }
+            ),
+            datacube,
+        )
+        return (
+            field_velocities[:, np.newaxis].astype(spectral_model.spec_dtype),
+            extra_data,
+        )
+
+    @staticmethod
+    def _field_channel_intervals(
+        cell_grid: CellGrid,
+        datacube: DataCube,
+        spectral_model: _BaseSpectrum,
+        mask: slice | np.ndarray = slice(None),
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Find the channel interval of the spectrum of each cell.
+
+        Parameters
+        ----------
+        cell_grid : ~martini.mochi.cell_grid.CellGrid
+            The cell grid with interpolated fields available.
+
+        datacube : ~martini.datacube.DataCube
+            Target datacube object, used to retrieve spectral channels.
+
+        spectral_model : _BaseSpectrum
+            Spectral model used to evaluate the spectra, which may declare the interval
+            of its spectra (see
+            :meth:`~martini.spectral_models._BaseSpectrum.evaluation_interval`).
+
+        mask : slice or ~numpy.ndarray, optional
+            Selects the cells.
+
+        Returns
+        -------
+        tuple
+            The first channel and the length of the channel interval of each cell.
+        """
+        vmids, extra_data = OpticallyThinRadiativeTransfer._field_spectral_inputs(
+            cell_grid, datacube, spectral_model, mask=mask
+        )
+        return spectral_model._channel_intervals(
+            spectral_model.evaluation_interval(vmids, extra_data),
+            datacube.velocity_channel_edges,
+            vmids.shape[0],
+        )
+
+    @staticmethod
     def calculate_field_spectrum(
         cell_grid: CellGrid,
         datacube: DataCube,
@@ -360,12 +487,16 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         cell_distances: U.Quantity[U.Mpc],
         mask: slice | np.ndarray = slice(None),
         ncpu: int = 1,
-    ) -> U.Quantity[U.Msun / U.Mpc**2]:
+        channel_intervals: tuple[np.ndarray, np.ndarray] | None = None,
+    ) -> _FlatSpectra:
         """
         Evaluate the spectrum given the fields interpolated onto the grid.
 
         The spectrum is the mass contained in a series of velocity bins, divided by the
-        square of the distance of each cell from the observer.
+        square of the distance of each cell from the observer. It is evaluated over the
+        channel interval of each cell (all channels, unless the spectral model declares
+        an interval with
+        :meth:`~martini.spectral_models._BaseSpectrum.evaluation_interval`).
 
         Parameters
         ----------
@@ -394,46 +525,139 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         ncpu : int, optional
             Number of threads used by the spectral model.
 
+        channel_intervals : tuple, optional
+            The first channel and the length of the channel interval of each selected
+            cell, if already known (see :meth:`_field_channel_intervals`).
+
+        Returns
+        -------
+        ~martini.spectral_models._FlatSpectra
+            The evaluated mass spectra divided by distance squared over the channel
+            interval of each cell selected by ``mask``.
+        """
+        return OpticallyThinRadiativeTransfer._eval_field_spectra(
+            cell_grid,
+            datacube,
+            spectral_model,
+            OpticallyThinRadiativeTransfer._field_spectrum_numerators(
+                cell_grid,
+                cell_volumes,
+                cell_distortion_corrections,
+                cell_distances,
+                mask=mask,
+            ),
+            mask=mask,
+            ncpu=ncpu,
+            channel_intervals=channel_intervals,
+        )
+
+    @staticmethod
+    def _field_spectrum_numerators(
+        cell_grid: CellGrid,
+        cell_volumes: U.Quantity[U.pix**3],
+        cell_distortion_corrections: U.Quantity[U.dimensionless_unscaled],
+        cell_distances: U.Quantity[U.Mpc],
+        mask: slice | np.ndarray = slice(None),
+    ) -> U.Quantity:
+        """
+        Find the HI mass of each cell divided by its distance squared.
+
+        Parameters
+        ----------
+        cell_grid : ~martini.mochi.cell_grid.CellGrid
+            The cell grid with interpolated fields available.
+
+        cell_volumes : ~astropy.units.Quantity
+            Rectilinear volume of each cell, with units of pixels cubed.
+
+        cell_distortion_corrections : ~astropy.units.Quantity
+            Dimensionless spherical distortion correction to the volume of each cell.
+
+        cell_distances : ~astropy.units.Quantity
+            Distance from the observer to each cell, with dimension of length.
+
+        mask : slice or ~numpy.ndarray, optional
+            Selects the cells.
+
         Returns
         -------
         ~astropy.units.Quantity
-            The evaluated mass spectrum divided by distance squared, with shape
-            ``(n_channels, n_cells)`` (the cells selected by ``mask``).
+            The HI mass divided by distance squared of each cell selected by ``mask``.
         """
-        field_masses = cell_grid.interpolated_fields["masses_HI"][mask]
-        field_velocities = cell_grid.interpolated_fields["velocities"][mask]
-        # field_masses is a density per unit corrected volume, convert to mass in each
-        # cell, then divide by distance squared since flux scales with each cell's own
-        # distance:
-        numerator = (
-            field_masses
+        # the interpolated HI mass is a density per unit corrected volume, convert to mass
+        # in each cell, then divide by distance squared since flux scales with each
+        # cell's own distance:
+        return (
+            cell_grid.interpolated_fields["masses_HI"][mask]
             * cell_volumes[mask]
             * cell_distortion_corrections[mask]
             / cell_distances[mask].to(U.Mpc) ** 2
         )
-        extra_data = spectral_model.get_spectral_function_extra_data(
-            _CellSource(
-                {
-                    name: field[mask]
-                    for name, field in getattr(
-                        cell_grid, "interpolated_extra_fields", {}
-                    ).items()
-                }
-            ),
-            datacube,
+
+    @staticmethod
+    def _eval_field_spectra(
+        cell_grid: CellGrid,
+        datacube: DataCube,
+        spectral_model: _BaseSpectrum,
+        row_factors: U.Quantity,
+        mask: slice | np.ndarray = slice(None),
+        ncpu: int = 1,
+        channel_intervals: tuple[np.ndarray, np.ndarray] | None = None,
+    ) -> _FlatSpectra:
+        """
+        Evaluate the spectra of cells, each scaled by a factor.
+
+        Parameters
+        ----------
+        cell_grid : ~martini.mochi.cell_grid.CellGrid
+            The cell grid with interpolated fields available.
+
+        datacube : ~martini.datacube.DataCube
+            Target datacube object, used to retrieve spectral channels.
+
+        spectral_model : _BaseSpectrum
+            Spectral model used to evaluate the spectrum.
+
+        row_factors : ~astropy.units.Quantity
+            The factor of the spectrum of each cell selected by ``mask``, which also sets
+            the unit of the spectra.
+
+        mask : slice or ~numpy.ndarray, optional
+            Selects the cells.
+
+        ncpu : int, optional
+            Number of threads used by the spectral model.
+
+        channel_intervals : tuple, optional
+            The first channel and the length of the channel interval of each selected
+            cell, if already known (see :meth:`_field_channel_intervals`).
+
+        Returns
+        -------
+        ~martini.spectral_models._FlatSpectra
+            The scaled spectra over the channel interval of each cell selected by
+            ``mask``.
+        """
+        vmids, extra_data = OpticallyThinRadiativeTransfer._field_spectral_inputs(
+            cell_grid, datacube, spectral_model, mask=mask
         )
-        field_spectrum = spectral_model.spectral_function(
-            datacube.velocity_channel_edges[np.newaxis, 1:].astype(
-                spectral_model.spec_dtype
-            ),
-            datacube.velocity_channel_edges[np.newaxis, :-1].astype(
-                spectral_model.spec_dtype
-            ),
-            field_velocities[:, np.newaxis].astype(spectral_model.spec_dtype),
-            extra_data=extra_data,
+        spectra = spectral_model._eval_flat_spectra(
+            datacube.velocity_channel_edges,
+            vmids,
+            extra_data,
+            channel_intervals=channel_intervals,
             ncpu=ncpu,
-        ).T
-        return numerator * field_spectrum
+        )
+        spectra.scale(
+            row_factors.value,
+            compiled=spectral_model._numba_enabled,
+            ncpu=ncpu,
+        )
+        return spectra._replace(
+            values=U.Quantity(
+                spectra.values.view(np.ndarray), row_factors.unit, copy=False
+            )
+        )
 
     @staticmethod
     def _los_overlap(
@@ -529,7 +753,7 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
     @staticmethod
     def _insert_cell_spectra(
         cube: np.ndarray,
-        spectra: np.ndarray,
+        spectra: _FlatSpectra,
         weights: np.ndarray,
         intersections: np.ndarray,
         cell_indices: np.ndarray,
@@ -548,8 +772,9 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         cube : ~numpy.ndarray
             The cube array, shape ``(ny, nz, n_channels)``, modified in place.
 
-        spectra : ~numpy.ndarray
-            The spectra of the cells, shape ``(n_cells, n_channels)``.
+        spectra : ~martini.spectral_models._FlatSpectra
+            The spectra of the cells over their channel intervals (the values are used as
+            a raw array).
 
         weights : ~numpy.ndarray
             The weight of each cell.
@@ -567,33 +792,49 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         progressbar : bool, optional
             If ``True``, show a progress bar.
         """
-        nz = cube.shape[1]
+        nz, n_channels = cube.shape[1:]
+        values = spectra.values.view(np.ndarray)
         for c in tqdm(range(cell_indices.size), disable=not progressbar):
             i, j = divmod(cell_indices[c], nz)
             pairs = intersections[strides[c, 0] : strides[c, 1]]
-            cube[i, j] += weights[pairs] @ spectra[pairs]
+            # the spectrum elements of the cells covering this pixel:
+            rows, channels, entries = spectra.elements(pairs)
+            cube[i, j] += np.bincount(
+                channels,
+                weights=weights[pairs][rows] * values[entries],
+                minlength=n_channels,
+            )
 
     @staticmethod
     def _radiative_transfer_mem_estimate(
-        footprints: np.ndarray, n_channels: int, spec_itemsize: int, n_px: int
+        footprints: np.ndarray,
+        spectrum_lengths: np.ndarray | int,
+        n_channels: int,
+        spec_itemsize: int,
+        n_px: int,
     ) -> tuple[np.ndarray, float, float]:
         """
         Estimate the memory needed to add the spectra of cells into the cube.
 
         Estimates memory (bytes), with ``s`` the size of an element of the spectra:
 
-        - Per cell, the spectrum and temporary copies while evaluating it
-          (``n_channels * (2 * s + 4)``), and per cell-pixel overlap the temporary arrays
-          used to group the overlaps by pixel (64B).
+        - Per cell, the spectrum over its channel interval and temporary copies while
+          evaluating it (``spectrum_lengths * (2 * s + 4)``), its offset in the
+          concatenated spectra (8B), and per cell-pixel overlap the temporary arrays used
+          to group the overlaps by pixel (64B).
         - Per batch of cells, a fixed overhead of up to 40B per pixel (pixels with
           overlaps and the corresponding ranges of overlaps).
         - Regardless of batching, the cube (``8 * n_channels`` per pixel) and the
-          footprint and weight of every cell (64B).
+          footprint, weight and channel interval of every cell (80B).
 
         Parameters
         ----------
         footprints : ~numpy.ndarray
             Number of pixels covered by each cell.
+
+        spectrum_lengths : ~numpy.ndarray or int
+            Number of channels in the channel interval of the spectrum of each cell (or of
+            all cells).
 
         n_channels : int
             Number of spectral channels.
@@ -611,15 +852,16 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
             batch, and the memory needed throughout regardless of batching, in GB.
         """
         mem_estimate = (
-            n_channels * (2 * spec_itemsize + 4) + 64 * footprints
+            spectrum_lengths * (2 * spec_itemsize + 4) + 8 + 64 * footprints
         ) / 1024**3  # GB
         segment_overhead_mem_estimate = 40 * n_px / 1024**3  # GB
-        baseline_mem_estimate = (8 * n_channels * n_px + 64 * footprints.size) / 1024**3
+        baseline_mem_estimate = (8 * n_channels * n_px + 80 * footprints.size) / 1024**3
         return mem_estimate, segment_overhead_mem_estimate, baseline_mem_estimate
 
     @staticmethod
     def _plan_radiative_transfer_segments(
         footprints: np.ndarray,
+        spectrum_lengths: np.ndarray | int,
         n_channels: int,
         spec_itemsize: int,
         n_px: int,
@@ -632,6 +874,10 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         ----------
         footprints : ~numpy.ndarray
             Number of pixels covered by each cell.
+
+        spectrum_lengths : ~numpy.ndarray or int
+            Number of channels in the channel interval of the spectrum of each cell (or of
+            all cells).
 
         n_channels : int
             Number of spectral channels.
@@ -658,7 +904,7 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
         """
         mem_estimate, segment_overhead, baseline = (
             OpticallyThinRadiativeTransfer._radiative_transfer_mem_estimate(
-                footprints, n_channels, spec_itemsize, n_px
+                footprints, spectrum_lengths, n_channels, spec_itemsize, n_px
             )
         )
         advice = (
