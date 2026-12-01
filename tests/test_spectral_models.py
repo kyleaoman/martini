@@ -47,6 +47,7 @@ class TestGaussianSpectrum:
             channel_width=channel_width,
             spectral_centre=spectral_centre,
         )
+        source._init_pixcoords(datacube)
         spectra = spectral_model._eval_spectra(source, datacube)
         expected_flux = (
             source.mHI_g[0] / 2.36e5 * U.Jy * U.km * U.s**-1 / U.Msun
@@ -200,6 +201,7 @@ class TestDiracDeltaSpectrum:
             channel_width=channel_width,
             spectral_centre=spectral_centre,
         )
+        source._init_pixcoords(datacube)
         spectra = spectral_model._eval_spectra(source, datacube)
         expected_flux = (
             source.mHI_g[0] / 2.36e5 * U.Jy * U.km * U.s**-1 / U.Msun
@@ -266,6 +268,7 @@ def test_spectrum_precision(SpectralModel, dtype, single_particle_source):
         channel_width=4.0 * U.km / U.s,
         spectral_centre=source.vsys,
     )
+    source._init_pixcoords(datacube)
     spectra = spectral_model._eval_spectra(source, datacube)
     assert spectra.values.sum() > 0
     assert spectra.values.dtype == dtype
@@ -292,6 +295,7 @@ def test_parallel_spectra(SpectralModel, cross_source):
         spectral_centre=source.vsys,
     )
     spectral_model._numba_enabled = False
+    source._init_pixcoords(datacube)
     serial_spectra = spectral_model._eval_spectra(source, datacube, ncpu=1)
     assert serial_spectra.values.sum() > 0
     spectral_model._numba_enabled = True
@@ -464,6 +468,7 @@ class TestChannelIntervals:
             channel_width=2 * U.km / U.s,
             spectral_centre=source.vsys,
         )
+        source._init_pixcoords(datacube)
         full = GaussianSpectrum(truncate=None)._eval_spectra(source, datacube)
         truncated = GaussianSpectrum()._eval_spectra(source, datacube)
         assert truncated.values.size < full.values.size / 3

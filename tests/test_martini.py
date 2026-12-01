@@ -1641,6 +1641,50 @@ class TestMartini:
             )
         assert pruned.source.npart == 0
 
+    @pytest.mark.parametrize(
+        "spectral_model", (DiracDeltaSpectrum(), GaussianSpectrum(sigma=2 * U.km / U.s))
+    )
+    def test_specsys_spectra_channels(self, single_particle_source, spectral_model):
+        """
+        Check that spectra are centred on the velocity in the datacube's specsys.
+
+        The datacube's spectral axis is centred on the systemic velocity in a different
+        specsys (Galactocentric) than the source (ICRS), so the particle (and its
+        spectrum) is offset from the centre by the velocity difference between the frames.
+        """
+        source = single_particle_source(hsm_g=0.01 * U.kpc)
+        datacube = DataCube(
+            n_px_ra=8,
+            n_px_dec=8,
+            n_channels=400,
+            channel_width=2 * U.km / U.s,
+            px_size=10 * U.arcsec,
+            spectral_centre=source.vsys,
+            ra=source.ra,
+            dec=source.dec,
+            coordinate_frame=ICRS(),
+            specsys="galactocentric",
+        )
+        m = Martini(
+            source=source,
+            datacube=datacube,
+            beam=None,
+            noise=None,
+            sph_kernel=DiracDeltaKernel(),
+            spectral_model=spectral_model,
+            quiet=True,
+        )
+        expected_channel = m.source.pixcoords[2, 0].to_value(U.pix)
+        # the frames differ by many channels, else this test is not sensitive:
+        assert np.abs(expected_channel - (datacube.n_channels - 1) / 2) > 10
+        m.insert_source_in_cube(progressbar=False)
+        spectrum = m.datacube._array.sum(axis=(0, 1)).to_value(m.datacube._array.unit)
+        if isinstance(spectral_model, DiracDeltaSpectrum):
+            assert np.flatnonzero(spectrum).tolist() == [round(expected_channel)]
+        else:
+            centroid = np.sum(spectrum * np.arange(spectrum.size)) / spectrum.sum()
+            assert np.isclose(centroid, expected_channel, rtol=0, atol=1e-3)
+
     def test_hdf5_grids(self, m, tmp_path_factory):
         """Check the explicit RA, Dec and spectral grid optionally output in HDF5 mode."""
         h5py = pytest.importorskip(

@@ -294,11 +294,12 @@ class _BaseMartini:
         #   - skycoords         (N, 6)
         #   - spectralcoords    (N, 1)
         #   - pixcoords         (N, 3)
-        #   Total 19 * N * 8B (64-bit floats)
+        #   - specsys_velocities (N, 1)
+        #   Total 20 * N * 8B (64-bit floats)
         self.baseline_mem_estimate = (
             np.prod(self._datacube.datacube_shape)
             * np.dtype(self._datacube.cube_dtype).itemsize
-            + 19 * self.source.npart * 8
+            + 20 * self.source.npart * 8
         ) / 1024**3  # GB
 
         if self.beam is not None:

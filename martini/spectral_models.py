@@ -363,8 +363,10 @@ class _BaseSpectrum(metaclass=ABCMeta):
             (see :meth:`~martini.spectral_models._BaseSpectrum._channel_intervals`), or
             ``None`` if the spectral model declares no interval (all channels).
         """
-        assert source.skycoords is not None
-        vmids = source.skycoords.radial_velocity[:, np.newaxis].astype(self.spec_dtype)
+        assert source.specsys_velocities is not None, (
+            "Initialize source.pixcoords before evaluating spectra."
+        )
+        vmids = source.specsys_velocities[:, np.newaxis].astype(self.spec_dtype)
         interval = self.evaluation_interval(
             vmids, self.get_spectral_function_extra_data(source, datacube)
         )
@@ -398,8 +400,10 @@ class _BaseSpectrum(metaclass=ABCMeta):
             The extent of the interval of each particle, with dimensions of velocity, or
             ``None`` if the spectral model declares no interval.
         """
-        assert source.skycoords is not None
-        vmids = source.skycoords.radial_velocity[:, np.newaxis].astype(self.spec_dtype)
+        assert source.specsys_velocities is not None, (
+            "Initialize source.pixcoords before evaluating spectra."
+        )
+        vmids = source.specsys_velocities[:, np.newaxis].astype(self.spec_dtype)
         interval = self.evaluation_interval(
             vmids, self.get_spectral_function_extra_data(source, datacube)
         )
@@ -601,7 +605,10 @@ class _BaseSpectrum(metaclass=ABCMeta):
         channel_edges = datacube.velocity_channel_edges
         channel_widths = np.abs(np.diff(channel_edges.to(U.km * U.s**-1)))
         assert source.skycoords is not None
-        vmids = source.skycoords.radial_velocity[mask]
+        assert source.specsys_velocities is not None, (
+            "Initialize source.pixcoords before evaluating spectra."
+        )
+        vmids = source.specsys_velocities[mask]
         A = source.mHI_g[mask] * np.power(source.skycoords.distance[mask].to(U.Mpc), -2)
         extra_data = self.get_spectral_function_extra_data(source, datacube, mask=mask)
         spectra = self._eval_flat_spectra(
