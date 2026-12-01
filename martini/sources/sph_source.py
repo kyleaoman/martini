@@ -389,7 +389,7 @@ class SPHSource(object):
         self,
         datacube: DataCube,
         origin: int = 0,
-        n_px_z: int | None = None,
+        n_px_los: int | None = None,
     ) -> None:
         """
         Initialize pixel coordinates of the particles.
@@ -402,7 +402,7 @@ class SPHSource(object):
         origin : int
             Index of the first pixel in the WCS (FITS-style is 1, python-style is 0).
 
-        n_px_z : int, optional
+        n_px_los : int, optional
             Number of pixels along the line-of-sight distance axis. If given, particle
             locations along this axis are evaluated using the same (local) pixel scale as
             for RA and Dec and stored as ``self.los_distance_pixcoords``. The coordinate
@@ -430,14 +430,14 @@ class SPHSource(object):
             )
             * U.pix
         )
-        if n_px_z is not None:
+        if n_px_los is not None:
             distances = skycoords_df_frame.distance
             # The source distance is at the centre of the LoS axis. Pixels are locally
             # cubic: at distance d the LoS pixel depth is px_size * d, like the width and
             # height, so the LoS coordinate is logarithmic in distance.
             self.los_distance_pixcoords = (
                 origin
-                + (n_px_z - 1) / 2
+                + (n_px_los - 1) / 2
                 + np.log((distances / self.distance).to_value(U.dimensionless_unscaled))
                 / datacube.px_size.to_value(U.rad)
             ) * U.pix
