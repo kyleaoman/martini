@@ -234,10 +234,10 @@ class _BaseMartini:
     # name of the object the source is inserted into, for log messages:
     _target_name: str = "data cube"
     # The DataCube has no line-of-sight distance (z) axis. Subclasses that need particle
-    # coordinates along it set the number of pixels along it (_n_px_z) before calling
+    # coordinates along it set the number of pixels along it (_n_px_los) before calling
     # _BaseMartini.__init__. The z axis is not padded: there is no beam along it and
     # particles beyond it should not contribute.
-    _n_px_z: int | None = None
+    _n_px_los: int | None = None
     # Dimensionality of the grid that kernels are inserted into (see
     # _BaseSPHKernel._init_sm_ranges):
     _kernel_ndim: int = 2
@@ -287,7 +287,7 @@ class _BaseMartini:
 
         self.source._init_skycoords()
         self.source._init_pixcoords(
-            self._datacube, n_px_z=self._n_px_z
+            self._datacube, n_px_los=self._n_px_los
         )  # after datacube is padded
 
         self.sph_kernel._init_sm_lengths(source=self.source, datacube=self._datacube)
@@ -322,11 +322,11 @@ class _BaseMartini:
             If ``True``, prune particles that have zero HI mass.
         los_distance : bool
             If ``True``, prune particles that fall outside the line-of-sight distance
-            extent of the region. Requires ``_n_px_z`` to be set.
+            extent of the region. Requires ``_n_px_los`` to be set.
         """
         if los_distance and self.source.los_distance_pixcoords is None:
             raise ValueError(
-                "Pruning along the line-of-sight distance axis requires '_n_px_z' (the "
+                "Pruning along the line-of-sight distance axis requires '_n_px_los' (the "
                 "number of pixels along the line-of-sight distance axis) to be set."
             )
         with self._logger.step(
@@ -376,12 +376,12 @@ class _BaseMartini:
             )
             los_distance_reject_conditions: tuple[np.ndarray, ...] = tuple()
             if los_distance:
-                assert self._n_px_z is not None  # placate mypy
+                assert self._n_px_los is not None  # placate mypy
                 los_distance_reject_conditions = (
                     self.source.los_distance_pixcoords + self.sph_kernel.sm_ranges
                     < -0.5 * U.pix,
                     self.source.los_distance_pixcoords - self.sph_kernel.sm_ranges
-                    > (self._n_px_z - 0.5) * U.pix,
+                    > (self._n_px_los - 0.5) * U.pix,
                 )
             mass_reject_conditions = (self.source.mHI_g == 0,) if mass else tuple()
             accept_mask = np.logical_not(

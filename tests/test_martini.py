@@ -948,7 +948,7 @@ class TestMartini:
         """
 
         class _LOSDistanceMartini(_BaseMartini):
-            _n_px_z = 6
+            _n_px_los = 6
 
         expect_particle = los_in if los_distance else True
         # set distance so that 1kpc = 1arcsec, pixels are locally cubic so this is also
@@ -994,7 +994,7 @@ class TestMartini:
         """
 
         class _LOSDistanceMartini(_BaseMartini):
-            _n_px_z = 6  # centred at 2.5px
+            _n_px_los = 6  # centred at 2.5px
 
         # set distance so that 1kpc = 1arcsec, pixels are locally cubic so this is also
         # (approximately) 1px along the line of sight
@@ -1045,11 +1045,11 @@ class TestMartini:
         assert m.source.pixcoords.shape == (3, npart)
         assert m.sph_kernel.sm_ranges.shape == (npart,)
 
-    def test_prune_los_distance_requires_n_px_z(self, single_particle_source):
+    def test_prune_los_distance_requires_n_px_los(self, single_particle_source):
         """Check that pruning in line-of-sight distance needs a line-of-sight depth."""
         source = single_particle_source()
         datacube = _tiny_datacube(source)
-        with pytest.raises(ValueError, match="requires '_n_px_z'"):
+        with pytest.raises(ValueError, match="requires '_n_px_los'"):
             _BaseMartini(
                 source=source,
                 datacube=datacube,
@@ -1154,7 +1154,7 @@ class TestMartini:
         """
 
         class _LOSDistanceMartini(_BaseMartini):
-            _n_px_z = 8
+            _n_px_los = 8
 
         r = 0.3  # kernel range in pixels
         eps = 1.0e-6
