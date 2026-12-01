@@ -63,8 +63,8 @@ class TestGaussianBeam:
         bpa = 0 * U.deg
         truncate = 4
         d = DataCube(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=1,
             px_size=px_size,
             channel_width=1 * U.km / U.s,
@@ -86,8 +86,8 @@ class TestGaussianBeam:
         bmin = 10 * U.arcsec
         truncate = 4
         d = DataCube(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=1,
             px_size=px_size,
             channel_width=1 * U.km / U.s,
@@ -119,8 +119,8 @@ class TestGaussianBeam:
         angle 45deg is elongated towards decreasing x and increasing y.
         """
         d = DataCube(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=1,
             px_size=1 * U.arcsec,
             channel_width=1 * U.km / U.s,
@@ -142,8 +142,8 @@ class TestGaussianBeam:
         bmin = 10 * U.arcsec
         truncate = 4
         d = DataCube(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=1,
             px_size=px_size,
             channel_width=1 * U.km / U.s,
@@ -177,8 +177,8 @@ class TestBaseBeam:
         increases towards lower pixel index) and North is towards higher y.
         """
         d = DataCube(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=1,
             px_size=1 * U.arcsec,
             channel_width=1 * U.km / U.s,
@@ -199,8 +199,8 @@ class TestBaseBeam:
                 return 3, 7
 
         d = DataCube(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=1,
             px_size=1 * U.arcsec,
             channel_width=1 * U.km / U.s,
@@ -225,8 +225,8 @@ class TestBaseBeam:
                 self.bpa = 0 * U.deg
 
         d = DataCube(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=1,
             px_size=5 * U.arcsec,
             channel_width=1 * U.km / U.s,

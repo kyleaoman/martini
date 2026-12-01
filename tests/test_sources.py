@@ -433,8 +433,8 @@ class TestSPHSource:
             hsm_g=np.ones(6) * U.kpc,
         )
         datacube = DataCube(
-            n_px_x=6,
-            n_px_y=6,
+            n_px_ra=6,
+            n_px_dec=6,
             n_channels=6,
             px_size=1 * U.arcsec,
             channel_width=1 * U.km / U.s,
@@ -478,8 +478,8 @@ class TestSPHSource:
             hsm_g=np.ones(5) * U.kpc,
         )
         datacube = DataCube(
-            n_px_x=8,
-            n_px_y=12,
+            n_px_ra=8,
+            n_px_dec=12,
             n_channels=5,
             px_size=1 * U.arcsec,
             channel_width=1 * U.km / U.s,
@@ -518,8 +518,8 @@ class TestSPHSource:
             hsm_g=np.ones(5) * U.kpc,
         )
         datacube = DataCube(
-            n_px_x=5,
-            n_px_y=5,
+            n_px_ra=5,
+            n_px_dec=5,
             n_channels=5,
             px_size=px_size,
             channel_width=1 * U.km / U.s,
