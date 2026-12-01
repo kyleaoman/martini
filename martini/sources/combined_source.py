@@ -199,7 +199,7 @@ class CombinedSource(SPHSource):
         self,
         datacube: DataCube,
         origin: int = 0,
-        n_px_z: int | None = None,
+        n_px_los: int | None = None,
     ) -> None:
         """
         Initialize pixel coordinates of the particles.
@@ -216,7 +216,7 @@ class CombinedSource(SPHSource):
         origin : int
             Index of the first pixel in the WCS (FITS-style is 1, python-style is 0).
 
-        n_px_z : int, optional
+        n_px_los : int, optional
             Number of pixels along the line-of-sight distance axis. If given, particle
             locations along this axis are evaluated using the same (local) pixel scale as
             for RA and Dec and stored as ``self.los_distance_pixcoords``. The coordinate
@@ -226,12 +226,12 @@ class CombinedSource(SPHSource):
             source._init_pixcoords(
                 datacube=datacube,
                 origin=origin,
-                n_px_z=n_px_z,
+                n_px_los=n_px_los,
             )
         self.pixcoords = np.hstack([source.pixcoords for source in self.sources])
         self.los_distance_pixcoords = (
             None
-            if n_px_z is None
+            if n_px_los is None
             else np.concatenate(
                 [
                     np.atleast_1d(source.los_distance_pixcoords)

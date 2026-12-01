@@ -487,7 +487,7 @@ class TestSPHSource:
         datacube.add_pad((3, 1))
         expected_coords = np.arange(5) * U.pix
         source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=5)
+        source._init_pixcoords(datacube, n_px_los=5)
         assert U.allclose(
             source.los_distance_pixcoords,
             expected_coords,
@@ -525,7 +525,7 @@ class TestSPHSource:
             channel_width=1 * U.km / U.s,
         )
         source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=5)
+        source._init_pixcoords(datacube, n_px_los=5)
         assert U.allclose(
             source.los_distance_pixcoords,
             np.arange(5) * U.pix,
@@ -578,7 +578,7 @@ class TestSPHSource:
     def test_apply_mask_pixcoords(self, s, dc_zeros):
         """Check that pixel coordinates, including along the line of sight, are masked."""
         s._init_skycoords()
-        s._init_pixcoords(dc_zeros, n_px_z=8)
+        s._init_pixcoords(dc_zeros, n_px_los=8)
         pixcoords_before = s.pixcoords
         los_distance_pixcoords_before = s.los_distance_pixcoords
         mask = np.zeros(s.npart, dtype=bool)
@@ -613,7 +613,7 @@ class TestSPHSource:
     def test_apply_mask_all(self, s, dc_zeros, dtype):
         """Check that masking out all particles leaves a consistent empty source."""
         s._init_skycoords()
-        s._init_pixcoords(dc_zeros, n_px_z=8)
+        s._init_pixcoords(dc_zeros, n_px_los=8)
         s.apply_mask(np.zeros(s.npart, dtype=dtype))
         assert s.npart == 0
         assert s.coordinates_g.shape == (0,)
@@ -658,7 +658,7 @@ class TestSPHSource:
             warnings.simplefilter("error", RuntimeWarning)
             source.rotate(L_coords=L_coords())
             source._init_skycoords()
-            source._init_pixcoords(dc_zeros, n_px_z=8)
+            source._init_pixcoords(dc_zeros, n_px_los=8)
         assert source.skycoords.shape == (0,)
         assert source.skycoords.radial_velocity.shape == (0,)
         assert source.spectralcoords.shape == (0,)
@@ -1345,7 +1345,7 @@ class TestCombinedSource:
         combined_source._init_skycoords()
         assert combined_source.skycoords.size == initial_npart // 2
         assert combined_source.spectralcoords.size == initial_npart // 2
-        combined_source._init_pixcoords(dc_zeros, n_px_z=8)
+        combined_source._init_pixcoords(dc_zeros, n_px_los=8)
         assert combined_source.pixcoords.shape[1] == initial_npart // 2
         assert combined_source.los_distance_pixcoords.size == initial_npart // 2
         for i in range(2):
@@ -1371,7 +1371,7 @@ class TestCombinedSource:
         mask = np.ones(combined_source.npart, dtype=bool)
         mask[::2] = False
         combined_source._init_skycoords()
-        combined_source._init_pixcoords(dc_zeros, n_px_z=8)
+        combined_source._init_pixcoords(dc_zeros, n_px_los=8)
         assert combined_source._skycoords is not None
         assert combined_source._spectralcoords is not None
         assert combined_source._pixcoords is not None
@@ -1420,7 +1420,7 @@ class TestCombinedSource:
         combined_source._init_skycoords()
         combined_source._init_pixcoords(dc_zeros)
         assert combined_source.los_distance_pixcoords is None
-        combined_source._init_pixcoords(dc_zeros, n_px_z=8)
+        combined_source._init_pixcoords(dc_zeros, n_px_los=8)
         assert combined_source.los_distance_pixcoords.shape == (combined_source.npart,)
         assert U.allclose(
             combined_source.los_distance_pixcoords,
@@ -1436,7 +1436,7 @@ class TestCombinedSource:
     def test_reinit_coords(self, combined_source, dc_zeros):
         """Check that re-initialized coordinates are combined from the sources again."""
         combined_source._init_skycoords()
-        combined_source._init_pixcoords(dc_zeros, n_px_z=8)
+        combined_source._init_pixcoords(dc_zeros, n_px_los=8)
         first_skycoords = combined_source.skycoords
         first_spectralcoords = combined_source.spectralcoords
         first_pixcoords = combined_source.pixcoords
@@ -1445,7 +1445,7 @@ class TestCombinedSource:
         combined_source.sources[0].boost(np.array([10, 0, 0]) * U.km / U.s)
         combined_source._init_skycoords()
         dc_zeros.add_pad((2, 3))
-        combined_source._init_pixcoords(dc_zeros, n_px_z=10)
+        combined_source._init_pixcoords(dc_zeros, n_px_los=10)
         assert not U.allclose(combined_source.skycoords.ra, first_skycoords.ra)
         assert U.allclose(
             combined_source.skycoords.ra,
@@ -1483,7 +1483,7 @@ class TestCombinedSource:
         vice versa), including after masking.
         """
         combined_source._init_skycoords()
-        combined_source._init_pixcoords(dc_zeros, n_px_z=8)
+        combined_source._init_pixcoords(dc_zeros, n_px_los=8)
         if masked:
             mask = np.ones(combined_source.npart, dtype=bool)
             mask[::2] = False
@@ -1514,7 +1514,7 @@ class TestCombinedSource:
         with pytest.raises(RuntimeError, match="Call _init_pixcoords before"):
             combined_source.pixcoords
         combined_source._init_skycoords()
-        combined_source._init_pixcoords(dc_zeros, n_px_z=8)
+        combined_source._init_pixcoords(dc_zeros, n_px_los=8)
         with pytest.raises(ValueError, match="Wrong number of elements"):
             combined_source.pixcoords = np.zeros((3, combined_source.npart - 1)) * U.pix
         with pytest.raises(ValueError, match="Wrong number of elements"):
