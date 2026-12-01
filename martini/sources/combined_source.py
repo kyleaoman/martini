@@ -106,8 +106,8 @@ class CombinedSource(SPHSource):
         )
         source = CombinedSource([source1, source2])
         datacube = DataCube(
-            n_px_x=128,
-            n_px_y=128,
+            n_px_ra=128,
+            n_px_dec=128,
             n_channels=128,
             px_size=5 * U.arcsec,
             channel_width=3 * U.km / U.s,

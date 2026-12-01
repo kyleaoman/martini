@@ -10,7 +10,7 @@ from astropy.wcs.wcs import WCS
 from astropy.coordinates import BaseRADecFrame, ICRS, SpectralCoord
 import warnings
 from astropy.coordinates import frame_transform_graph
-from ._util import HIfreq
+from ._util import HIfreq, deprecated_args
 
 
 _supported_specsys = frame_transform_graph.get_names()
@@ -51,11 +51,11 @@ class DataCube(object):
 
     Parameters
     ----------
-    n_px_x : int
-        Pixel count along the x (RA) axis. Even integers strongly preferred.
+    n_px_ra : int
+        Pixel count along the RA axis. Even integers strongly preferred.
 
-    n_px_y : int
-        Pixel count along the y (Dec) axis. Even integers strongly preferred.
+    n_px_dec : int
+        Pixel count along the Dec axis. Even integers strongly preferred.
 
     n_channels : int
         Number of channels along the spectral axis.
@@ -131,16 +131,16 @@ class DataCube(object):
     spectral_centre: U.Quantity[U.km / U.s]
     ra: U.Quantity[U.deg]
     dec: U.Quantity[U.deg]
-    padx: int
-    pady: int
+    pad_ra: int
+    pad_dec: int
     _cube_data: (
         U.Quantity[U.Jy * U.pix**-2]
         | U.Quantity[U.Jy * U.arcsec**-2]
         | U.Quantity[U.Jy * U.beam**-1]
     ) | None
     _wcs: WCS | None
-    n_px_x: int
-    n_px_y: int
+    n_px_ra: int
+    n_px_dec: int
     n_channels: int
     stokes_axis: bool
     coordinate_frame: "BaseRADecFrame"
@@ -150,12 +150,13 @@ class DataCube(object):
     _channel_edges: U.Quantity[U.Hz] | U.Quantity[U.m / U.s] | None
     _channel_mids: U.Quantity[U.Hz] | U.Quantity[U.m / U.s] | None
 
+    @deprecated_args({"n_px_x": "n_px_ra", "n_px_y": "n_px_dec"})
     @U.quantity_input
     def __init__(
         self,
         *,
-        n_px_x: int,
-        n_px_y: int,
+        n_px_ra: int,
+        n_px_dec: int,
         n_channels: int,
         px_size: U.Quantity[U.arcsec],
         channel_width: U.Quantity[U.km / U.s] | U.Quantity[U.Hz],
@@ -174,7 +175,7 @@ class DataCube(object):
         self.specsys = _validate_specsys(specsys)
         self._cube_data = None
         self.cube_dtype = cube_dtype
-        self.n_px_x, self.n_px_y, self.n_channels = n_px_x, n_px_y, n_channels
+        self.n_px_ra, self.n_px_dec, self.n_channels = n_px_ra, n_px_dec, n_channels
         self.px_size = px_size
         self.arcsec2_to_pix = (
             U.Jy * U.pix**-2,
@@ -192,8 +193,8 @@ class DataCube(object):
         ).to(channel_width.unit)
         self.ra = ra
         self.dec = dec
-        self.padx = 0
-        self.pady = 0
+        self.pad_ra = 0
+        self.pad_dec = 0
         self._channel_edges = None
         self._channel_mids = None
         self._wcs = None
@@ -211,8 +212,8 @@ class DataCube(object):
             The current shape of the datacube array, including any padding.
         """
         shape = [
-            self.n_px_x + 2 * self.padx,
-            self.n_px_y + 2 * self.pady,
+            self.n_px_ra + 2 * self.pad_ra,
+            self.n_px_dec + 2 * self.pad_dec,
             self.n_channels,
         ]
         if self.stokes_axis:
@@ -334,8 +335,8 @@ class DataCube(object):
             datacube = DataCube.from_wcs(fits_wcs)
         """
         init_args: dict = {
-            "n_px_x": None,
-            "n_px_y": None,
+            "n_px_ra": None,
+            "n_px_dec": None,
             "n_channels": None,
             "px_size": None,
             "channel_width": None,
@@ -364,10 +365,10 @@ class DataCube(object):
         unit_dec = U.Unit(input_wcs.world_axis_units[ax_dec], format="fits")
         unit_spec = U.Unit(input_wcs.world_axis_units[ax_spec], format="fits")
         ra_px_size = np.abs(input_wcs.wcs.cdelt[ax_ra]) * unit_ra
-        init_args["n_px_x"] = input_wcs.pixel_shape[ax_ra]
+        init_args["n_px_ra"] = input_wcs.pixel_shape[ax_ra]
         init_args["ra"] = centre_coords[ax_ra] * unit_ra
         dec_px_size = input_wcs.wcs.cdelt[ax_dec] * unit_dec
-        init_args["n_px_y"] = input_wcs.pixel_shape[ax_dec]
+        init_args["n_px_dec"] = input_wcs.pixel_shape[ax_dec]
         init_args["dec"] = centre_coords[ax_dec] * unit_dec
         init_args["channel_width"] = np.abs(input_wcs.wcs.cdelt[ax_spec]) * unit_spec
         init_args["n_channels"] = input_wcs.pixel_shape[ax_spec]
@@ -479,8 +480,8 @@ class DataCube(object):
             hdr.update({"WCSAXES": 3})  # add spectral axis
             hdr.update(
                 {
-                    "NAXIS1": self.n_px_x,
-                    "NAXIS2": self.n_px_y,
+                    "NAXIS1": self.n_px_ra,
+                    "NAXIS2": self.n_px_dec,
                     "NAXIS3": self.n_channels,
                 }
             )
@@ -502,8 +503,8 @@ class DataCube(object):
                 ),
             ]
             self._wcs.wcs.crpix = [
-                self.n_px_x / 2.0 + 0.5 + self.padx,
-                self.n_px_y / 2.0 + 0.5 + self.pady,
+                self.n_px_ra / 2.0 + 0.5 + self.pad_ra,
+                self.n_px_dec / 2.0 + 0.5 + self.pad_dec,
                 self.n_channels / 2.0 + 0.5,
             ]
             spec_step_sign = 1 if self._freq_channel_mode else -1
@@ -522,7 +523,12 @@ class DataCube(object):
                 self._wcs = wcs.utils.add_stokes_axis_to_wcs(
                     self._wcs, self._wcs.wcs.naxis
                 )
-                self._wcs.pixel_shape = (self.n_px_x, self.n_px_y, self.n_channels, 1)
+                self._wcs.pixel_shape = (
+                    self.n_px_ra,
+                    self.n_px_dec,
+                    self.n_channels,
+                    1,
+                )
         return self._wcs
 
     @property
@@ -726,7 +732,7 @@ class DataCube(object):
         int
             The current pixel count.
         """
-        return (self.n_px_x + self.padx * 2) * (self.n_px_y + self.pady * 2)
+        return (self.n_px_ra + self.pad_ra * 2) * (self.n_px_dec + self.pad_dec * 2)
 
     @property
     def current_units(self) -> U.Unit:
@@ -759,10 +765,12 @@ class DataCube(object):
         --------
         martini.datacube.DataCube.drop_pad
         """
-        if self.padx > 0 or self.pady > 0:
+        if self.pad_ra > 0 or self.pad_dec > 0:
             raise RuntimeError("Tried to add padding to already padded datacube array.")
         self.wcs  # touch it to ensure it exists
-        self.padx, self.pady = pad  # before accessing datacube_shape in this function
+        self.pad_ra, self.pad_dec = (
+            pad  # before accessing datacube_shape in this function
+        )
         if self._cube_data is not None:
             tmp = self._array
             self._array = (
@@ -788,8 +796,8 @@ class DataCube(object):
             The mask that can be used to drop the pad region from the data cube.
         """
         return np.s_[
-            self.padx : -self.padx if self.padx else None,
-            self.pady : -self.pady if self.pady else None,
+            self.pad_ra : -self.pad_ra if self.pad_ra else None,
+            self.pad_dec : -self.pad_dec if self.pad_dec else None,
             ...,
         ]
 
@@ -804,15 +812,15 @@ class DataCube(object):
         --------
         martini.datacube.DataCube.add_pad
         """
-        if (self.padx == 0) and (self.pady == 0):
+        if (self.pad_ra == 0) and (self.pad_dec == 0):
             return
         if self._cube_data is not None:
             self._cube_data = self._cube_data[self.pad_mask]
-        retract_crpix = [self.padx, self.pady, 0]
+        retract_crpix = [self.pad_ra, self.pad_dec, 0]
         if self.stokes_axis:
             retract_crpix.append(0)
         self.wcs.wcs.crpix = self.wcs.wcs.crpix - np.array(retract_crpix)
-        self.padx, self.pady = 0, 0
+        self.pad_ra, self.pad_dec = 0, 0
         return
 
     def copy(self) -> Self:
@@ -828,8 +836,8 @@ class DataCube(object):
             Copy of the :class:`~martini.datacube.DataCube` object.
         """
         copy = type(self)(
-            n_px_x=self.n_px_x,
-            n_px_y=self.n_px_y,
+            n_px_ra=self.n_px_ra,
+            n_px_dec=self.n_px_dec,
             n_channels=self.n_channels,
             px_size=self.px_size,
             channel_width=self.channel_width,
@@ -841,7 +849,7 @@ class DataCube(object):
             specsys=self.specsys,
             cube_dtype=self.cube_dtype,
         )
-        copy.padx, copy.pady = self.padx, self.pady
+        copy.pad_ra, copy.pad_dec = self.pad_ra, self.pad_dec
         # WCS.copy() is shallow (shares the underlying Wcsprm), so deep copy:
         copy._wcs = self.wcs.deepcopy()
         copy._freq_channel_mode = self._freq_channel_mode
@@ -888,8 +896,8 @@ class DataCube(object):
             )
             f["_array"].attrs["datacube_unit"] = str(array_unit)
             f["_array"].attrs["cube_dtype"] = self.cube_dtype.__name__
-            f["_array"].attrs["n_px_x"] = self.n_px_x
-            f["_array"].attrs["n_px_y"] = self.n_px_y
+            f["_array"].attrs["n_px_ra"] = self.n_px_ra
+            f["_array"].attrs["n_px_dec"] = self.n_px_dec
             f["_array"].attrs["n_channels"] = self.n_channels
             px_size_unit = self.px_size.unit
             f["_array"].attrs["px_size"] = self.px_size.to_value(px_size_unit)
@@ -910,8 +918,8 @@ class DataCube(object):
             dec_unit = self.dec.unit
             f["_array"].attrs["dec"] = self.dec.to_value(dec_unit)
             f["_array"].attrs["dec_unit"] = str(self.dec.unit)
-            f["_array"].attrs["padx"] = self.padx
-            f["_array"].attrs["pady"] = self.pady
+            f["_array"].attrs["pad_ra"] = self.pad_ra
+            f["_array"].attrs["pad_dec"] = self.pad_dec
             f["_array"].attrs["_freq_channel_mode"] = int(self._freq_channel_mode)
             f["_array"].attrs["stokes_axis"] = self.stokes_axis
             f["_array"].attrs["specsys"] = self.specsys
@@ -944,8 +952,8 @@ class DataCube(object):
         import h5py
 
         with h5py.File(filename, mode="r") as f:
-            n_px_x = f["_array"].attrs["n_px_x"]
-            n_px_y = f["_array"].attrs["n_px_y"]
+            n_px_ra = f["_array"].attrs["n_px_ra"]
+            n_px_dec = f["_array"].attrs["n_px_dec"]
             n_channels = f["_array"].attrs["n_channels"]
             px_size = f["_array"].attrs["px_size"] * U.Unit(
                 f["_array"].attrs["px_size_unit"]
@@ -964,8 +972,8 @@ class DataCube(object):
             specsys = str(f["_array"].attrs.get("specsys", "icrs"))
             saved_wcs = wcs.WCS(f["_array"].attrs["wcs_hdr"])
             D = cls(
-                n_px_x=n_px_x,
-                n_px_y=n_px_y,
+                n_px_ra=n_px_ra,
+                n_px_dec=n_px_dec,
                 n_channels=n_channels,
                 px_size=px_size,
                 channel_width=channel_width,
@@ -977,8 +985,8 @@ class DataCube(object):
                 specsys=specsys,
                 cube_dtype=cube_dtype,
             )
-            D.add_pad((f["_array"].attrs["padx"], f["_array"].attrs["pady"]))
-            D._cube_data = U.Quantity(
+            D.add_pad((f["_array"].attrs["pad_ra"], f["_array"].attrs["pad_dec"]))
+            D._array = U.Quantity(
                 np.asarray(f["_array"], dtype=cube_dtype),
                 U.Unit(f["_array"].attrs["datacube_unit"]),
             )
@@ -1037,8 +1045,8 @@ class _GlobalProfileDataCube(DataCube):
         cube_dtype: type = np.float64,
     ) -> None:
         super().__init__(
-            n_px_x=1,
-            n_px_y=1,
+            n_px_ra=1,
+            n_px_dec=1,
             n_channels=n_channels,
             px_size=1 * U.deg,  # must be >0, ignored for insertion, needed for units
             channel_width=channel_width,

@@ -297,8 +297,8 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
         dec=0 * U.deg,
     )
     datacube = DataCube(
-        n_px_x=32,
-        n_px_y=48,
+        n_px_ra=32,
+        n_px_dec=48,
         n_channels=32,
         px_size=10 * U.arcsec,
         channel_width=4 * U.km / U.s,
@@ -345,8 +345,8 @@ def _zeros_datacube(stokes_axis: bool = False, freq_channels: bool = False) -> D
             spectral_centre, channel_width
         )
     dc = DataCube(
-        n_px_x=32,
-        n_px_y=32,
+        n_px_ra=32,
+        n_px_dec=32,
         n_channels=16,
         channel_width=channel_width,
         spectral_centre=spectral_centre,
@@ -391,8 +391,8 @@ def _random_datacube(
             spectral_centre, channel_width
         )
     dc = DataCube(
-        n_px_x=16,
-        n_px_y=16,
+        n_px_ra=16,
+        n_px_dec=16,
         n_channels=16,
         channel_width=channel_width,
         spectral_centre=spectral_centre,
@@ -442,8 +442,8 @@ def _default_martini(
             spectral_centre, channel_width
         )
     datacube = DataCube(
-        n_px_x=16,
-        n_px_y=16,
+        n_px_ra=16,
+        n_px_dec=16,
         n_channels=16,
         spectral_centre=spectral_centre,
         px_size=15.0 * U.arcsec,
@@ -631,8 +631,8 @@ def adaptive_kernel_test_datacube() -> Generator[DataCube, None, None]:
         The :class:`~martini.datacube.DataCube` instance.
     """
     dc = DataCube(
-        n_px_x=16,
-        n_px_y=16,
+        n_px_ra=16,
+        n_px_dec=16,
         n_channels=16,
         px_size=((1 * U.kpc) / (3 * U.Mpc)).to(U.arcsec, U.dimensionless_angles()),
         spectral_centre=3 * 70 * U.km / U.s,
