@@ -734,9 +734,13 @@ class TestAdaptiveCellGridUtils:
 class TestAdaptiveCellGrid:
     """Test functionality of adaptive cell grid class."""
 
-    n_px_z = 12
+    n_px_los = 12
     los_region = (1.0, 9.25)
-    grid_shape = (n_px_z, 32, 32)  # 1px cells covering the grid extent and the datacube
+    grid_shape = (
+        n_px_los,
+        32,
+        32,
+    )  # 1px cells covering the grid extent and the datacube
 
     def _located_grid(
         self, source, datacube, grid_cls=CellGrid, grid_shape=None, **grid_kwargs
@@ -770,7 +774,7 @@ class TestAdaptiveCellGrid:
             The SPH kernel, with smoothing lengths and (3D) ranges set up.
         """
         source._init_skycoords()
-        source._init_pixcoords(datacube, n_px_z=self.n_px_z)
+        source._init_pixcoords(datacube, n_px_los=self.n_px_los)
         sph_kernel = CubicSplineKernel()
         sph_kernel._init_sm_lengths(source, datacube)
         sph_kernel._init_sm_ranges(ndim=3)
@@ -952,7 +956,7 @@ class TestAdaptiveCellGrid:
         size = datacube.datacube_shape[0]
         # LoS centre of the cell at the centre of the region (the source distance):
         grid.test_cells = np.array(
-            [(self.n_px_z / 2 - 0.5 - size / 2, -0.5, -0.5, size)], dtype=CELL_DTYPE
+            [(self.n_px_los / 2 - 0.5 - size / 2, -0.5, -0.5, size)], dtype=CELL_DTYPE
         )
         grid.init_cell_centres(prefix="test")
         test_volumes = np.array([datacube.datacube_shape[0] ** 3]) * U.pix**3
@@ -969,7 +973,7 @@ class TestAdaptiveCellGrid:
         source = many_particle_source()
         grid = CellGrid(source, datacube, self.los_region, self.grid_shape)
         centre = datacube.datacube_shape[0] / 2 - 0.5
-        los_centre = self.n_px_z / 2 - 0.5
+        los_centre = self.n_px_los / 2 - 0.5
         offset = 3
         # unit cells centred on the region centre and offset along the LoS:
         grid.test_cells = np.array(
@@ -1015,8 +1019,8 @@ class TestAdaptiveCellGrid:
         datacube straddles RA=0 to check wrapping.
         """
         datacube = DataCube(
-            n_px_x=16,
-            n_px_y=16,
+            n_px_ra=16,
+            n_px_dec=16,
             n_channels=4,
             px_size=0.5 * U.deg,
             channel_width=4 * U.km / U.s,
@@ -1024,9 +1028,9 @@ class TestAdaptiveCellGrid:
             dec=60 * U.deg,
         )
         source = many_particle_source()
-        grid = CellGrid(source, datacube, self.los_region, (self.n_px_z, 16, 16))
+        grid = CellGrid(source, datacube, self.los_region, (self.n_px_los, 16, 16))
         centre = datacube.datacube_shape[0] / 2 - 0.5
-        los_centre = self.n_px_z / 2 - 0.5
+        los_centre = self.n_px_los / 2 - 0.5
         offsets = np.arange(-7, 8)
         sky_pix = np.array([(centre + i, centre + j) for i in offsets for j in offsets])
         # unit cells at the region centre along the LoS:
@@ -1216,8 +1220,8 @@ class TestAdaptiveCellGrid:
         else:
             grid_shape = {
                 "uniform 1px": self.grid_shape,
-                "uniform 2px": (self.n_px_z // 2, 16, 16),
-                "uniform 0.5px": (2 * self.n_px_z, 64, 64),
+                "uniform 2px": (self.n_px_los // 2, 16, 16),
+                "uniform 0.5px": (2 * self.n_px_los, 64, 64),
             }[grid_kind]
             grid = CellGrid(source, datacube, self.los_region, grid_shape)
             cells = grid.cells
@@ -1253,7 +1257,7 @@ class TestAdaptiveCellGrid:
         source = many_particle_source()
         mid_channel = datacube.velocity_channel_edges[7:9].mean()
         cubes = []
-        for grid_shape in (self.grid_shape, (self.n_px_z // 2, 16, 16)):
+        for grid_shape in (self.grid_shape, (self.n_px_los // 2, 16, 16)):
             grid = CellGrid(source, datacube, self.los_region, grid_shape)
             n_cells = len(grid.cells)
             grid.interpolated_fields = {
@@ -1292,7 +1296,7 @@ class TestAdaptiveCellGrid:
             source,
             datacube,
             AdaptiveCellGrid,
-            (self.n_px_z // 2, 16, 16),
+            (self.n_px_los // 2, 16, 16),
             initial_cell_size=2,
         )
         # refine around clustered points (the particles of the source are too smooth):
@@ -1615,7 +1619,7 @@ class TestAdaptiveCellGrid:
         """Check that cells not aligned with the pixel grid are rejected."""
         datacube = dc_zeros_basic
         source = many_particle_source()
-        grid = CellGrid(source, datacube, self.los_region, (self.n_px_z // 2, 16, 16))
+        grid = CellGrid(source, datacube, self.los_region, (self.n_px_los // 2, 16, 16))
         grid.cells["y"] += 0.5
         n_cells = len(grid.cells)
         grid.interpolated_fields = {
@@ -1861,8 +1865,8 @@ class TestComponentClasses:
         return dict(
             source=many_particle_source(),
             datacube=DataCube(
-                n_px_x=16,
-                n_px_y=16,
+                n_px_ra=16,
+                n_px_dec=16,
                 n_channels=16,
                 px_size=15 * U.arcsec,
                 channel_width=4 * U.km / U.s,
@@ -1882,8 +1886,8 @@ class TestComponentClasses:
         kwargs = self._mochi_kwargs(many_particle_source)
         datacube = kwargs["datacube"]
         kwargs["datacube"] = DataCube(
-            n_px_x=datacube.n_px_x,
-            n_px_y=datacube.n_px_y + 4,  # not square, to catch transposed axes
+            n_px_ra=datacube.n_px_ra,
+            n_px_dec=datacube.n_px_dec + 4,  # not square, to catch transposed axes
             n_channels=datacube.n_channels,
             px_size=datacube.px_size,
             channel_width=datacube.channel_width,
@@ -2596,7 +2600,7 @@ class TestMochi:
 
         The extent of the grid along the LoS is set by ``los_depth``, independently of
         the extent of the datacube on the sky. It is also the extent used to prune
-        particles along the LoS, ``[-0.5, _n_px_z - 0.5]``, centred on the source.
+        particles along the LoS, ``[-0.5, _n_px_los - 0.5]``, centred on the source.
         """
         source = many_particle_source()
         m = Mochi(
@@ -2604,8 +2608,8 @@ class TestMochi:
             refinement_strategy=refinement.HalfParticleScaleRefinement(),
             source=source,
             datacube=DataCube(
-                n_px_x=n_px,
-                n_px_y=n_px,
+                n_px_ra=n_px,
+                n_px_dec=n_px,
                 n_channels=16,
                 channel_width=4 * U.km / U.s,
                 spectral_centre=source.vsys,
@@ -2625,9 +2629,9 @@ class TestMochi:
         los_low = grid.cells["x"].min()
         los_high = (grid.cells["x"] + grid.cells["size"]).max()
         assert los_low == -0.5
-        assert los_high == m._n_px_z - 0.5
+        assert los_high == m._n_px_los - 0.5
         # the region is within the grid and maps back to the requested depth:
-        los_centre = (m._n_px_z - 1) / 2
+        los_centre = (m._n_px_los - 1) / 2
         lo, hi = m._los_bounds
         assert los_low <= lo < hi <= los_high
         px = m.datacube.px_size.to_value(U.rad)
@@ -2641,7 +2645,7 @@ class TestMochi:
         )
         # the smallest whole number of cells covering the region symmetrically:
         cell_size = m.initial_cell_size if adaptive_grid else 1
-        assert m._n_px_z - cell_size < 2 * (los_centre - lo) <= m._n_px_z
+        assert m._n_px_los - cell_size < 2 * (los_centre - lo) <= m._n_px_los
         # on the sky the grid covers the (padded) datacube:
         for axis, n_px in zip("yz", m.datacube.datacube_shape[:2]):
             assert grid.cells[axis].min() == -0.5
@@ -2670,8 +2674,8 @@ class TestMochi:
         px_kpc = (px_size * distance).to_value(U.kpc, U.dimensionless_angles())
 
         datacube_kwargs = {
-            "n_px_x": n_px,
-            "n_px_y": n_px,
+            "n_px_ra": n_px,
+            "n_px_dec": n_px,
             "n_channels": 16,
             "channel_width": 4 * U.km / U.s,
             "spectral_centre": distance * 70 * U.km / U.s / U.Mpc,
@@ -2695,9 +2699,9 @@ class TestMochi:
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
-        n_px_z = m_reference._n_px_z
+        n_px_los = m_reference._n_px_los
         # distance of the far edge of the grid along the LoS:
-        grid_far = distance * np.exp(n_px_z / 2 * px_size.to_value(U.rad))
+        grid_far = distance * np.exp(n_px_los / 2 * px_size.to_value(U.rad))
         region_far = distance + los_depth / 2
         assert grid_far > region_far  # the grid extends beyond the region
         x_overhang = ((region_far + grid_far) / 2 - distance).to_value(U.kpc)
@@ -2706,7 +2710,7 @@ class TestMochi:
         # centre and pixel x increases with decreasing source y
         n_sky = m_reference.datacube.datacube_shape[0]
         sky_edge_px = n_sky / 2  # from the centre to the outer edge of the grid
-        coarse_pad = m_reference.datacube.padx - m_reference.beam.needs_pad()[0]
+        coarse_pad = m_reference.datacube.pad_ra - m_reference.beam.needs_pad()[0]
         y_pad = -(sky_edge_px - coarse_pad / 2) * px_kpc  # in the coarse padding
         y_beyond = -(sky_edge_px + 0.2) * px_kpc
         xyz_g = U.Quantity(
@@ -2740,7 +2744,7 @@ class TestMochi:
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
-        assert m._n_px_z == n_px_z
+        assert m._n_px_los == n_px_los
         if adaptive_grid and n_px == 32:
             assert coarse_pad > 0  # check that the coarse padding is tested
         kept = np.rint(m.source.T_g.to_value(U.K) - 1.0e4).astype(int)
@@ -2793,8 +2797,8 @@ class TestMochi:
                     coordinate_axis=1,
                 ),
                 datacube=DataCube(
-                    n_px_x=32,
-                    n_px_y=32,
+                    n_px_ra=32,
+                    n_px_dec=32,
                     n_channels=16,
                     channel_width=4 * U.km / U.s,
                     spectral_centre=distance * 70 * U.km / U.s / U.Mpc,
@@ -2856,7 +2860,7 @@ class TestMochi:
             quiet=True,
         )
         # the coarse grid needs additional padding in this configuration:
-        assert m.datacube.padx > beam.needs_pad()[0]
+        assert m.datacube.pad_ra > beam.needs_pad()[0]
         skycoords = m.source.skycoords.transform_to(m.datacube.coordinate_frame)
         expected = m.datacube.wcs.celestial.wcs_world2pix(
             skycoords.ra.to_value(m.datacube.units[0]),
@@ -2870,8 +2874,8 @@ class TestMochi:
     def test_odd_datacube_raises(self, many_particle_source, n_px):
         """Check that a datacube with an odd number of pixels is rejected."""
         datacube = DataCube(
-            n_px_x=n_px[0],
-            n_px_y=n_px[1],
+            n_px_ra=n_px[0],
+            n_px_dec=n_px[1],
             n_channels=16,
             px_size=10 * U.arcsec,
             channel_width=10 * U.km / U.s,
@@ -3350,7 +3354,7 @@ class TestMochiMassAccuracy:
             # beyond the region is excluded.
             los_lo, los_hi = m._los_bounds
             check_inserted_mass_accuracy(
-                m, expected_fraction=(los_hi - los_lo) / m._n_px_z
+                m, expected_fraction=(los_hi - los_lo) / m._n_px_los
             )
         else:
             check_mass_accuracy(m, out_mode, tmp_path_factory.mktemp("cube"))

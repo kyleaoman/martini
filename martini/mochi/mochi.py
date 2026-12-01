@@ -175,7 +175,7 @@ class Mochi(Martini):
     ??
     """
 
-    _n_px_z: int  # always set, see __init__
+    _n_px_los: int  # always set, see __init__
     # spherical kernels are evaluated over 3D cells (see _BaseSPHKernel._init_sm_ranges):
     _kernel_ndim = 3
     los_depth: U.Quantity[U.kpc]
@@ -197,10 +197,10 @@ class Mochi(Martini):
         adaptive_grid: bool = True,
         quiet: bool = False,
     ) -> None:
-        if datacube.n_px_x % 2 or datacube.n_px_y % 2:
+        if datacube.n_px_ra % 2 or datacube.n_px_dec % 2:
             raise ValueError(
                 "Mochi requires an even number of pixels along each spatial axis of the "
-                f"datacube, got n_px_x={datacube.n_px_x}, n_px_y={datacube.n_px_y}."
+                f"datacube, got n_px_ra={datacube.n_px_ra}, n_px_dec={datacube.n_px_dec}."
             )
         if not isinstance(interpolant, _BaseInterpolant):
             raise TypeError(
@@ -343,7 +343,7 @@ class Mochi(Martini):
         pixel coordinates, which are logarithmic in distance) with a whole number of
         cells.
 
-        Sets ``_n_px_z`` (the extent of the grid along the line of sight in pixels,
+        Sets ``_n_px_los`` (the extent of the grid along the line of sight in pixels,
         centred on the source distance), ``_los_bounds`` (the edges of the region in
         line-of-sight pixel coordinates) and, for an adaptive grid, the shape and cell
         size of the coarse grid and the additional padding of the datacube that it
@@ -376,8 +376,8 @@ class Mochi(Martini):
                 beam_pad = (0, 0)
             shape, self.initial_cell_size, pad = _coarse_shape(
                 (
-                    datacube.n_px_x + 2 * beam_pad[0],
-                    datacube.n_px_y + 2 * beam_pad[1],
+                    datacube.n_px_ra + 2 * beam_pad[0],
+                    datacube.n_px_dec + 2 * beam_pad[1],
                     2 * int(np.ceil(los_half_extent)),
                 )
             )
@@ -385,10 +385,10 @@ class Mochi(Martini):
             n_cells_z = int(np.ceil(2 * los_half_extent / self.initial_cell_size))
             # cells are indexed (LoS, RA, Dec):
             self.initial_grid_shape = (n_cells_z, shape[0], shape[1])
-            self._n_px_z = n_cells_z * self.initial_cell_size
+            self._n_px_los = n_cells_z * self.initial_cell_size
         else:
-            self._n_px_z = int(np.ceil(2 * los_half_extent))
-        los_centre = (self._n_px_z - 1) / 2
+            self._n_px_los = int(np.ceil(2 * los_half_extent))
+        los_centre = (self._n_px_los - 1) / 2
         self._los_bounds = (los_centre + u_lo, los_centre + u_hi)
         return
 
@@ -402,8 +402,8 @@ class Mochi(Martini):
         if self._coarse_pad == (0, 0):
             return
         pad = (
-            self._coarse_pad[0] + self._datacube.padx,
-            self._coarse_pad[1] + self._datacube.pady,
+            self._coarse_pad[0] + self._datacube.pad_ra,
+            self._coarse_pad[1] + self._datacube.pad_dec,
         )
         self._datacube.drop_pad()
         self._datacube.add_pad(pad)
@@ -435,7 +435,7 @@ class Mochi(Martini):
             self.source,
             self._datacube,
             self._los_bounds,
-            (self._n_px_z,) + tuple(self._datacube.datacube_shape[:2]),
+            (self._n_px_los,) + tuple(self._datacube.datacube_shape[:2]),
         )
 
     def insert_source_in_cube(
