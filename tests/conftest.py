@@ -633,35 +633,36 @@ def dc_zeros(request: FixtureRequest) -> Generator[DataCube, None, None]:
     """
     Create a :class:`~martini.datacube.DataCube` object with zeroed contents.
 
+    Parametrized over cubes with and without a Stokes axis, and with velocity and
+    frequency channels. See ``dc_zeros_basic`` for tests that don't depend on these.
+
     Parameters
     ----------
     request : FixtureRequest
-        Provides access to configurable parameters for fixture.
+        Its ``param`` is whether the cube has a Stokes axis and frequency channels.
 
     Yields
     ------
     ~martini.datacube.DataCube
         The :class:`~martini.datacube.DataCube` instance.
     """
-    stokes_axis, freq_channels = request.param
-    spectral_centre = 3 * 70 * U.km / U.s
-    channel_width = 4 * U.km / U.s
-    if freq_channels:
-        spectral_centre, channel_width = _frequency_channels(
-            spectral_centre, channel_width
-        )
-    dc = DataCube(
-        n_px_ra=32,
-        n_px_dec=32,
-        n_channels=16,
-        channel_width=channel_width,
-        spectral_centre=spectral_centre,
-        stokes_axis=stokes_axis,
-        px_size=15.0 * U.arcsec,
-    )
-    dc._allocate_cube()
+    yield _zeros_datacube(*request.param)
 
-    yield dc
+
+@pytest.fixture(scope="function")
+def dc_zeros_basic() -> Generator[DataCube, None, None]:
+    """
+    Create a :class:`~martini.datacube.DataCube` object with zeroed contents.
+
+    The ``dc_zeros`` cube with velocity channels and no Stokes axis, for tests that don't
+    depend on these (so they run once, not for each variant of ``dc_zeros``).
+
+    Yields
+    ------
+    ~martini.datacube.DataCube
+        The :class:`~martini.datacube.DataCube` instance.
+    """
+    yield _zeros_datacube()
 
 
 @pytest.fixture(scope="function")
