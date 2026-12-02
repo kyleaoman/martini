@@ -575,6 +575,25 @@ class TestSPHSource:
             s.coordinates_g.differentials["s"].get_d_xyz(),
         )
 
+    def test_specsys_velocities(self, s, dc_zeros):
+        """
+        Check that the velocities in the datacube's specsys are a plain Quantity.
+
+        Not a :class:`~astropy.coordinates.SpectralCoord`, which keeps its observer and
+        target and does not support all operations on arrays (e.g. with ``out=``).
+        """
+        s._init_skycoords()
+        s._init_pixcoords(dc_zeros)
+        assert type(s.specsys_velocities) is U.Quantity
+        assert s.specsys_velocities.shape == (s.npart,)
+        # the source and datacube share a specsys, so these are the radial velocities:
+        assert U.allclose(
+            s.specsys_velocities,
+            s.skycoords.radial_velocity,
+            rtol=0,
+            atol=1e-6 * U.m / U.s,
+        )
+
     def test_apply_mask_pixcoords(self, s, dc_zeros):
         """Check that pixel coordinates, including along the line of sight, are masked."""
         s._init_skycoords()
