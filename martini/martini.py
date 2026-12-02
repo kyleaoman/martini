@@ -24,7 +24,10 @@ from martini.beams import _BaseBeam
 from martini.datacube import DataCube, _GlobalProfileDataCube
 from martini.sources import SPHSource, EmptySourceWarning
 from martini.sph_kernels import DiracDeltaKernel, _BaseSPHKernel
-from martini.spectral_models import _BaseSpectrum
+from martini.spectral_models import (
+    _BaseSpectrum,
+    _FlatSpectra,
+)
 from martini.noise import _BaseNoise
 from martini._grid_search import (
     count_grid_intersections,
@@ -74,6 +77,9 @@ else:
 def _insert_weighted_spectra_loop(
     cube: np.ndarray,
     spectra: np.ndarray,
+    first: np.ndarray,
+    count: np.ndarray,
+    offset: np.ndarray,
     intersections: np.ndarray,
     cell_indices: np.ndarray,
     strides: np.ndarray,
@@ -101,7 +107,17 @@ def _insert_weighted_spectra_loop(
         The data cube array, shape ``(nx, ny, n_channels)``, modified in place.
 
     spectra : ~numpy.ndarray
-        The spectra of the particles, shape ``(N, n_channels)``.
+        The spectra of the particles over their channel intervals, concatenated (see
+        :class:`~martini.spectral_models._FlatSpectra`).
+
+    first : ~numpy.ndarray
+        The first channel of the channel interval of each particle.
+
+    count : ~numpy.ndarray
+        The number of channels in the channel interval of each particle.
+
+    offset : ~numpy.ndarray
+        The start of the spectrum of each particle in ``spectra``.
 
     intersections : ~numpy.ndarray
         Particle-pixel overlaps grouped by pixel, see
@@ -134,7 +150,6 @@ def _insert_weighted_spectra_loop(
         (indices into ``cell_indices``).
     """
     ny = cube.shape[1]
-    n_channels = cube.shape[2]
     for b in prange(block_edges.size - 1):
         for c in range(block_edges[b], block_edges[b + 1]):
             i = cell_indices[c] // ny
@@ -150,8 +165,13 @@ def _insert_weighted_spectra_loop(
                     kernel_params[slot, 1],
                 )
                 if w != 0:
-                    for k in range(n_channels):
-                        cube[i, j, k] += w * spectra[p, k]
+                    # slices indexed by the loop variable alone let the compiler drop
+                    # negative-index checks and vectorize:
+                    n = count[p]
+                    target = cube[i, j, first[p] : first[p] + n]
+                    source = spectra[offset[p] : offset[p] + n]
+                    for k in range(n):
+                        target[k] += w * source[k]
 
 
 if NUMBA_AVAILABLE:
@@ -274,11 +294,12 @@ class _BaseMartini:
         #   - skycoords         (N, 6)
         #   - spectralcoords    (N, 1)
         #   - pixcoords         (N, 3)
-        #   Total 19 * N * 8B (64-bit floats)
+        #   - specsys_velocities (N, 1)
+        #   Total 20 * N * 8B (64-bit floats)
         self.baseline_mem_estimate = (
             np.prod(self._datacube.datacube_shape)
             * np.dtype(self._datacube.cube_dtype).itemsize
-            + 19 * self.source.npart * 8
+            + 20 * self.source.npart * 8
         ) / 1024**3  # GB
 
         if self.beam is not None:
@@ -339,8 +360,11 @@ class _BaseMartini:
                 f" mass of {self.source.mHI_g.sum() << U.Msun:.2e}.",
                 quiet=self.quiet,
             )
-            spectrum_half_width = self.spectral_model.half_width(self.source) / np.max(
+            channel_width = np.max(
                 np.abs(np.diff(self._datacube.velocity_channel_edges))
+            )
+            spectrum_half_width = (
+                self.spectral_model.half_width(self.source) / channel_width
             )
             # Pixel (or cell) centres are at integer coordinates, so the region spans
             # -0.5 to n - 0.5 along each axis. Keep any particle with a kernel that could
@@ -364,11 +388,23 @@ class _BaseMartini:
                 if spatial
                 else tuple()
             )
+            # Particles with spectra further than 4 half-widths from the bandpass are
+            # rejected, or further than the extent of the interval where the spectra are
+            # non-zero, if the spectral model declares one:
+            interval_extent = (
+                self.spectral_model._source_interval_extent(self.source, self._datacube)
+                if spectral
+                else None
+            )
+            spectral_extent = (
+                4 * spectrum_half_width
+                if interval_extent is None
+                else (interval_extent / channel_width).to(U.dimensionless_unscaled)
+            )
             spectral_reject_conditions = (
                 (
-                    self.source.pixcoords[2] + 4 * spectrum_half_width * U.pix
-                    < 0 * U.pix,
-                    self.source.pixcoords[2] - 4 * spectrum_half_width * U.pix
+                    self.source.pixcoords[2] + spectral_extent * U.pix < 0 * U.pix,
+                    self.source.pixcoords[2] - spectral_extent * U.pix
                     > self._datacube.n_channels * U.pix,
                 )
                 if spectral
@@ -472,7 +508,7 @@ class _BaseMartini:
 
     def _insert_weighted_spectra(
         self,
-        spectra: np.ndarray,
+        spectra: _FlatSpectra,
         gs: FindGridIntersectionsResult,
         segment: slice,
         kernel_arrays: tuple[
@@ -487,8 +523,8 @@ class _BaseMartini:
 
         Parameters
         ----------
-        spectra : ~numpy.ndarray
-            The spectra of the particles in the batch, as a raw array.
+        spectra : ~martini.spectral_models._FlatSpectra
+            The spectra of the particles in the batch, over their channel intervals.
 
         gs : ~martini._grid_search.FindGridIntersectionsResult
             The particle-pixel overlaps of the particles in the batch.
@@ -519,7 +555,10 @@ class _BaseMartini:
                 warnings.simplefilter("ignore", NumbaExperimentalFeatureWarning)
             _insert_weighted_spectra_loop(
                 cube_view,
-                spectra,
+                spectra.values.view(np.ndarray),
+                spectra.first,
+                spectra.length,
+                spectra.offset,
                 gs.intersections,
                 gs.cell_indices,
                 gs.strides,
@@ -536,7 +575,7 @@ class _BaseMartini:
 
     def _weighted_sum_and_insert_in_cube(
         self,
-        spectra: np.ndarray,
+        spectra: _FlatSpectra,
         weights: np.ndarray,
         flat_cube_indices: np.ndarray,
         strides: np.ndarray,
@@ -558,9 +597,9 @@ class _BaseMartini:
 
         Parameters
         ----------
-        spectra : ~numpy.ndarray
-            The array of spectra, one row per particle, as a raw array (can be a view of
-            :class:`~astropy.units.Quantity`).
+        spectra : ~martini.spectral_models._FlatSpectra
+            The spectra of the particles over their channel intervals (the values are used
+            as a raw array).
 
         weights : ~numpy.ndarray
             The 1D array of weights, one per particle-pixel match, grouped by pixel, as
@@ -600,7 +639,9 @@ class _BaseMartini:
             else self._datacube._array.value
         )
         dec_dim = cube_view.shape[1]
+        n_channels = cube_view.shape[2]
         total_elements = len(flat_cube_indices)
+        values = spectra.values.view(np.ndarray)
 
         if ncpu != 1:
             warn("Parallelization not available without 'numba'.", RuntimeWarning)
@@ -617,14 +658,22 @@ class _BaseMartini:
             dec_index = flat_index % dec_dim
 
             j_slice = slice(start_j, end_j)
-            w_sub = weights[j_slice, np.newaxis]
-            spec_sub = spectra[intersections[j_slice], :]
-
-            cube_view[ra_index, dec_index, :] += np.sum(w_sub * spec_sub, axis=0)
+            particles = intersections[j_slice]
+            # the spectrum elements of the particles overlapping this pixel:
+            rows, channels, entries = spectra.elements(particles)
+            cube_view[ra_index, dec_index, :] += np.bincount(
+                channels,
+                weights=weights[j_slice][rows] * values[entries],
+                minlength=n_channels,
+            )
         return ncpu
 
     def _insertion_mem_estimate(
-        self, px_hits: np.ndarray, sm_ranges: np.ndarray, weight_and_insert: bool
+        self,
+        px_hits: np.ndarray,
+        sm_ranges: np.ndarray,
+        weight_and_insert: bool,
+        spectrum_lengths: np.ndarray | int,
     ) -> tuple[np.ndarray, float]:
         """
         Estimate the memory needed to insert the source in the cube.
@@ -641,10 +690,12 @@ class _BaseMartini:
             function, but is not wildly different. The ``WendlandC2`` kernel uses ~17
             for instance, but is among the most efficient. Allow for 24 chunks.
 
-        - Per particle, the spectrum ``(n_channels * s)`` and an entry in the list of
+        - Per particle, the spectrum over its channel interval (``spectrum_lengths * s``)
+          and its offset in the concatenated spectra (8B), and an entry in the list of
           candidate particles for each pixel row that it may overlap (4B).
         - Per batch of particles, a fixed overhead of up to 24B per pixel (pixels with
-          overlaps and the corresponding ranges of overlaps).
+          overlaps and the corresponding ranges of overlaps). This also includes, for all
+          particles regardless of batching, the channel intervals (16B per particle).
 
         Parameters
         ----------
@@ -657,6 +708,10 @@ class _BaseMartini:
         weight_and_insert : bool
             ``True`` if kernel weights are evaluated on the fly while inserting spectra
             (so not stored).
+
+        spectrum_lengths : ~numpy.ndarray or int
+            Number of channels in the channel interval of the spectrum of each particle
+            (or of all particles).
 
         Returns
         -------
@@ -671,10 +726,13 @@ class _BaseMartini:
         nx = self._datacube.datacube_shape[0]
         mem_estimate = (
             px_hits * mem_per_hit
-            + self._datacube.n_channels * spec_itemsize
+            + spectrum_lengths * spec_itemsize
+            + 8
             + 4 * np.minimum(2 * sm_ranges + 3, nx)
         ) / 1024**3  # GB
-        segment_overhead_mem_estimate = 24 * self._datacube.current_n_px / 1024**3  # GB
+        segment_overhead_mem_estimate = (
+            24 * self._datacube.current_n_px + 16 * self.source.npart
+        ) / 1024**3  # GB
         return mem_estimate, segment_overhead_mem_estimate
 
     def _insert_source_in_cube(
@@ -779,8 +837,18 @@ class _BaseMartini:
             ) as step:
                 px_hits = self._count_px_hits(clipped_sm_ranges, ncpu)
                 step.end = f"Counted {np.sum(px_hits)} particle-pixel overlaps"
+            source_intervals = self.spectral_model._source_channel_intervals(
+                self.source, self._datacube
+            )
+            first, count = (
+                source_intervals
+                if source_intervals is not None
+                else self.spectral_model._channel_intervals(
+                    None, self._datacube.velocity_channel_edges, self.source.npart
+                )
+            )
             mem_estimate, segment_overhead_mem_estimate = self._insertion_mem_estimate(
-                px_hits, clipped_sm_ranges, weight_and_insert
+                px_hits, clipped_sm_ranges, weight_and_insert, count
             )
             single_batch_peak_mem_estimate = (
                 np.sum(mem_estimate)
@@ -857,7 +925,11 @@ class _BaseMartini:
                         quiet=quiet,
                     ) as step:
                         spectra = self.spectral_model._eval_spectra(
-                            self.source, self._datacube, ncpu=ncpu, mask=segment
+                            self.source,
+                            self._datacube,
+                            ncpu=ncpu,
+                            mask=segment,
+                            channel_intervals=(first[segment], count[segment]),
                         )
                         step.annotation = f"on {ncpu} cores"
                     with log.step(
@@ -871,19 +943,20 @@ class _BaseMartini:
                         if weight_and_insert:
                             assert kernel_arrays is not None
                             assert (
-                                self._datacube.current_units == spectra.unit * U.pix**-2
+                                self._datacube.current_units
+                                == spectra.values.unit * U.pix**-2
                             )
                             self._insert_weighted_spectra(
-                                spectra.value, gs, segment, kernel_arrays, ncpu
+                                spectra, gs, segment, kernel_arrays, ncpu
                             )
                             insert_used_ncpu = ncpu
                         else:
                             assert (
                                 self._datacube.current_units
-                                == spectra.unit * weights.unit
+                                == spectra.values.unit * weights.unit
                             )
                             insert_used_ncpu = self._weighted_sum_and_insert_in_cube(
-                                spectra.value,
+                                spectra,
                                 weights.value,
                                 gs.cell_indices,
                                 gs.strides,

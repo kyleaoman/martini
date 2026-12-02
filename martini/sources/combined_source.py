@@ -142,6 +142,7 @@ class CombinedSource(SPHSource):
     _spectralcoords: SpectralCoord | None
     _pixcoords: U.Quantity[U.pix] | None
     _los_distance_pixcoords: U.Quantity[U.pix] | None
+    _specsys_velocities: U.Quantity[U.km / U.s] | None
 
     def __init__(self, sources: list[SPHSource]) -> None:
         self._distance = None
@@ -152,6 +153,7 @@ class CombinedSource(SPHSource):
         self._spectralcoords = None
         self._pixcoords = None
         self._los_distance_pixcoords = None
+        self._specsys_velocities = None
         for source in sources:
             if not isinstance(source, SPHSource):
                 raise ValueError(
@@ -238,6 +240,9 @@ class CombinedSource(SPHSource):
                     for source in self.sources
                 ]
             )
+        )
+        self.specsys_velocities = np.concatenate(
+            [np.atleast_1d(source.specsys_velocities) for source in self.sources]
         )
 
     def _source_slices(self) -> list[slice]:
@@ -786,6 +791,41 @@ class CombinedSource(SPHSource):
             s.los_distance_pixcoords = None if value is None else value[source_slice]
         self._los_distance_pixcoords = value
 
+    @property
+    def specsys_velocities(self) -> U.Quantity[U.km / U.s] | None:
+        """
+        Get the combined velocities in the datacube's specsys from all combined sources.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of velocity. Line-of-sight
+            velocities in the spectral reference frame of the datacube (radio
+            convention). ``None`` if these have not been initialized for the combined
+            sources.
+        """
+        return self._specsys_velocities
+
+    @specsys_velocities.setter
+    def specsys_velocities(self, value: U.Quantity[U.km / U.s] | None) -> None:
+        """
+        Set the particle velocities in the datacube's specsys.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of velocity. Line-of-sight
+            velocities in the spectral reference frame of the datacube (radio
+            convention). Each of the ``self.sources`` is assigned a view of its part of
+            the values, in order, in addition to setting ``self._specsys_velocities``.
+            If ``None``, all are set to ``None``.
+        """
+        if value is not None and value.size != self.npart:
+            raise ValueError("Wrong number of elements for specsys_velocities.")
+        for s, source_slice in zip(self.sources, self._source_slices()):
+            s.specsys_velocities = None if value is None else value[source_slice]
+        self._specsys_velocities = value
+
     def apply_mask(self, mask: np.ndarray) -> None:
         """
         Remove particles from source arrays according to a mask.
@@ -814,6 +854,8 @@ class CombinedSource(SPHSource):
             self.pixcoords = self._pixcoords[:, mask]
         if self._los_distance_pixcoords is not None:
             self.los_distance_pixcoords = self._los_distance_pixcoords[mask]
+        if self._specsys_velocities is not None:
+            self.specsys_velocities = self._specsys_velocities[mask]
 
     def rotate(
         self,

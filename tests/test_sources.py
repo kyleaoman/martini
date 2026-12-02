@@ -581,11 +581,13 @@ class TestSPHSource:
         s._init_pixcoords(dc_zeros, n_px_los=8)
         pixcoords_before = s.pixcoords
         los_distance_pixcoords_before = s.los_distance_pixcoords
+        specsys_velocities_before = s.specsys_velocities
         mask = np.zeros(s.npart, dtype=bool)
         mask[::3] = True
         s.apply_mask(mask)
         assert U.allclose(s.pixcoords, pixcoords_before[:, mask])
         assert U.allclose(s.los_distance_pixcoords, los_distance_pixcoords_before[mask])
+        assert U.allclose(s.specsys_velocities, specsys_velocities_before[mask])
 
     def test_apply_mask_spectralcoords(self, s, dc_zeros):
         """Check that spectral coordinates and their target are masked consistently."""
@@ -622,6 +624,7 @@ class TestSPHSource:
         assert s.spectralcoords.target.shape == (0,)
         assert s.pixcoords.shape == (3, 0)
         assert s.los_distance_pixcoords.shape == (0,)
+        assert s.specsys_velocities.shape == (0,)
         for field in ("mHI_g", "T_g", "hsm_g"):
             value = getattr(s, field)
             assert value.isscalar or value.shape == (0,)
@@ -1376,6 +1379,7 @@ class TestCombinedSource:
         assert combined_source._spectralcoords is not None
         assert combined_source._pixcoords is not None
         assert combined_source._los_distance_pixcoords is not None
+        assert combined_source._specsys_velocities is not None
         combined_source.apply_mask(mask)
         assert combined_source.npart == initial_npart // 2
         assert combined_source.T_g.size == initial_npart // 2
@@ -1386,6 +1390,7 @@ class TestCombinedSource:
         assert combined_source.spectralcoords.size == initial_npart // 2
         assert combined_source.pixcoords.shape[1] == initial_npart // 2
         assert combined_source.los_distance_pixcoords.size == initial_npart // 2
+        assert combined_source.specsys_velocities.size == initial_npart // 2
         for i in range(2):
             assert combined_source.sources[i].T_g.size == initial_npart_s[i] // 2
             assert combined_source.sources[i].mHI_g.size == initial_npart_s[i] // 2
@@ -1400,6 +1405,10 @@ class TestCombinedSource:
             )
             assert (
                 combined_source.sources[i].pixcoords.shape[1] == initial_npart_s[i] // 2
+            )
+            assert (
+                combined_source.sources[i].specsys_velocities.size
+                == initial_npart_s[i] // 2
             )
 
     def test_mask_selects_particles(self, combined_source):
@@ -1432,6 +1441,25 @@ class TestCombinedSource:
         mask[::2] = False
         combined_source.apply_mask(mask)
         assert combined_source.los_distance_pixcoords.shape == (combined_source.npart,)
+
+    def test_specsys_velocities(self, combined_source, dc_zeros):
+        """Check that velocities in the datacube's specsys are combined from sources."""
+        assert combined_source.specsys_velocities is None
+        combined_source._init_skycoords()
+        combined_source._init_pixcoords(dc_zeros)
+        assert combined_source.specsys_velocities.shape == (combined_source.npart,)
+        assert U.allclose(
+            combined_source.specsys_velocities,
+            np.concatenate(
+                [source.specsys_velocities for source in combined_source.sources]
+            ),
+        )
+        with pytest.raises(ValueError, match="Wrong number of elements"):
+            combined_source.specsys_velocities = combined_source.specsys_velocities[1:]
+        combined_source.specsys_velocities = None
+        assert all(
+            source.specsys_velocities is None for source in combined_source.sources
+        )
 
     def test_reinit_coords(self, combined_source, dc_zeros):
         """Check that re-initialized coordinates are combined from the sources again."""
@@ -1492,6 +1520,9 @@ class TestCombinedSource:
             assert np.shares_memory(combined_source.pixcoords, source.pixcoords)
             assert np.shares_memory(
                 combined_source.los_distance_pixcoords, source.los_distance_pixcoords
+            )
+            assert np.shares_memory(
+                combined_source.specsys_velocities, source.specsys_velocities
             )
             assert np.shares_memory(
                 combined_source.skycoords.data.lon, source.skycoords.data.lon

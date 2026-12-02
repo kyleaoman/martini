@@ -15,7 +15,7 @@ from martini.datacube import DataCube, HIfreq
 from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
 from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
-from martini.spectral_models import GaussianSpectrum
+from martini.spectral_models import GaussianSpectrum, _FlatSpectra
 from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel
 
 if TYPE_CHECKING:
@@ -319,6 +319,35 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
     return n, npart, m._datacube._array
 
 
+def _dense_spectra(
+    spectra: _FlatSpectra, n_channels: int
+) -> tuple[U.Quantity, np.ndarray]:
+    """
+    Lay out flat spectra as a dense array, and mark the elements in the channel intervals.
+
+    Parameters
+    ----------
+    spectra : ~martini.spectral_models._FlatSpectra
+        The flat spectra.
+
+    n_channels : int
+        The number of channels.
+
+    Returns
+    -------
+    tuple
+        The spectra, shape ``(n_rows, n_channels)``, zero outside the channel intervals,
+        and a boolean mask of the elements in the channel intervals.
+    """
+    n_rows = spectra.length.size
+    rows, channels, _ = spectra.elements(np.arange(n_rows))
+    dense = np.zeros((n_rows, n_channels))
+    dense[rows, channels] = spectra.values.value
+    in_interval = np.zeros((n_rows, n_channels), dtype=bool)
+    in_interval[rows, channels] = True
+    return dense * spectra.values.unit, in_interval
+
+
 def _zeros_datacube(stokes_axis: bool = False, freq_channels: bool = False) -> DataCube:
     """
     Make the zeroed :class:`~martini.datacube.DataCube` of the ``dc_zeros`` fixtures.
@@ -482,6 +511,22 @@ def m(request: FixtureRequest) -> Generator[Martini, None, None]:
     m.add_noise()
     m.convolve_beam()
     yield m
+
+
+@pytest.fixture(scope="session")
+def dense_spectra() -> Callable[[_FlatSpectra, int], tuple[U.Quantity, np.ndarray]]:
+    """
+    Provide a function to lay out flat spectra as a dense array.
+
+    Returns
+    -------
+    Callable
+        Takes the flat spectra and the number of channels, and returns the spectra,
+        shape ``(n_rows, n_channels)``, zero outside the channel intervals, and a
+        boolean mask of the elements in the channel intervals (see
+        :func:`_dense_spectra`).
+    """
+    return _dense_spectra
 
 
 @pytest.fixture(scope="function")

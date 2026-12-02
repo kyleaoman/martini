@@ -4,8 +4,14 @@ import pytest
 import numpy as np
 from types import SimpleNamespace
 from martini.datacube import DataCube
-from martini.spectral_models import GaussianSpectrum, DiracDeltaSpectrum
+from martini.spectral_models import (
+    GaussianSpectrum,
+    DiracDeltaSpectrum,
+    _BaseSpectrum,
+    _FlatSpectra,
+)
 from astropy import units as U
+from scipy.special import erf
 
 spectral_models = GaussianSpectrum, DiracDeltaSpectrum
 
@@ -41,11 +47,12 @@ class TestGaussianSpectrum:
             channel_width=channel_width,
             spectral_centre=spectral_centre,
         )
+        source._init_pixcoords(datacube)
         spectra = spectral_model._eval_spectra(source, datacube)
         expected_flux = (
             source.mHI_g[0] / 2.36e5 * U.Jy * U.km * U.s**-1 / U.Msun
         )  # D=1Mpc
-        flux = spectra[0].sum() * velocity_channel_width
+        flux = spectra.values.sum() * velocity_channel_width
         assert U.isclose(flux, expected_flux, rtol=1.0e-5)
 
     def test_half_width_constant(self, single_particle_source):
@@ -194,11 +201,12 @@ class TestDiracDeltaSpectrum:
             channel_width=channel_width,
             spectral_centre=spectral_centre,
         )
+        source._init_pixcoords(datacube)
         spectra = spectral_model._eval_spectra(source, datacube)
         expected_flux = (
             source.mHI_g[0] / 2.36e5 * U.Jy * U.km * U.s**-1 / U.Msun
         )  # D=1Mpc
-        flux = spectra[0].sum() * velocity_channel_width
+        flux = spectra.values.sum() * velocity_channel_width
         assert U.isclose(flux, expected_flux, rtol=1.0e-5)
 
     def test_half_width(self, single_particle_source):
@@ -260,9 +268,10 @@ def test_spectrum_precision(SpectralModel, dtype, single_particle_source):
         channel_width=4.0 * U.km / U.s,
         spectral_centre=source.vsys,
     )
+    source._init_pixcoords(datacube)
     spectra = spectral_model._eval_spectra(source, datacube)
-    assert spectra.sum() > 0
-    assert spectra.dtype == dtype
+    assert spectra.values.sum() > 0
+    assert spectra.values.dtype == dtype
 
 
 @pytest.mark.parametrize("SpectralModel", spectral_models)
@@ -286,8 +295,182 @@ def test_parallel_spectra(SpectralModel, cross_source):
         spectral_centre=source.vsys,
     )
     spectral_model._numba_enabled = False
+    source._init_pixcoords(datacube)
     serial_spectra = spectral_model._eval_spectra(source, datacube, ncpu=1)
-    assert serial_spectra.sum() > 0
+    assert serial_spectra.values.sum() > 0
     spectral_model._numba_enabled = True
     numba_spectra = spectral_model._eval_spectra(source, datacube, ncpu=1)
-    assert U.allclose(serial_spectra, numba_spectra)
+    for serial, numba in zip(serial_spectra, numba_spectra):
+        assert U.allclose(serial, numba)
+
+
+class _TopHatSpectrum(_BaseSpectrum):
+    """A custom spectral model that declares no interval, evaluated with numpy."""
+
+    def spectral_function(self, a, b, vmids, extra_data=None, ncpu=1):
+        """
+        Evaluate the overlap of each channel with a top hat 10 km/s wide.
+
+        Parameters
+        ----------
+        a : ~astropy.units.Quantity
+            Lower channel edges.
+
+        b : ~astropy.units.Quantity
+            Upper channel edges.
+
+        vmids : ~astropy.units.Quantity
+            Line centres.
+
+        extra_data : dict, optional
+            Unused.
+
+        ncpu : int, optional
+            Unused.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            The fraction of the top hat in each channel.
+        """
+        width = 10 * U.km / U.s
+        overlap = np.minimum(b, vmids + width / 2) - np.maximum(a, vmids - width / 2)
+        return (np.clip(overlap, 0 * width, None) / width).to(U.dimensionless_unscaled)
+
+    def half_width(self, source):
+        """
+        Get the half width of the top hat.
+
+        Parameters
+        ----------
+        source : ~martini.sources.sph_source.SPHSource
+            Unused.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            The half width.
+        """
+        return 5 * U.km / U.s
+
+
+class TestChannelIntervals:
+    """Test the evaluation of spectra over intervals of channels."""
+
+    @pytest.mark.parametrize("descending", (True, False))
+    def test_channel_intervals(self, descending):
+        """Check the channels overlapping intervals, including edge cases."""
+        edges = np.arange(10.0, 51.0, 10.0)  # 4 channels: [10, 20], ..., [40, 50]
+        if descending:
+            edges = edges[::-1]
+        lower = np.array([12, 20, 20, 0, 0, 60, 45, -5, 35]) * U.km / U.s
+        upper = np.array([18, 20, 31, 5, 100, 70, 45, 10, 55]) * U.km / U.s
+        # in increasing order of velocity, as (first channel, count):
+        expected = [
+            (0, 1),  # inside a channel
+            (0, 2),  # zero width on an edge: both neighbours
+            (0, 3),  # end point inside a channel
+            (0, 0),  # below the band
+            (0, 4),  # covers the band
+            (0, 0),  # above the band
+            (3, 1),  # zero width inside the last channel
+            (0, 1),  # touches the lowest edge
+            (2, 2),  # clipped at the top
+        ]
+        first, count = _BaseSpectrum._channel_intervals(
+            (lower, upper), edges * U.km / U.s, lower.size
+        )
+        for row, (expected_first, expected_count) in enumerate(expected):
+            assert count[row] == expected_count
+            if expected_count == 0:
+                continue
+            if descending:  # channel indices count down in velocity
+                expected_first = 4 - expected_first - expected_count
+            assert first[row] == expected_first
+
+    def test_channel_intervals_all(self):
+        """Check that no interval gives channel intervals covering all channels."""
+        first, count = _BaseSpectrum._channel_intervals(
+            None, np.arange(5.0) * U.km / U.s, 3
+        )
+        assert np.array_equal(first, np.zeros(3))
+        assert np.array_equal(count, np.full(3, 4))
+
+    @pytest.mark.parametrize("numba", (True, False))
+    @pytest.mark.parametrize(
+        ("spectral_model", "sigma"),
+        (
+            (GaussianSpectrum(truncate=None), "per row"),
+            (GaussianSpectrum(truncate=5.0), "per row"),
+            (GaussianSpectrum(truncate=5.0), "constant"),
+            (GaussianSpectrum(truncate=2.0), "per row"),
+            (DiracDeltaSpectrum(), None),
+            (_TopHatSpectrum(), None),
+        ),
+    )
+    def test_flat_spectra_match_dense(
+        self, spectral_model, sigma, numba, monkeypatch, dense_spectra
+    ):
+        """
+        Check that flat spectra are the dense spectra inside their channel intervals.
+
+        The values in the channel intervals are bitwise identical to the dense
+        evaluation. Outside the channel intervals the dense spectra are zero, or
+        negligible for a truncated Gaussian.
+        """
+        if numba:
+            pytest.importorskip("numba", reason="numba not available.")
+        monkeypatch.setattr(spectral_model, "_numba_enabled", numba)
+        rng = np.random.default_rng(0)
+        edges = np.linspace(260, 160, 51) * U.km / U.s  # descending, as in DataCube
+        vmids = rng.uniform(150, 270, (300, 1)) * U.km / U.s
+        vmids[:3, 0] = edges[[0, 10, 50]]  # on channel edges
+        extra_data = {}
+        if sigma == "per row":
+            extra_data["sigma"] = rng.uniform(1, 20, (300, 1)) * U.km / U.s
+        elif sigma == "constant":
+            extra_data["sigma"] = 7 * U.km / U.s
+        dense = spectral_model.spectral_function(
+            edges[np.newaxis, 1:], edges[np.newaxis, :-1], vmids, extra_data=extra_data
+        ).value
+        spectra = spectral_model._eval_flat_spectra(edges, vmids, extra_data)
+        assert isinstance(spectra, _FlatSpectra)
+        assert np.array_equal(spectra.offset[1:], np.cumsum(spectra.length))
+        flat, in_interval = dense_spectra(spectra, edges.size - 1)
+        assert np.array_equal(flat.value[in_interval], dense[in_interval])
+        truncate = getattr(spectral_model, "truncate", None)
+        if truncate is None:
+            assert not dense[~in_interval].any()
+        else:
+            # beyond truncate sigma, a Gaussian has a fraction erfc(t / sqrt(2)) / 2:
+            assert dense[~in_interval].max() < 0.5 * (1 - erf(truncate / np.sqrt(2)))
+            assert not in_interval.all()
+        if isinstance(spectral_model, DiracDeltaSpectrum):
+            # one channel, two on channel edges (none outside the band):
+            assert np.array_equal(spectra.length, dense.astype(bool).sum(axis=1))
+            assert spectra.length.max() == 2
+
+    @pytest.mark.parametrize("truncate", (0, -1.0))
+    def test_truncate_validation(self, truncate):
+        """Check that a truncation must be positive."""
+        with pytest.raises(ValueError, match="must be positive or None"):
+            GaussianSpectrum(truncate=truncate)
+
+    def test_truncated_flux(self, many_particle_source):
+        """Check that truncation at 5 sigma loses a negligible fraction of the flux."""
+        source = many_particle_source()
+        source._init_skycoords()
+        datacube = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            px_size=15 * U.arcsec,
+            n_channels=128,
+            channel_width=2 * U.km / U.s,
+            spectral_centre=source.vsys,
+        )
+        source._init_pixcoords(datacube)
+        full = GaussianSpectrum(truncate=None)._eval_spectra(source, datacube)
+        truncated = GaussianSpectrum()._eval_spectra(source, datacube)
+        assert truncated.values.size < full.values.size / 3
+        lost = 1 - truncated.values.sum() / full.values.sum()
+        assert 0 <= lost < 1e-6
