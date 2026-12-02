@@ -424,7 +424,9 @@ class SPHSource(object):
         spectralcoords_df_specsys = (
             self.spectralcoords.with_observer_stationary_relative_to(datacube.specsys)
         )
-        self.specsys_velocities = spectralcoords_df_specsys.to(U.km / U.s)
+        self.specsys_velocities = spectralcoords_df_specsys.to_value(U.km / U.s) * (
+            U.km / U.s
+        )
         # pixels indexed from 0 (not like in FITS!) for better use with numpy
         self.pixcoords = (
             np.vstack(
