@@ -504,16 +504,17 @@ class CellGrid:
         **interpolant_kwargs : dict
             Additional keyword arguments passed to the interpolant (e.g. ``ncpu``).
         """
-        if source.skycoords is None:
+        if source.specsys_velocities is None:
             raise RuntimeError(
-                "Initialize source skycoords before interpolating fields."
+                "Initialize source pixcoords before interpolating fields."
             )
         fields, extra_fields = interpolant.interpolate(
             positions=self.positions,
             smoothing_lengths=sph_kernel.sm_lengths,
             cell_grid=self,
             kernel=sph_kernel,
-            velocities=source.skycoords.radial_velocity,
+            # velocities in the datacube's specsys, like its velocity channels:
+            velocities=source.specsys_velocities,
             masses_HI=source.mHI_g,
             extra_fields={name: getattr(source, name) for name in source_fields},
             masses=source.mHI_g,  # mass goes here, crude approx for now

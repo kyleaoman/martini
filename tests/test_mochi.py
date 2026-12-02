@@ -12,6 +12,7 @@ from martini.sph_kernels import (
     _GaussianKernel,
 )
 import astropy.units as U
+from astropy.coordinates import ICRS
 from astropy import constants as C
 from martini.mochi.mochi import AdaptiveCellGrid, CellGrid
 from martini.mochi.cell_grid import _distinct_nbytes
@@ -2497,6 +2498,44 @@ class TestMochi:
             quiet=True,
         )
         return Mochi(source=source, datacube=datacube, **(kwargs | overrides))
+
+    @pytest.mark.parametrize(
+        "spectral_model", (DiracDeltaSpectrum(), GaussianSpectrum(sigma=2 * U.km / U.s))
+    )
+    def test_specsys_spectra_channels(self, single_particle_source, spectral_model):
+        """
+        Check that spectra are centred on the velocity in the datacube's specsys.
+
+        The datacube's spectral axis is centred on the systemic velocity in a different
+        specsys (Galactocentric) than the source (ICRS), so the particle (and the spectra
+        of the cells it covers) is offset from the centre by the velocity difference
+        between the frames.
+        """
+        source = single_particle_source()
+        datacube = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            n_channels=400,
+            channel_width=2 * U.km / U.s,
+            px_size=15 * U.arcsec,
+            spectral_centre=source.vsys,
+            ra=source.ra,
+            dec=source.dec,
+            coordinate_frame=ICRS(),
+            specsys="galactocentric",
+        )
+        m = self._make_mochi(source, datacube, spectral_model=spectral_model)
+        expected_channel = m.source.pixcoords[2, 0].to_value(U.pix)
+        # the frames differ by many channels, else this test is not sensitive:
+        assert np.abs(expected_channel - (datacube.n_channels - 1) / 2) > 10
+        m.insert_source_in_cube(progressbar=False)
+        spectrum = m.datacube._array.sum(axis=(0, 1)).to_value(m.datacube._array.unit)
+        assert spectrum.sum() > 0
+        if isinstance(spectral_model, DiracDeltaSpectrum):
+            assert np.flatnonzero(spectrum).tolist() == [round(expected_channel)]
+        else:
+            centroid = np.sum(spectrum * np.arange(spectrum.size)) / spectrum.sum()
+            assert np.isclose(centroid, expected_channel, rtol=0, atol=1e-3)
 
     @pytest.mark.parametrize(
         "shape", [(16, 16), (100, 100), (128, 96), (38, 250), (2, 50), (514, 514)]
