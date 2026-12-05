@@ -15,11 +15,10 @@ from astropy.coordinates import (
 )
 from martini.sources.sph_source import (
     SPHSource,
-    _ParticleData,
     _datacube_coordinates,
-    _select_particles,
     _spectralcoords_from,
 )
+from .._locking import _ParticleData, _select_particles
 from ..datacube import DataCube
 from ..L_coords import L_coords
 from scipy.spatial.transform import Rotation

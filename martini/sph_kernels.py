@@ -14,6 +14,7 @@ from martini.sources import SPHSource
 from martini.datacube import DataCube
 from martini._util import NUMBA_AVAILABLE
 from martini._logging import _ProgressLogger
+from martini._locking import _ParticleCarrier, _ParticleField
 
 if NUMBA_AVAILABLE:
     from numba import njit
@@ -255,7 +256,7 @@ def _compile_scalar_kernel(kernel: ScalarKernel) -> ScalarKernel:
     )(kernel)
 
 
-class _BaseSPHKernel(object):
+class _BaseSPHKernel(_ParticleCarrier):
     """
     Abstract base class for classes implementing SPH kernels to inherit from.
 
@@ -294,12 +295,37 @@ class _BaseSPHKernel(object):
     evaluated at or through the pixel or cell centre, except for the
     :class:`~martini.sph_kernels.DiracDeltaKernel` that deposits the contribution from the
     particle entirely in the pixel or cell containing it.
+
+    A kernel used by a :mod:`martini` object (for example
+    :class:`~martini.martini.Martini`) is locked while that object uses it: its
+    parameters cannot be changed. The smoothing lengths and ranges of the particles are
+    derived for that object, follow the pruning of the particles of the source, and are
+    discarded when the kernel is released.
     """
 
     __metaclass__ = ABCMeta
-    sm_lengths: U.Quantity[U.pix]
-    sm_ranges: U.Quantity[U.pix]
-    size_in_fwhm: float | list[float] | None
+    _lock_message_name = "SPH kernel"
+    # public attributes that define the kernel or the kernel of each particle:
+    _protected_attributes = frozenset(
+        (
+            "sm_lengths",
+            "sm_ranges",
+            "size_in_fwhm",
+            "_rescale",
+            "kernel_indices",
+            "kernels",
+            "truncate",
+            "norm",
+            "min_valid_size",
+        )
+    )
+    # smoothing lengths and ranges of the particles, derived for a source and datacube:
+    _derived_fields: tuple[str, ...] = ("_sm_lengths", "_sm_ranges")
+    sm_lengths = _ParticleField["U.Quantity[U.pix]"]()
+    sm_ranges = _ParticleField["U.Quantity[U.pix]"]()
+    _sm_lengths: U.Quantity[U.pix] | None = None
+    _sm_ranges: U.Quantity[U.pix] | None = None
+    size_in_fwhm: float | list[float] | np.ndarray | None
     _rescale: float | np.ndarray
     _scalar_kernel_integral: ScalarKernelIntegral | None = None
     _scalar_kernel: ScalarKernel | None = None
@@ -309,6 +335,18 @@ class _BaseSPHKernel(object):
     def __init__(self) -> None:
         self._rescale = 1.0
         return
+
+    @property
+    def _n_total(self) -> int:
+        """
+        Number of particles with stored smoothing lengths, including any pruned.
+
+        Returns
+        -------
+        int
+            The number of particles (``0`` if the smoothing lengths are not initialized).
+        """
+        return 0 if self._sm_lengths is None else int(self._sm_lengths.size)
 
     def _numba_params(self) -> tuple[float, float]:
         """
@@ -516,13 +554,15 @@ class _BaseSPHKernel(object):
         """
         Apply a mask to maskable attributes.
 
+        Not allowed while the kernel is locked (used by a :mod:`martini` object).
+
         Parameters
         ----------
         mask : ~numpy.ndarray
             Boolean mask to apply to any maskable attributes.
         """
-        self.sm_lengths = self.sm_lengths[mask]
-        self.sm_ranges = self.sm_ranges[mask]
+        self._check_unlocked(action="apply a mask to")
+        self._apply_particle_mask(mask)
 
         return
 
@@ -541,7 +581,9 @@ class _BaseSPHKernel(object):
         assert source.skycoords is not None, (
             "Initialize source skycoords before initializing smoothing lengths."
         )
-        self.sm_lengths = np.arctan(
+        if self._n_active is not None:
+            raise RuntimeError("Initialize smoothing lengths before pruning particles.")
+        self._sm_lengths = np.arctan(
             source.hsm_g
             / source.skycoords.transform_to(datacube.coordinate_frame).distance
         ).to(U.pix, U.pixel_scale(datacube.px_size / U.pix))
@@ -563,8 +605,9 @@ class _BaseSPHKernel(object):
         """
         if ndim not in (2, 3):
             raise ValueError(f"Kernel grid dimensionality must be 2 or 3, got {ndim}.")
+        assert self._sm_lengths is not None  # placate mypy
         # store as float: use case for np.inf in GlobalProfile:
-        self.sm_ranges = self.sm_lengths * self.size_in_fwhm
+        self._sm_ranges = self._sm_lengths * self.size_in_fwhm
 
         return
 
@@ -1970,7 +2013,19 @@ class _AdaptiveKernel(_BaseSPHKernel):
     """
 
     kernels: tuple[_BaseSPHKernel, ...]
-    kernel_indices: np.ndarray
+    # the kernel chosen for each particle, and its size and rescaling, are derived with
+    # the smoothing lengths:
+    _derived_fields = _BaseSPHKernel._derived_fields + (
+        "_kernel_indices",
+        "_size_in_fwhm",
+        "_rescale_values",
+    )
+    kernel_indices = _ParticleField["np.ndarray"]()
+    size_in_fwhm = _ParticleField["np.ndarray"]()
+    _rescale = _ParticleField["np.ndarray"](storage_name="_rescale_values")
+    _kernel_indices: np.ndarray | None = None
+    _size_in_fwhm: np.ndarray | None = None
+    _rescale_values: float | np.ndarray = 1.0
 
     def __init__(self, kernels: tuple[_BaseSPHKernel, ...]) -> None:
         self.kernels = kernels
@@ -1978,6 +2033,11 @@ class _AdaptiveKernel(_BaseSPHKernel):
         # self.size_in_fwhm initialized during Martini.__init__
         # self._rescale initialized during Martini.__init__
         return
+
+    def _release(self) -> None:
+        """Unlock the kernel and discard the kernels chosen for the particles."""
+        super()._release()
+        self._rescale_values = 1.0
 
     def _init_sm_lengths(self, source: SPHSource, datacube: DataCube) -> None:
         """
@@ -1992,25 +2052,28 @@ class _AdaptiveKernel(_BaseSPHKernel):
             The datacube providing the pixel scale.
         """
         super()._init_sm_lengths(source=source, datacube=datacube)
-        self.kernel_indices = -1 * np.ones(source.mHI_g.shape, dtype=int)
+        assert self._sm_lengths is not None  # placate mypy
+        kernel_indices = -1 * np.ones(self._sm_lengths.shape, dtype=int)
         for ik, K in enumerate(self.kernels):
             # if valid and not already assigned an earlier kernel, assign
-            self.kernel_indices[
+            kernel_indices[
                 np.logical_and(
-                    self.kernel_indices == -1,
-                    K._validate(self.sm_lengths * K._rescale, noraise=True, quiet=True),
+                    kernel_indices == -1,
+                    K._validate(
+                        self._sm_lengths * K._rescale, noraise=True, quiet=True
+                    ),
                 )
             ] = ik
+        self._kernel_indices = kernel_indices
         _sizes_in_fwhm = np.array([K.size_in_fwhm for K in self.kernels])
-        self.size_in_fwhm = _sizes_in_fwhm[self.kernel_indices]
+        self._size_in_fwhm = _sizes_in_fwhm[kernel_indices]
         # ensure default is 0th entry
-        assert isinstance(self.size_in_fwhm, np.ndarray)
-        self.size_in_fwhm[self.kernel_indices == -1] = _sizes_in_fwhm[0]
+        self._size_in_fwhm[kernel_indices == -1] = _sizes_in_fwhm[0]
         _rescales = np.array([K._rescale for K in self.kernels])
-        self._rescale = _rescales[self.kernel_indices]
+        rescale_values = _rescales[kernel_indices]
         # ensure default is 0th entry
-        assert isinstance(self._rescale, np.ndarray)
-        self._rescale[self.kernel_indices == -1] = _rescales[0]
+        rescale_values[kernel_indices == -1] = _rescales[0]
+        self._rescale_values = rescale_values
 
         return
 
@@ -2027,10 +2090,13 @@ class _AdaptiveKernel(_BaseSPHKernel):
             are evaluated over 3D cells using the preferred (first) kernel for all
             particles, so the ranges are those of the preferred kernel.
         """
+        if ndim not in (2, 3):
+            raise ValueError(f"Kernel grid dimensionality must be 2 or 3, got {ndim}.")
+        assert self._sm_lengths is not None  # placate mypy
         if ndim == 3:
-            self.sm_ranges = self.sm_lengths * self.kernels[0].size_in_fwhm
+            self._sm_ranges = self._sm_lengths * self.kernels[0].size_in_fwhm
         else:
-            super()._init_sm_ranges(ndim=ndim)
+            self._sm_ranges = self._sm_lengths * self._size_in_fwhm
 
         return
 
@@ -2099,24 +2165,6 @@ class _AdaptiveKernel(_BaseSPHKernel):
             np.array([preferred._numba_params()], dtype=np.float64),
             h,
         )
-
-    def _apply_mask(self, mask: np.ndarray) -> None:
-        """
-        Apply a mask to maskable attributes.
-
-        Parameters
-        ----------
-        mask : ~numpy.ndarray
-            Boolean mask to apply to any maskable attributes.
-        """
-        assert isinstance(self.size_in_fwhm, np.ndarray)
-        self.size_in_fwhm = self.size_in_fwhm[mask]
-        assert isinstance(self._rescale, np.ndarray)
-        self._rescale = self._rescale[mask]
-        self.kernel_indices = self.kernel_indices[mask]
-        super()._apply_mask(mask)
-
-        return
 
     def eval_kernel(
         self, r: np.ndarray | U.Quantity[U.arcsec], h: np.ndarray | U.Quantity[U.arcsec]

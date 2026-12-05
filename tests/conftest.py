@@ -16,7 +16,7 @@ from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
 from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from martini.spectral_models import GaussianSpectrum, _FlatSpectra
-from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel
+from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel, _BaseSPHKernel
 
 if TYPE_CHECKING:
     from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
@@ -319,6 +319,33 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
     return n, npart, m._datacube._array
 
 
+def _initialized_kernel(
+    kernel: _BaseSPHKernel, source: SPHSource, datacube: DataCube
+) -> _BaseSPHKernel:
+    """
+    Initialize the smoothing lengths and ranges of a kernel for a source and datacube.
+
+    Parameters
+    ----------
+    kernel : ~martini.sph_kernels._BaseSPHKernel
+        The kernel.
+
+    source : ~martini.sources.sph_source.SPHSource
+        The source, with sky coordinates initialized.
+
+    datacube : ~martini.datacube.DataCube
+        The datacube.
+
+    Returns
+    -------
+    ~martini.sph_kernels._BaseSPHKernel
+        The same kernel.
+    """
+    kernel._init_sm_lengths(source=source, datacube=datacube)
+    kernel._init_sm_ranges(ndim=2)
+    return kernel
+
+
 def _dense_spectra(
     spectra: _FlatSpectra, n_channels: int
 ) -> tuple[U.Quantity, np.ndarray]:
@@ -511,6 +538,23 @@ def m(request: FixtureRequest) -> Generator[Martini, None, None]:
     m.add_noise()
     m.convolve_beam()
     yield m
+
+
+@pytest.fixture(scope="session")
+def initialized_kernel() -> Callable[
+    [_BaseSPHKernel, SPHSource, DataCube], _BaseSPHKernel
+]:
+    """
+    Provide a function to initialize a kernel for a source and datacube.
+
+    Returns
+    -------
+    Callable
+        Takes the kernel, the source (with sky coordinates initialized) and the datacube,
+        initializes the smoothing lengths and ranges (for a 2D grid) of the kernel and
+        returns it (see :func:`_initialized_kernel`).
+    """
+    return _initialized_kernel
 
 
 @pytest.fixture(scope="session")

@@ -4,11 +4,10 @@ Provides the generic :class:`~martini.sources.sph_source.SPHSource` class.
 Enables working with any SPH or similar simulation as input.
 """
 
-import weakref
 from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Generic, TypeVar, Union, cast
+from typing import TYPE_CHECKING
 from astropy.coordinates import (
     BaseRADecFrame,
     CartesianRepresentation,
@@ -27,6 +26,10 @@ from ._extra_cartesian_transforms import (
     affine_transform_d,
 )
 from .._util import HIfreq
+from .._locking import (
+    _ParticleCarrier,
+    _ParticleField,
+)
 from ..datacube import DataCube
 from ..L_coords import L_coords
 
@@ -44,178 +47,6 @@ setattr(CartesianDifferential, "affine_transform", affine_transform_d)
 
 class EmptySourceWarning(UserWarning):
     """Warn that a source has no particles."""
-
-
-def _index_spectralcoord(
-    spectralcoord: SpectralCoord, index: slice | np.ndarray
-) -> SpectralCoord:
-    """
-    Index a :class:`~astropy.coordinates.SpectralCoord` and its target consistently.
-
-    Indexing a :class:`~astropy.coordinates.SpectralCoord` does not index its target, so
-    that evaluating e.g. its radial velocity fails.
-
-    Parameters
-    ----------
-    spectralcoord : ~astropy.coordinates.SpectralCoord
-        The spectral coordinates to index.
-
-    index : slice or ~numpy.ndarray
-        The index (e.g. a :class:`slice`, giving a view, or a boolean mask).
-
-    Returns
-    -------
-    ~astropy.coordinates.SpectralCoord
-        The indexed spectral coordinates.
-    """
-    # Construct directly instead of using ``SpectralCoord.replicate``: that falls back to
-    # the original target if the new one is empty (it checks truthiness, and an empty
-    # ``SkyCoord`` is falsy), leaving a mismatched target when indexing selects nothing.
-    # https://github.com/astropy/astropy/issues/20970
-    return SpectralCoord(
-        spectralcoord.quantity[index],
-        observer=spectralcoord.observer,
-        target=spectralcoord.target[index],
-        doppler_convention=spectralcoord.doppler_convention,
-        doppler_rest=spectralcoord.doppler_rest,
-        copy=False,
-    )
-
-
-# The types of the per-particle fields of a source (``None`` if not set).
-_ParticleData = Union[
-    U.Quantity, CartesianRepresentation, SkyCoord, SpectralCoord, np.ndarray, None
-]
-_FieldType = TypeVar("_FieldType")
-
-
-def _select_particles(value: _ParticleData, index: slice | np.ndarray) -> _ParticleData:
-    """
-    Select particles from a per-particle field of a source.
-
-    Parameters
-    ----------
-    value : object
-        The field: a scalar or per-particle :class:`~astropy.units.Quantity`,
-        the pixel coordinates (particles along the second axis), a
-        :class:`~astropy.coordinates.CartesianRepresentation`,
-        :class:`~astropy.coordinates.SkyCoord` or
-        :class:`~astropy.coordinates.SpectralCoord`, a :class:`~numpy.ndarray`, or
-        ``None``.
-
-    index : slice or ~numpy.ndarray
-        The particles to select (a :class:`slice` gives a view).
-
-    Returns
-    -------
-    object
-        The selected particles of the field. ``None`` and scalars are returned unchanged.
-    """
-    if value is None:
-        return None
-    if isinstance(value, SpectralCoord):
-        return _index_spectralcoord(value, index)
-    if isinstance(value, U.Quantity) and value.isscalar:
-        return value
-    return value[..., index]
-
-
-class _ParticleField(Generic[_FieldType]):
-    """
-    A per-particle field of a source, exposing only its active particles.
-
-    The full field (all particles) is stored on the source under the name with a leading
-    underscore. Getting the field gives a view of the particles not removed by
-    :meth:`~martini.sources.sph_source.SPHSource._prune_particles`, which are kept at the
-    start of the stored arrays. Setting the field sets the full stored field.
-    """
-
-    name: str
-    _private_name: str
-
-    def __set_name__(self, owner: type, name: str) -> None:
-        """
-        Record the name of the field.
-
-        Parameters
-        ----------
-        owner : type
-            The class that the field belongs to.
-
-        name : str
-            The name of the field.
-        """
-        self.name = name
-        self._private_name = "_" + name
-
-    def __get__(
-        self, source: "SPHSource | None", owner: type | None = None
-    ) -> _FieldType:
-        """
-        Get the active particles of the field.
-
-        Parameters
-        ----------
-        source : ~martini.sources.sph_source.SPHSource or None
-            The source (``None`` if accessed on the class).
-
-        owner : type, optional
-            The class of the source.
-
-        Returns
-        -------
-        object
-            The field, a view of its active particles (or this descriptor if accessed
-            on the class).
-        """
-        if source is None:
-            return cast(_FieldType, self)
-        return cast(
-            _FieldType, source._active_view(getattr(source, self._private_name))
-        )
-
-    def __set__(self, source: "SPHSource", value: _FieldType) -> None:
-        """
-        Set the full field.
-
-        Parameters
-        ----------
-        source : ~martini.sources.sph_source.SPHSource
-            The source.
-
-        value : object
-            The field for all particles.
-        """
-        setattr(source, self._private_name, value)
-
-
-_PROTECTED_ATTRIBUTES = frozenset(
-    (
-        "T_g",
-        "mHI_g",
-        "hsm_g",
-        "coordinates_g",
-        "skycoords",
-        "spectralcoords",
-        "pixcoords",
-        "los_distance_pixcoords",
-        "specsys_velocities",
-        "ra",
-        "dec",
-        "distance",
-        "vpeculiar",
-        "vhubble",
-        "vsys",
-        "h",
-        "coordinate_frame",
-        "input_mass",
-    )
-)
-
-_LOCKED_HINT = (
-    "Create the object that uses the source in a ``with`` block (e.g. ``with "
-    "Martini(...) as m:``) so that the source is released at the end of the block."
-)
 
 
 def _spectralcoords_from(
@@ -345,7 +176,7 @@ _COORDINATE_TRANSFORM_UNITS = U.Mpc
 _VELOCITY_TRANSFORM_UNITS = U.km / U.s
 
 
-class SPHSource(object):
+class SPHSource(_ParticleCarrier):
     r"""
     Class abstracting HI emission sources consisting of SPH simulation particles.
 
@@ -452,6 +283,31 @@ class SPHSource(object):
     again (possibly in a different order).
     """
 
+    _lock_message_name = "source"
+    # public attributes that define the particles or where they are placed on the sky:
+    _protected_attributes = frozenset(
+        (
+            "T_g",
+            "mHI_g",
+            "hsm_g",
+            "coordinates_g",
+            "skycoords",
+            "spectralcoords",
+            "pixcoords",
+            "los_distance_pixcoords",
+            "specsys_velocities",
+            "ra",
+            "dec",
+            "distance",
+            "vpeculiar",
+            "vhubble",
+            "vsys",
+            "h",
+            "coordinate_frame",
+            "input_mass",
+        )
+    )
+
     T_g = _ParticleField["U.Quantity[U.K] | None"]()
     mHI_g = _ParticleField["U.Quantity[U.Msun]"]()
     hsm_g = _ParticleField["U.Quantity[U.kpc] | None"]()
@@ -482,8 +338,6 @@ class SPHSource(object):
     _pixcoords: U.Quantity[U.pix] | None
     _los_distance_pixcoords: U.Quantity[U.pix] | None
     _specsys_velocities: U.Quantity[U.km / U.s] | None
-    _owner: "weakref.ref[object] | None"
-    _n_active: int | None
     h: float
     ra: U.Quantity[U.deg]
     dec: U.Quantity[U.deg]
@@ -750,11 +604,7 @@ class SPHSource(object):
             empty source (that contributes nothing to a mock observation).
         """
         self._check_unlocked(action="apply a mask to")
-        mask = np.asarray(mask, dtype=bool)
-        if mask.size != self.npart:
-            raise ValueError("Mask must have same length as particle arrays.")
-        for name in self._base_fields + self._derived_fields:
-            setattr(self, name, _select_particles(getattr(self, name), mask))
+        self._apply_particle_mask(mask)
         return
 
     @property
@@ -770,7 +620,7 @@ class SPHSource(object):
         int
             The number of (remaining) particles.
         """
-        return self._n_total if self._n_active is None else self._n_active
+        return self._n_particles
 
     @property
     def _n_total(self) -> int:
@@ -783,205 +633,6 @@ class SPHSource(object):
             The number of stored particles.
         """
         return int(self._coordinates_g.size)
-
-    def _active_view(self, value: _ParticleData) -> _ParticleData:
-        """
-        Get the remaining (not pruned) particles of a stored per-particle field.
-
-        Parameters
-        ----------
-        value : object
-            The stored field (all particles).
-
-        Returns
-        -------
-        object
-            The field itself if no particles are pruned, otherwise a view of the
-            remaining particles, which are stored first in the arrays.
-        """
-        if self._n_active is None:
-            return value
-        return _select_particles(value, slice(0, self._n_active))
-
-    def __setattr__(self, name: str, value: object) -> None:
-        """
-        Set an attribute, unless it defines the particles and the source is locked.
-
-        Parameters
-        ----------
-        name : str
-            The name of the attribute.
-
-        value : object
-            The value to set.
-        """
-        if name in _PROTECTED_ATTRIBUTES and self.__dict__.get("_owner") is not None:
-            self._check_unlocked(action=f"set '{name}' of")
-        super().__setattr__(name, value)
-
-    @property
-    def _locked(self) -> bool:
-        """
-        Whether the source is locked (used by another object).
-
-        A source locked by another source (e.g. combined in a
-        :class:`~martini.sources.combined_source.CombinedSource`) is locked only while
-        that source is locked.
-
-        Returns
-        -------
-        bool
-            ``True`` if the object that locked the source still exists (and is locked
-            itself, if it is a source).
-        """
-        owner = None if self._owner is None else self._owner()
-        if owner is None:
-            return False
-        if isinstance(owner, SPHSource):
-            return owner._locked
-        return True
-
-    def _release_if_stale(self) -> None:
-        """
-        Release the source if the object that locked it no longer uses it.
-
-        This happens if that object was deleted (or, if it is a source, released)
-        without releasing this source.
-        """
-        if self._owner is None or self._locked:
-            return
-        owner = self._owner()
-        if isinstance(owner, SPHSource):
-            owner._release()  # also releases this source
-        else:
-            self._release()
-
-    def _check_unlocked(self, action: str) -> None:
-        """
-        Raise an error if the source is locked.
-
-        Parameters
-        ----------
-        action : str
-            Description of what was attempted, for the error message (e.g. ``"rotate"``).
-
-        Raises
-        ------
-        RuntimeError
-            If the source is locked.
-        """
-        self._release_if_stale()
-        if self._owner is not None:
-            raise RuntimeError(
-                f"Cannot {action} a source that is in use by a "
-                f"{type(self._owner()).__name__} object. {_LOCKED_HINT}"
-            )
-
-    def _lock(self, owner: object) -> None:
-        """
-        Lock the source for use by another object.
-
-        While locked, the particles of the source cannot be changed and particles can be
-        pruned (see :meth:`~martini.sources.sph_source.SPHSource._prune_particles`).
-
-        Parameters
-        ----------
-        owner : object
-            The object using the source. It is referenced weakly: if it is deleted
-            without releasing the source, the source is released the next time it is
-            locked or changed.
-
-        Raises
-        ------
-        RuntimeError
-            If the source is already locked by another object.
-        """
-        self._release_if_stale()
-        if self._owner is not None:
-            if self._owner() is owner:
-                return
-            raise RuntimeError(
-                f"This source is already in use by a {type(self._owner()).__name__} "
-                f"object. {_LOCKED_HINT}"
-            )
-        self._acquire()
-        self._owner = weakref.ref(owner)
-
-    def _acquire(self) -> None:
-        """Prepare the source to be locked (nothing to do for this class)."""
-        return
-
-    def _unlock(self, owner: object) -> None:
-        """
-        Release the source from use by an object.
-
-        All particles (including any pruned) are available again, possibly in a different
-        order than they were before the lock was acquired. Any derived coordinates are
-        discarded.
-
-        Parameters
-        ----------
-        owner : object
-            The object that locked the source.
-
-        Raises
-        ------
-        RuntimeError
-            If the source is not locked by ``owner``.
-        """
-        if self._owner is None or self._owner() is not owner:
-            raise RuntimeError("The source is not locked by this object.")
-        self._release()
-
-    def _release(self) -> None:
-        """Unlock the source, restore pruned particles and discard derived coordinates."""
-        self._owner = None
-        self._n_active = None
-        for name in self._derived_fields:
-            setattr(self, name, None)
-
-    def _prune_particles(self, mask: np.ndarray) -> None:
-        """
-        Set aside particles according to a mask: they are kept, but no longer used.
-
-        The remaining particles are moved (in their original order) to the start of the
-        stored arrays and the particle properties give only these. Pruned particles are
-        restored when the source is released (see
-        :meth:`~martini.sources.sph_source.SPHSource._unlock`).
-
-        Parameters
-        ----------
-        mask : ~numpy.ndarray
-            Boolean mask over the remaining particles. Particles corresponding to
-            ``False`` values are pruned.
-
-        Raises
-        ------
-        RuntimeError
-            If the source is not locked (use
-            :meth:`~martini.sources.sph_source.SPHSource.apply_mask` to remove particles
-            from an unlocked source).
-
-        ValueError
-            If the mask does not have one element per remaining particle.
-        """
-        if not self._locked:
-            raise RuntimeError(
-                "Only a locked source can be pruned, use apply_mask to remove particles."
-            )
-        mask = np.asarray(mask, dtype=bool)
-        if mask.size != self.npart:
-            raise ValueError("Mask must have same length as particle arrays.")
-        order = np.concatenate(
-            (
-                np.flatnonzero(mask),
-                np.flatnonzero(~mask),
-                np.arange(self.npart, self._n_total),
-            )
-        )
-        for name in self._base_fields + self._derived_fields:
-            setattr(self, name, _select_particles(getattr(self, name), order))
-        self._n_active = int(mask.sum())
 
     def _append_to_coordinate_affine_transform(
         self, affine_transform: np.ndarray
