@@ -13,9 +13,13 @@ from astropy.coordinates import (
     CartesianRepresentation,
     UnitSphericalRepresentation,
 )
-from martini.sources.sph_source import SPHSource, _index_spectralcoord
+from martini.sources.sph_source import (
+    SPHSource,
+    _datacube_coordinates,
+    _spectralcoords_from,
+)
+from .._locking import _ParticleData, _select_particles
 from ..datacube import DataCube
-from .._util import HIfreq
 from ..L_coords import L_coords
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING
@@ -132,28 +136,36 @@ class CombinedSource(SPHSource):
         m.insert_source_in_cube()
         m.convolve_beam()
         # can write to file as usual
+
+    Notes
+    -----
+    While the combined source is locked (used by a :mod:`martini` object), the sources
+    that it combines are locked too. The combined source then holds its own copy of the
+    combined particle properties, which are pruned (see
+    :class:`~martini.sources.sph_source.SPHSource`), while the combined sources are not
+    changed.
     """
+
+    # the order of the stored particles in the concatenation of the combined sources:
+    _derived_fields = SPHSource._derived_fields + ("_particle_index",)
 
     _distance: U.Quantity[U.Mpc] | None
     _ra: U.Quantity[U.deg] | None
     _dec: U.Quantity[U.deg] | None
     _vsys: U.Quantity[U.km / U.s] | None
-    _skycoords: SkyCoord | None
-    _spectralcoords: SpectralCoord | None
-    _pixcoords: U.Quantity[U.pix] | None
-    _los_distance_pixcoords: U.Quantity[U.pix] | None
-    _specsys_velocities: U.Quantity[U.km / U.s] | None
+    _has_storage: bool
+    _particle_index: np.ndarray | None
 
     def __init__(self, sources: list[SPHSource]) -> None:
+        self._owner = None
+        self._n_active = None
+        self._has_storage = False
         self._distance = None
         self._ra = None
         self._dec = None
         self._vsys = None
-        self._skycoords = None
-        self._spectralcoords = None
-        self._pixcoords = None
-        self._los_distance_pixcoords = None
-        self._specsys_velocities = None
+        for name in self._base_fields + self._derived_fields:
+            setattr(self, name, None)
         for source in sources:
             if not isinstance(source, SPHSource):
                 raise ValueError(
@@ -171,31 +183,136 @@ class CombinedSource(SPHSource):
             if source.coordinate_frame != self.coordinate_frame:
                 raise ValueError("All sources must have the same `coordinate_frame`.")
         self.sources = sources
-        self.npart = np.sum([source.npart for source in self.sources])
         self.input_mass = np.sum(
             U.Quantity([source.input_mass for source in self.sources])
         )
         return
 
-    def _init_skycoords(self, _reset: bool = True) -> None:
+    @property
+    def _n_total(self) -> int:
         """
-        Initialize the sky coordinates of the particles.
+        Number of stored particles, including any removed while locked.
 
-        This is delegated to each of the combined sources, then the coordinates are
-        combined. The combined coordinates are stored once, each source holds a view of
-        its part of them.
+        Returns
+        -------
+        int
+            The number of stored particles: those of the combined copy of the particle
+            properties while locked, otherwise those of the combined sources.
+        """
+        if self._has_storage:
+            return int(self._coordinates_g.size)
+        return int(np.sum([source.npart for source in self.sources]))
+
+    def _acquire(self) -> None:
+        """
+        Prepare the combined source to be locked.
+
+        The combined sources are locked by the combined source, and their particle
+        properties are combined into a copy held by the combined source.
+
+        Raises
+        ------
+        RuntimeError
+            If any of the combined sources is in use by another object.
+        """
+        locked: list[SPHSource] = []
+        try:
+            for source in self.sources:
+                source._lock(self)
+                locked.append(source)
+        except RuntimeError:
+            for source in locked:
+                source._release()
+            raise
+        combined = {
+            name: self._concatenate_field(name)
+            for name in ("T_g", "mHI_g", "hsm_g", "coordinates_g")
+        }
+        for name, value in combined.items():
+            setattr(self, "_" + name, value)
+        if self._particle_index is None:
+            self._particle_index = np.arange(self._coordinates_g.size)
+        self._has_storage = True
+
+    def _release(self) -> None:
+        """Unlock the combined source and the sources that it combines."""
+        super()._release()
+        if self._has_storage:
+            self._has_storage = False
+            for name in self._base_fields:
+                setattr(self, name, None)
+            for source in self.sources:
+                if source._owner is not None and source._owner() is self:
+                    source._release()
+
+    def _concatenate_field(self, name: str) -> _ParticleData:
+        """
+        Concatenate a per-particle field of the combined sources.
+
+        Scalar values (one value for all particles of a source) are repeated for each
+        particle of their source.
 
         Parameters
         ----------
-        _reset : bool
-            If ``True``, return particles to their original positions. Setting to
-            ``False`` is only intended for testing.
+        name : str
+            The name of the field (``"T_g"``, ``"mHI_g"``, ``"hsm_g"`` or
+            ``"coordinates_g"``).
+
+        Returns
+        -------
+        object
+            The concatenated field, or ``None`` if no combined source has the field.
+
+        Raises
+        ------
+        ValueError
+            If only some of the combined sources have the field.
         """
-        for source in self.sources:
-            source._init_skycoords(_reset=_reset)
-        skycoords = np.concatenate([source.skycoords for source in self.sources])
-        self.skycoords = skycoords
-        self.spectralcoords = self._combine_spectralcoords(skycoords)
+        values = [getattr(source, name) for source in self.sources]
+        if all(value is None for value in values):
+            return None
+        if any(value is None for value in values):
+            raise ValueError(f"Cannot combine sources where only some have {name}.")
+        if name == "coordinates_g":
+            return np.concatenate(values)
+        return np.concatenate(
+            [
+                np.broadcast_to(np.atleast_1d(value), (source.npart,), subok=True)
+                for value, source in zip(values, self.sources)
+            ]
+        )
+
+    def _particle_sources(self) -> np.ndarray:
+        """
+        Get the index of the combined source of each stored particle.
+
+        Returns
+        -------
+        ~numpy.ndarray
+            For each stored particle, the index of its source in ``self.sources``.
+        """
+        index = (
+            self._particle_index
+            if self._particle_index is not None
+            else np.arange(self._n_total)
+        )
+        ends = np.cumsum([source.npart for source in self.sources])
+        return np.searchsorted(ends, index, side="right")
+
+    def _init_skycoords(self) -> None:
+        """
+        Initialize the sky coordinates of the particles.
+
+        This is delegated to each of the combined sources (without changing them), then
+        the coordinates are combined and stored by the combined source.
+        """
+        skycoords = np.concatenate(
+            [source._sky_coordinates() for source in self.sources]
+        )
+        if self._particle_index is not None:
+            skycoords = skycoords[self._particle_index]
+        self._skycoords = skycoords
+        self._spectralcoords = _spectralcoords_from(skycoords, self.coordinate_frame)
 
     def _init_pixcoords(
         self,
@@ -206,9 +323,8 @@ class CombinedSource(SPHSource):
         """
         Initialize pixel coordinates of the particles.
 
-        This is delegated to each of the combined sources, then the coordinates are
-        combined. The combined coordinates are stored once, each source holds a view of
-        its part of them.
+        The line-of-sight distance coordinates of the particles of each combined source
+        are centred on the distance of that source.
 
         Parameters
         ----------
@@ -224,25 +340,22 @@ class CombinedSource(SPHSource):
             for RA and Dec and stored as ``self.los_distance_pixcoords``. The coordinate
             is logarithmic in distance, such that pixels are locally cubic.
         """
-        for source in self.sources:
-            source._init_pixcoords(
-                datacube=datacube,
-                origin=origin,
-                n_px_los=n_px_los,
-            )
-        self.pixcoords = np.hstack([source.pixcoords for source in self.sources])
-        self.los_distance_pixcoords = (
-            None
-            if n_px_los is None
-            else np.concatenate(
-                [
-                    np.atleast_1d(source.los_distance_pixcoords)
-                    for source in self.sources
-                ]
-            )
-        )
-        self.specsys_velocities = np.concatenate(
-            [np.atleast_1d(source.specsys_velocities) for source in self.sources]
+        if self._skycoords is None or self._spectralcoords is None:
+            raise RuntimeError("Call _init_skycoords before calling _init_pixcoords.")
+        reference_distances = U.Quantity([source.distance for source in self.sources])[
+            self._particle_sources()
+        ]
+        (
+            self._specsys_velocities,
+            self._pixcoords,
+            self._los_distance_pixcoords,
+        ) = _datacube_coordinates(
+            self._skycoords,
+            self._spectralcoords,
+            reference_distances,
+            datacube,
+            origin=origin,
+            n_px_los=n_px_los,
         )
 
     def _source_slices(self) -> list[slice]:
@@ -444,55 +557,97 @@ class CombinedSource(SPHSource):
         """
         import matplotlib.pyplot as plt
 
+        # the particles of each source to show: the remaining (not pruned) ones
+        edges = np.r_[0, np.cumsum([source.npart for source in self.sources])]
+        remaining = (
+            np.sort(self._particle_index[: self.npart])
+            if self._particle_index is not None
+            else np.arange(self.npart)
+        )
+        selections = [
+            remaining[(remaining >= start) & (remaining < end)] - start
+            for start, end in zip(edges[:-1], edges[1:])
+        ]
         # skip empty sources unless all sources are empty
         # guaranteed by __init__ to have at least one source
-        sources = [source for source in self.sources if source.npart > 0] or [
-            self.sources[0]
-        ]
-        figure = sources[0].preview(
-            max_points=max_points,
-            fig=fig,
-            lim=lim,
-            vlim=vlim,
-            point_scaling=point_scaling,
-            title=title,
-            save=None,
-        )
-        for source in sources[1:]:
-            source.preview(
+        shown = [
+            (source, selection)
+            for source, selection in zip(self.sources, selections)
+            if selection.size > 0
+        ] or [(self.sources[0], selections[0])]
+        figure = None
+        for source, selection in shown:
+            figure = source._preview(
                 max_points=max_points,
-                fig=figure,
+                fig=fig if figure is None else figure,
                 lim=lim,
                 vlim=vlim,
                 point_scaling=point_scaling,
                 title=title,
                 save=None,
+                particles=selection,
             )
         if save is not None:
             plt.savefig(save)
         return figure
 
-    @property
-    @U.quantity_input
-    def T_g(self) -> U.Quantity[U.K]:
+    def _combined_field(self, name: str) -> _ParticleData:
         """
-        Get the combined particle temperatures from all of the combined sources.
+        Get a per-particle field combined from all of the combined sources.
 
-        The combined temperatures are evaluated from the sources each time they are
-        accessed.
+        Parameters
+        ----------
+        name : str
+            The name of the field.
 
         Returns
         -------
-        ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of temperature. Particle
-            temperatures.
+        object
+            While locked, a view of the remaining particles of the combined copy of the
+            field. Otherwise, the field concatenated from the sources each time it is
+            accessed.
         """
-        return np.concatenate(
-            [
-                np.atleast_1d(source.T_g) if source.T_g is not None else None
-                for source in self.sources
-            ]
-        )
+        if self._has_storage:
+            return self._active_view(getattr(self, "_" + name))
+        return self._concatenate_field(name)
+
+    def _split_field(
+        self, name: str, value: U.Quantity | CartesianRepresentation
+    ) -> None:
+        """
+        Set a per-particle field of the combined sources.
+
+        Parameters
+        ----------
+        name : str
+            The name of the field.
+
+        value : object
+            The values for all particles. They are "unconcatenated" in the order of the
+            ``self.sources`` and assigned to each.
+
+        Raises
+        ------
+        ValueError
+            If ``value`` does not have one element per particle.
+        """
+        if value.size != self.npart:
+            raise ValueError(f"Wrong number of elements for {name}.")
+        for s, source_slice in zip(self.sources, self._source_slices()):
+            setattr(s, name, value[source_slice])
+
+    @property
+    def T_g(self) -> U.Quantity[U.K] | None:
+        """
+        Get the combined particle temperatures from all of the combined sources.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of temperature. Particle
+            temperatures (``None`` if no combined source has temperatures).
+        """
+        return self._combined_field("T_g")
 
     @T_g.setter
     @U.quantity_input
@@ -507,10 +662,7 @@ class CombinedSource(SPHSource):
             The temperature values. The values are "unconcatenated" in the order of
             the ``self.sources`` and assigned to each.
         """
-        if value.size != self.npart:
-            raise ValueError("Wrong number of elements for T_g.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.T_g = value[source_slice]
+        self._split_field("T_g", value)
 
     @property
     @U.quantity_input
@@ -518,15 +670,12 @@ class CombinedSource(SPHSource):
         """
         Get the combined particle HI masses from all of the combined sources.
 
-        The combined HI masses are evaluated from the sources each time they are
-        accessed.
-
         Returns
         -------
         ~astropy.units.Quantity
             :class:`~astropy.units.Quantity`, with dimensions of mass. Particle HI masses.
         """
-        return np.concatenate([np.atleast_1d(source.mHI_g) for source in self.sources])
+        return self._combined_field("mHI_g")
 
     @mHI_g.setter
     @U.quantity_input
@@ -541,32 +690,20 @@ class CombinedSource(SPHSource):
             The HI mass values. The values are "unconcatenated" in the order of
             the ``self.sources`` and assigned to each.
         """
-        if value.size != self.npart:
-            raise ValueError("Wrong number of elements for mHI_g.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.mHI_g = value[source_slice]
+        self._split_field("mHI_g", value)
 
     @property
-    @U.quantity_input
-    def hsm_g(self) -> U.Quantity[U.kpc]:
+    def hsm_g(self) -> U.Quantity[U.kpc] | None:
         """
         Get the combined particle smoothing lengths from all of the combined sources.
 
-        The combined smoothing lengths are evaluated from the sources each time they are
-        accessed.
-
         Returns
         -------
-        ~astropy.units.Quantity
+        ~astropy.units.Quantity or None
             :class:`~astropy.units.Quantity`, with dimensions of length. Particle
-            smoothing lengths.
+            smoothing lengths (``None`` if no combined source has smoothing lengths).
         """
-        return np.concatenate(
-            [
-                np.atleast_1d(source.hsm_g) if source.hsm_g is not None else None
-                for source in self.sources
-            ]
-        )
+        return self._combined_field("hsm_g")
 
     @hsm_g.setter
     @U.quantity_input
@@ -581,18 +718,12 @@ class CombinedSource(SPHSource):
             The smoothing length values. The values are "unconcatenated" in the order of
             the ``self.sources`` and assigned to each.
         """
-        if value.size != self.npart:
-            raise ValueError("Wrong number of elements for hsm_g.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.hsm_g = value[source_slice]
+        self._split_field("hsm_g", value)
 
     @property
     def coordinates_g(self) -> CartesianRepresentation:
         """
         Get the combined particle cartesian coordinates from all of the combined sources.
-
-        The combined coordinates are evaluated from the sources each time they are
-        accessed.
 
         Returns
         -------
@@ -600,7 +731,7 @@ class CombinedSource(SPHSource):
             The combined :class:`~astropy.coordinates.CartesianRepresentation` object
             (including differentials).
         """
-        return np.concatenate([source.coordinates_g for source in self.sources])
+        return self._combined_field("coordinates_g")
 
     @coordinates_g.setter
     def coordinates_g(self, value: CartesianRepresentation) -> None:
@@ -613,24 +744,72 @@ class CombinedSource(SPHSource):
             The coordinates, including velocities as differentials. The values are
             "unconcatenated" in the order of the ``self.sources`` and assigned to each.
         """
-        if value.size != self.npart:
-            raise ValueError("Wrong number of elements for coordinates_g.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.coordinates_g = value[source_slice]
+        self._split_field("coordinates_g", value)
+
+    def _derived_field(self, name: str, init_method: str) -> _ParticleData:
+        """
+        Get a coordinate field derived by the combined source, which must be initialized.
+
+        Parameters
+        ----------
+        name : str
+            The name of the field.
+
+        init_method : str
+            The name of the method that initializes the field, for the error message.
+
+        Returns
+        -------
+        object
+            The remaining particles of the field.
+
+        Raises
+        ------
+        RuntimeError
+            If the field is not initialized.
+        """
+        value = getattr(self, "_" + name)
+        if value is None:
+            raise RuntimeError(f"Call {init_method} before accessing {name}.")
+        return self._active_view(value)
+
+    def _set_derived_field(
+        self, name: str, value: _ParticleData, size: int | None
+    ) -> None:
+        """
+        Set a coordinate field derived by the combined source.
+
+        Parameters
+        ----------
+        name : str
+            The name of the field.
+
+        value : object
+            The values for all particles.
+
+        size : int or None
+            The number of particles in ``value`` (``None`` to skip the check).
+
+        Raises
+        ------
+        ValueError
+            If ``value`` does not have one element per particle.
+        """
+        if size is not None and size != self.npart:
+            raise ValueError(f"Wrong number of elements for {name}.")
+        setattr(self, "_" + name, value)
 
     @property
     def skycoords(self) -> SkyCoord:
         """
-        Get the combined sky coordinates from all of the combined sources.
+        Get the combined sky coordinates of the particles of the combined sources.
 
         Returns
         -------
         ~astropy.coordinates.SkyCoord
             The combined :class:`~astropy.coordinates.SkyCoord` object.
         """
-        if self._skycoords is None:
-            raise RuntimeError("Call _init_skycoords before accessing skycoords.")
-        return self._skycoords
+        return self._derived_field("skycoords", "_init_skycoords")
 
     @skycoords.setter
     def skycoords(self, value: SkyCoord) -> None:
@@ -640,69 +819,21 @@ class CombinedSource(SPHSource):
         Parameters
         ----------
         value : ~astropy.coordinates.SkyCoord
-            The sky coordinates. Each of the ``self.sources`` is assigned a view of its
-            part of the values, in order, in addition to setting ``self._skycoords``.
+            The sky coordinates.
         """
-        if value.size != self.npart:
-            raise ValueError("Wrong number of elements for skycoords.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.skycoords = value[source_slice]
-        self._skycoords = value
-
-    def _combine_spectralcoords(self, skycoords: SkyCoord) -> SpectralCoord:
-        """
-        Combine the spectral coordinates of the combined sources.
-
-        Parameters
-        ----------
-        skycoords : ~astropy.coordinates.SkyCoord
-            The combined sky coordinates of the sources.
-
-        Returns
-        -------
-        ~astropy.coordinates.SpectralCoord
-            The combined :class:`~astropy.coordinates.SpectralCoord` object.
-        """
-        # Seems there's a bug in astropy: can't concatenate SkyCoords with either
-        # astropy.coordinates.concatenate nor np.concatenate, so do it "manually".
-        # https://github.com/astropy/astropy/issues/19560
-        origin_skycoord = SkyCoord(
-            x=0 * U.kpc,
-            y=0 * U.kpc,
-            z=0 * U.kpc,
-            v_x=0 * U.km / U.s,
-            v_y=0 * U.km / U.s,
-            v_z=0 * U.km / U.s,
-            representation_type="cartesian",
-            differential_type="cartesian",
-            frame=self.coordinate_frame,
-        )
-        return SpectralCoord(
-            np.concatenate(
-                [
-                    getattr(source.skycoords, "radial_velocity", None)  # placate mypy
-                    for source in self.sources
-                ]
-            ),
-            doppler_convention="radio",
-            doppler_rest=HIfreq,
-            target=skycoords,
-            observer=origin_skycoord,
-        )
+        self._set_derived_field("skycoords", value, value.size)
 
     @property
     def spectralcoords(self) -> SpectralCoord:
         """
-        Get the combined spectral coordinates from all of the combined sources.
+        Get the combined spectral coordinates of the particles of the combined sources.
 
         Returns
         -------
         ~astropy.coordinates.SpectralCoord
             The combined :class:`~astropy.coordinates.SpectralCoord` object.
         """
-        if self._spectralcoords is None:
-            raise RuntimeError("Call _init_skycoords before accessing spectralcoords.")
-        return self._spectralcoords
+        return self._derived_field("spectralcoords", "_init_skycoords")
 
     @spectralcoords.setter
     def spectralcoords(self, value: SpectralCoord) -> None:
@@ -712,31 +843,23 @@ class CombinedSource(SPHSource):
         Parameters
         ----------
         value : ~astropy.coordinates.SpectralCoord
-            The spectral coordinates. Each of the ``self.sources`` is assigned a view of
-            its part of the values, in order, in addition to setting
-            ``self._spectralcoords``.
+            The spectral coordinates.
         """
-        if value.size != self.npart:
-            raise ValueError("Wrong number of elements for spectralcoords.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.spectralcoords = _index_spectralcoord(value, source_slice)
-        self._spectralcoords = value
+        self._set_derived_field("spectralcoords", value, value.size)
 
     @property
     @U.quantity_input
     def pixcoords(self) -> U.Quantity[U.pix]:
         """
-        Get the combined pixel coordinates from all of the combined sources.
+        Get the combined pixel coordinates of the particles of the combined sources.
 
         Returns
         -------
         ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of pixels. 2D coordinates
-            of particles in pixel coordinates.
+            :class:`~astropy.units.Quantity`, with dimensions of pixels. Coordinates of
+            the particles in the datacube, with shape ``(3, npart)``.
         """
-        if self._pixcoords is None:
-            raise RuntimeError("Call _init_pixcoords before accessing pixcoords.")
-        return self._pixcoords
+        return self._derived_field("pixcoords", "_init_pixcoords")
 
     @pixcoords.setter
     @U.quantity_input
@@ -748,29 +871,23 @@ class CombinedSource(SPHSource):
         ----------
         value : ~astropy.units.Quantity
             :class:`~astropy.units.Quantity`, with dimensions of pixels. The pixel
-            coordinates, with particles along the second axis. Each of the
-            ``self.sources`` is assigned a view of its part of the values, in order, in
-            addition to setting ``self._pixcoords``.
+            coordinates, with particles along the second axis.
         """
-        if value.shape[1] != self.npart:
-            raise ValueError("Wrong number of elements for pixcoords.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.pixcoords = value[:, source_slice]
-        self._pixcoords = value
+        self._set_derived_field("pixcoords", value, value.shape[1])
 
     @property
     def los_distance_pixcoords(self) -> U.Quantity[U.pix] | None:
         """
-        Get the combined pixel-scale distance offsets from all of the combined sources.
+        Get the combined pixel-scale distance offsets of the particles.
 
         Returns
         -------
         ~astropy.units.Quantity or None
             :class:`~astropy.units.Quantity`, with dimensions of pixels. LoS distance
             offsets from source distance in pixel units. ``None`` if these have not been
-            initialized for the combined sources.
+            initialized.
         """
-        return self._los_distance_pixcoords
+        return self._active_view(self._los_distance_pixcoords)
 
     @los_distance_pixcoords.setter
     def los_distance_pixcoords(self, value: U.Quantity[U.pix] | None) -> None:
@@ -781,30 +898,25 @@ class CombinedSource(SPHSource):
         ----------
         value : ~astropy.units.Quantity or None
             :class:`~astropy.units.Quantity`, with dimensions of pixels. LoS distance
-            offsets from source distance in pixel units. Each of the ``self.sources`` is
-            assigned a view of its part of the values, in order, in addition to setting
-            ``self._los_distance_pixcoords``. If ``None``, all are set to ``None``.
+            offsets from source distance in pixel units.
         """
-        if value is not None and value.size != self.npart:
-            raise ValueError("Wrong number of elements for los_distance_pixcoords.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.los_distance_pixcoords = None if value is None else value[source_slice]
-        self._los_distance_pixcoords = value
+        self._set_derived_field(
+            "los_distance_pixcoords", value, None if value is None else value.size
+        )
 
     @property
     def specsys_velocities(self) -> U.Quantity[U.km / U.s] | None:
         """
-        Get the combined velocities in the datacube's specsys from all combined sources.
+        Get the combined velocities of the particles in the datacube's ``specsys``.
 
         Returns
         -------
         ~astropy.units.Quantity or None
             :class:`~astropy.units.Quantity`, with dimensions of velocity. Line-of-sight
             velocities in the spectral reference frame of the datacube (radio
-            convention). ``None`` if these have not been initialized for the combined
-            sources.
+            convention). ``None`` if these have not been initialized.
         """
-        return self._specsys_velocities
+        return self._active_view(self._specsys_velocities)
 
     @specsys_velocities.setter
     def specsys_velocities(self, value: U.Quantity[U.km / U.s] | None) -> None:
@@ -816,19 +928,18 @@ class CombinedSource(SPHSource):
         value : ~astropy.units.Quantity or None
             :class:`~astropy.units.Quantity`, with dimensions of velocity. Line-of-sight
             velocities in the spectral reference frame of the datacube (radio
-            convention). Each of the ``self.sources`` is assigned a view of its part of
-            the values, in order, in addition to setting ``self._specsys_velocities``.
-            If ``None``, all are set to ``None``.
+            convention).
         """
-        if value is not None and value.size != self.npart:
-            raise ValueError("Wrong number of elements for specsys_velocities.")
-        for s, source_slice in zip(self.sources, self._source_slices()):
-            s.specsys_velocities = None if value is None else value[source_slice]
-        self._specsys_velocities = value
+        self._set_derived_field(
+            "specsys_velocities", value, None if value is None else value.size
+        )
 
     def apply_mask(self, mask: np.ndarray) -> None:
         """
         Remove particles from source arrays according to a mask.
+
+        Particles are removed from the combined sources. Not allowed while the combined
+        source is locked (used by a :mod:`martini` object).
 
         Parameters
         ----------
@@ -837,25 +948,15 @@ class CombinedSource(SPHSource):
             from the source arrays. Masking out all particles (of some or all of the
             combined sources) is allowed, leaving empty sources.
         """
+        self._check_unlocked(action="apply a mask to")
+        mask = np.asarray(mask, dtype=bool)
         if mask.size != self.npart:
             raise ValueError("Mask must have same length as particle arrays.")
-        self.npart = mask.sum()
-        count = 0
-        for source in self.sources:
-            source_npart = source.npart  # changes when mask is applied
-            source.apply_mask(mask[count : count + source_npart])
-            count += source_npart
-        # mask the combined coordinates and give the sources views of them again:
-        if self._skycoords is not None:
-            self.skycoords = self._skycoords[mask]
-        if self._spectralcoords is not None:
-            self.spectralcoords = _index_spectralcoord(self._spectralcoords, mask)
-        if self._pixcoords is not None:
-            self.pixcoords = self._pixcoords[:, mask]
-        if self._los_distance_pixcoords is not None:
-            self.los_distance_pixcoords = self._los_distance_pixcoords[mask]
-        if self._specsys_velocities is not None:
-            self.specsys_velocities = self._specsys_velocities[mask]
+        for source, source_slice in zip(self.sources, self._source_slices()):
+            source.apply_mask(mask[source_slice])
+        # the combined coordinates are stored by the combined source:
+        for name in self._derived_fields:
+            setattr(self, name, _select_particles(getattr(self, name), mask))
 
     def rotate(
         self,

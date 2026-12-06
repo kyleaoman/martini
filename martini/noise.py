@@ -6,9 +6,10 @@ import astropy.units as U
 from numpy.random._generator import Generator
 from martini.beams import _BaseBeam
 from martini.datacube import DataCube
+from martini._locking import _Lockable
 
 
-class _BaseNoise(object):
+class _BaseNoise(_Lockable):
     """
     Abstract base class to inherit for classes implementing a noise model.
 
@@ -26,6 +27,13 @@ class _BaseNoise(object):
     Returning the current units of the data cube (``datacube.current_units``) avoids a
     unit conversion of the noise cube when it is added to the data cube.
 
+    A noise model used by a :mod:`martini` object (for example
+    :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
+    used by another such object at the same time, and its parameters (including the
+    random number generator) cannot be changed. When it is released, its random number
+    generator is reset (see :meth:`~martini.noise._BaseNoise.reset_rng`), so that it
+    produces the same noise if it is used again.
+
     Parameters
     ----------
     seed : int, optional
@@ -37,6 +45,8 @@ class _BaseNoise(object):
     """
 
     __metaclass__ = ABCMeta
+    _lock_message_name = "noise model"
+    _protected_attributes = frozenset(("seed", "rng", "target_rms"))
     seed: int
     rng: Generator
 
@@ -78,9 +88,21 @@ class _BaseNoise(object):
         pass  # pragma: no cover
 
     def reset_rng(self) -> None:
-        """Reset the random number generator to its initial state."""
-        self.rng = np.random.default_rng(seed=self.seed)
+        """
+        Reset the random number generator to its initial state, given by the seed.
+
+        The generator is reset in place (it is the same object afterwards). Not allowed
+        while the noise model is locked (used by a :mod:`martini` object).
+        """
+        self._check_unlocked(action="reset the random number generator of")
+        bit_generator = self.rng.bit_generator
+        bit_generator.state = type(bit_generator)(self.seed).state
         return
+
+    def _release(self) -> None:
+        """Unlock the noise model and reset its random number generator."""
+        super()._release()
+        self.reset_rng()
 
 
 class GaussianNoise(_BaseNoise):

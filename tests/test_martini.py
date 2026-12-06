@@ -1,11 +1,19 @@
 """Test the functionality of the main martini module."""
 
+import gc
+import inspect
 import re
 import itertools
 import pytest
 import warnings
 import numpy as np
-from martini.martini import Martini, GlobalProfile, _BaseMartini, _plan_segments
+from martini.martini import (
+    Martini,
+    GlobalProfile,
+    _BaseMartini,
+    _plan_segments,
+    _requires_locked,
+)
 from martini.datacube import DataCube, HIfreq
 from martini._grid_search import FindGridIntersectionsResult
 import martini._util
@@ -468,8 +476,8 @@ def check_xy_independence(make, cross_source):
             spectral_model=GaussianSpectrum(sigma=10 * U.km / U.s),
             quiet=True,
         )
-        pad = (m.datacube.pad_ra, m.datacube.pad_dec)
         m.insert_source_in_cube(skip_validation=True)
+        pad = (m.datacube.pad_ra, m.datacube.pad_dec)
         m.convolve_beam()
         return pad, m.datacube._array
 
@@ -802,26 +810,28 @@ class TestMartini:
         m_init._datacube._allocate_cube()
         assert (m_init.datacube._array.sum() == 0).all()
         assert m_init.noise.seed is not None
-        expected_noise = m_init.noise.generate(m_init.datacube, m_init.beam)
-        m_init.noise.reset_rng()
+        # the same noise model, independent of the one (locked) in use:
+        expected_noise = GaussianNoise(
+            rms=m_init.noise.target_rms, seed=m_init.noise.seed
+        ).generate(m_init.datacube, m_init.beam)
         m_init.add_noise()
         # noise is generated in the units of the data cube:
         assert expected_noise.unit == m_init.datacube._array.unit
         assert U.allclose(m_init.datacube._array, expected_noise)
 
-    def test_add_noise_without_noise(self, m_init):
+    def test_add_noise_without_noise(self):
         """Check that adding noise is skipped (with a warning) without a noise model."""
-        m_init.noise = None
+        m = _default_martini(noise=False)
         with pytest.warns(UserWarning, match="Skipping noise, no noise object"):
-            m_init.add_noise()
-        assert m_init.datacube._array.sum() == 0
+            m.add_noise()
+        assert m.datacube._array.sum() == 0
 
-    def test_add_noise_without_beam(self, m_init):
+    def test_add_noise_without_beam(self):
         """Check that adding noise is skipped (with a warning) without a beam."""
-        m_init.beam = None
+        m = _default_martini(noise=True, beam=False)
         with pytest.warns(UserWarning, match="Skipping noise, no beam object"):
-            m_init.add_noise()
-        assert m_init.datacube._array.sum() == 0
+            m.add_noise()
+        assert m.datacube._array.sum() == 0
 
     def test_convolve_beam_insufficient_padding(self, m_init):
         """Check that we refuse to convolve if the padding is too small for the beam."""
@@ -837,16 +847,16 @@ class TestMartini:
         with fits.open(filename) as f:
             assert f[0].header["OBJECT"] == "a_very_long_obje"
 
-    def test_write_beam_fits_without_beam(self, m_init, tmp_path):
+    def test_write_beam_fits_without_beam(self, tmp_path):
         """Check that writing the beam fails if there is no beam."""
-        m_init.beam = None
+        m = _default_martini(noise=True, beam=False)
         with pytest.raises(ValueError, match="Called with beam set to 'None'"):
-            m_init.write_beam_fits(tmp_path / "beam.fits")
+            m.write_beam_fits(tmp_path / "beam.fits")
 
     def test_write_hdf5_uninitialized_beam(self, m_init, tmp_path):
         """Check that writing hdf5 fails if the beam kernel is uninitialized."""
         pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
-        m_init.beam.kernel = None
+        m_init.beam._kernel = None
         with pytest.raises(ValueError, match="beam kernel uninitialized"):
             m_init.write_hdf5(str(tmp_path / "cube.hdf5"))
 
@@ -858,7 +868,11 @@ class TestMartini:
         f = m_init.write_hdf5(str(tmp_path / "cube.hdf5"), memmap=True)
         try:
             assert isinstance(f, h5py.File)
-            assert f["FluxCube"].shape == m_init.datacube._array.shape
+            # the padding is not written:
+            assert (
+                f["FluxCube"].shape
+                == m_init.datacube._array[m_init.datacube.pad_mask].shape
+            )
         finally:
             f.close()
 
@@ -924,6 +938,7 @@ class TestMartini:
             spectral_model=spectral_model,
             _prune_kwargs={"spatial": spatial, "spectral": spectral, "mass": mass},
         )
+        m._prepare_insertion()
         kept = np.rint(m.source.T_g.to_value(U.K) - 1.0e4).astype(int)
         assert set(kept) == set(np.flatnonzero(expect_particle))
 
@@ -981,11 +996,14 @@ class TestMartini:
         }
         # if more than 3px (datacube) + ~1.4px (sm_range) then expect to prune
         if not expect_particle:
+            pruned = _LOSDistanceMartini(**kwargs)
             with _warns_pruned_empty():
-                pruned = _LOSDistanceMartini(**kwargs)
+                pruned._prepare_insertion()
             assert pruned.source.npart == 0
         else:
-            assert _LOSDistanceMartini(**kwargs).source.npart == 1
+            kept = _LOSDistanceMartini(**kwargs)
+            kept._prepare_insertion()
+            assert kept.source.npart == 1
 
     @pytest.mark.parametrize(("z_px", "z_in"), ((-0.4, True), (-0.8, False)))
     def test_prune_los_distance_dirac_delta(self, single_particle_source, z_px, z_in):
@@ -1023,13 +1041,15 @@ class TestMartini:
         }
         if z_in:
             m = _LOSDistanceMartini(**kwargs)
+            m._prepare_insertion()
             assert m.source.npart == 1
             assert U.isclose(
                 m.source.los_distance_pixcoords[0], z_px * U.pix, atol=1e-3 * U.pix
             )
         else:
+            pruned = _LOSDistanceMartini(**kwargs)
             with _warns_pruned_empty():
-                pruned = _LOSDistanceMartini(**kwargs)
+                pruned._prepare_insertion()
             assert pruned.source.npart == 0
 
     def test_prune_nothing_preserves_shape(self, many_particle_source):
@@ -1044,6 +1064,7 @@ class TestMartini:
             spectral_model=GaussianSpectrum(),
             _prune_kwargs={"spatial": False, "spectral": False, "mass": False},
         )
+        m._prepare_insertion()
         assert m.source.npart == npart
         assert m.source.mHI_g.shape == (npart,)
         assert m.source.pixcoords.shape == (3, npart)
@@ -1053,14 +1074,15 @@ class TestMartini:
         """Check that pruning in line-of-sight distance needs a line-of-sight depth."""
         source = single_particle_source()
         datacube = _tiny_datacube(source)
+        m = _BaseMartini(
+            source=source,
+            datacube=datacube,
+            sph_kernel=_CubicSplineKernel(),
+            spectral_model=GaussianSpectrum(),
+            _prune_kwargs={"los_distance": True},
+        )
         with pytest.raises(ValueError, match="requires '_n_px_los'"):
-            _BaseMartini(
-                source=source,
-                datacube=datacube,
-                sph_kernel=_CubicSplineKernel(),
-                spectral_model=GaussianSpectrum(),
-                _prune_kwargs={"los_distance": True},
-            )
+            m._prepare_insertion()
 
     @pytest.mark.parametrize("numba_on", (True, False))
     @pytest.mark.parametrize(
@@ -1100,6 +1122,7 @@ class TestMartini:
             spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
             quiet=True,
         )
+        m._prepare_insertion()
         m._numba_enabled = numba_on
         m.source.pixcoords[0] = pixcoords[0] * U.pix
         m.source.pixcoords[1] = pixcoords[1] * U.pix
@@ -1141,6 +1164,7 @@ class TestMartini:
             spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
             quiet=True,
         )
+        m._prepare_insertion()
         assert m.source.npart == 1
         assert U.isclose(m.source.pixcoords[0, 0], x_px * U.pix, atol=1e-3 * U.pix)
         m._insert_source_in_cube(skip_validation=True)
@@ -1203,11 +1227,12 @@ class TestMartini:
             quiet=True,
             _prune_kwargs={"spatial": False, "spectral": False, "mass": False},
         )
+        m._prepare_insertion()
         x, y, z = np.array(positions).T
         m.source.pixcoords[0] = x * U.pix
         m.source.pixcoords[1] = y * U.pix
-        m.source.los_distance_pixcoords = z * U.pix
-        m.sph_kernel.sm_ranges = np.ones(n) * r * U.pix
+        m.source.los_distance_pixcoords[...] = z * U.pix
+        m.sph_kernel.sm_ranges[...] = r * U.pix
         m._prune_particles(spatial=True, spectral=False, mass=False, los_distance=True)
         kept = np.rint(m.source.T_g.to_value(U.K) - 1.0e4).astype(int)
         assert set(kept) == set(np.flatnonzero(expect_kept))
@@ -1260,6 +1285,7 @@ class TestMartini:
             sph_kernel=DiracDeltaKernel(),
             spectral_model=DiracDeltaSpectrum(),
         )
+        m._prepare_insertion()
         assert m.source.pixcoords.shape == (3, 1)
 
     @pytest.mark.parametrize("sigma", (7 * U.km / U.s, "thermal"))
@@ -1390,6 +1416,7 @@ class TestMartini:
             spectral_model=DiracDeltaSpectrum(),
             sph_kernel=DiracDeltaKernel(),
         )
+        m._prepare_insertion()
         expected_shape = m.datacube._array.shape
         m.reset()
         m._datacube._allocate_cube()
@@ -1448,7 +1475,7 @@ class TestMartini:
         plt.close(m_init.preview(save=tmp_path / "preview.png"))
         assert (tmp_path / "preview.png").exists()
 
-    def test_preview_warning_ra_dec(self, m_init):
+    def test_preview_warning_ra_dec(self):
         """Check that we warn if the datacube is too big in RA."""
         pytest.importorskip(
             "matplotlib", reason="matplotlib (optional dependency) not available."
@@ -1458,17 +1485,17 @@ class TestMartini:
 
         matplotlib.use("Agg")
 
-        m_init._datacube.px_size = 20 * U.deg / m_init._datacube.n_px_ra
-        assert m_init._datacube.px_size * m_init._datacube.n_px_ra > 10 * U.deg
-        assert m_init._datacube.px_size * m_init._datacube.n_px_dec > 10 * U.deg
+        m = _default_martini(noise=True, px_size=20 * U.deg / 16)
+        assert m.datacube.px_size * m.datacube.n_px_ra > 10 * U.deg
+        assert m.datacube.px_size * m.datacube.n_px_dec > 10 * U.deg
         with (
             pytest.warns(UserWarning, match="DataCube RA range > 5deg"),
             pytest.warns(UserWarning, match="DataCube Dec range > 5deg"),
         ):
-            plt.close(m_init.preview())
+            plt.close(m.preview())
 
     @pytest.mark.parametrize("dec", (89 * U.deg, -89 * U.deg))
-    def test_preview_warning_pole(self, m_init, dec):
+    def test_preview_warning_pole(self, dec, single_particle_source):
         """Check that we warn if the datacube is too close to the pole."""
         pytest.importorskip(
             "matplotlib", reason="matplotlib (optional dependency) not available."
@@ -1478,12 +1505,14 @@ class TestMartini:
 
         matplotlib.use("Agg")
 
-        m_init._datacube.dec = dec
-        assert np.abs(m_init._datacube.dec) - 90 * U.deg < 5 * U.deg
+        m = _default_martini(
+            noise=True, dec=dec, source=single_particle_source(dec=dec)
+        )
+        assert np.abs(m.datacube.dec) - 90 * U.deg < 5 * U.deg
         with (
             pytest.warns(UserWarning, match="DataCube extent within 5deg of pole"),
         ):
-            plt.close(m_init.preview())
+            plt.close(m.preview())
 
     def test_source_to_datacube_coord_transformation(self, single_particle_source):
         """Check transformation is applied if source and datacube frames differ."""
@@ -1499,14 +1528,6 @@ class TestMartini:
             ra=source.ra,
             dec=source.dec,
             coordinate_frame=ICRS(),
-        )
-        m_icrs = Martini(
-            source=source,
-            datacube=datacube_icrs,
-            beam=GaussianBeam(),
-            noise=None,
-            sph_kernel=DiracDeltaKernel(),
-            spectral_model=DiracDeltaSpectrum(),
         )
 
         def centre_pixels_slice(m):
@@ -1533,10 +1554,18 @@ class TestMartini:
                 + datacube.pad_dec,
             ]
 
-        m_icrs._datacube._allocate_cube()
-        assert np.sum(centre_pixels_slice(m_icrs).sum()) == 0
-        m_icrs.insert_source_in_cube(progressbar=False)
-        assert np.sum(centre_pixels_slice(m_icrs).sum()) > 0
+        with Martini(
+            source=source,
+            datacube=datacube_icrs,
+            beam=GaussianBeam(),
+            noise=None,
+            sph_kernel=DiracDeltaKernel(),
+            spectral_model=DiracDeltaSpectrum(),
+        ) as m_icrs:
+            m_icrs._datacube._allocate_cube()
+            assert np.sum(centre_pixels_slice(m_icrs).sum()) == 0
+            m_icrs.insert_source_in_cube(progressbar=False)
+            assert np.sum(centre_pixels_slice(m_icrs).sum()) > 0
 
         # ICRS is ~J2000 equinox. J1950 equinox is about a degree off,
         # so we should completely miss the cube (16 pix of 10 arcsec).
@@ -1551,15 +1580,16 @@ class TestMartini:
             dec=source.dec,
             coordinate_frame=FK5(equinox="J1950"),
         )
+        pruned = Martini(
+            source=source,
+            datacube=datacube_fk5_J1950,
+            beam=GaussianBeam(),
+            noise=None,
+            sph_kernel=DiracDeltaKernel(),
+            spectral_model=DiracDeltaSpectrum(),
+        )
         with _warns_pruned_empty():
-            pruned = Martini(
-                source=source,
-                datacube=datacube_fk5_J1950,
-                beam=GaussianBeam(),
-                noise=None,
-                sph_kernel=DiracDeltaKernel(),
-                spectral_model=DiracDeltaSpectrum(),
-            )
+            pruned._prepare_insertion()
         assert pruned.source.npart == 0
 
     def test_source_to_datacube_specsys_transformation(self, single_particle_source):
@@ -1582,14 +1612,6 @@ class TestMartini:
             coordinate_frame=ICRS(),
             specsys="icrs",
         )
-        m_icrs = Martini(
-            source=source,
-            datacube=datacube_icrs,
-            beam=GaussianBeam(),
-            noise=None,
-            sph_kernel=DiracDeltaKernel(),
-            spectral_model=DiracDeltaSpectrum(),
-        )
 
         def centre_channels_slice(m):
             """
@@ -1610,10 +1632,18 @@ class TestMartini:
                 :, :, datacube.n_channels // 2 - 1 : datacube.n_channels // 2 + 1
             ]
 
-        m_icrs._datacube._allocate_cube()
-        assert np.sum(centre_channels_slice(m_icrs).sum()) == 0
-        m_icrs.insert_source_in_cube(progressbar=False)
-        assert np.sum(centre_channels_slice(m_icrs).sum()) > 0
+        with Martini(
+            source=source,
+            datacube=datacube_icrs,
+            beam=GaussianBeam(),
+            noise=None,
+            sph_kernel=DiracDeltaKernel(),
+            spectral_model=DiracDeltaSpectrum(),
+        ) as m_icrs:
+            m_icrs._datacube._allocate_cube()
+            assert np.sum(centre_channels_slice(m_icrs).sum()) == 0
+            m_icrs.insert_source_in_cube(progressbar=False)
+            assert np.sum(centre_channels_slice(m_icrs).sum()) > 0
 
         # ICRS and Galactocentric are offset by many km/s depending on direction
         # so with 4 channels of 1 km/s we should completely miss the cube
@@ -1630,15 +1660,16 @@ class TestMartini:
             specsys="galactocentric",
         )
         assert datacube_galactocentric.wcs.wcs.specsys == "galactocentric"
+        pruned = Martini(
+            source=source,
+            datacube=datacube_galactocentric,
+            beam=GaussianBeam(),
+            noise=None,
+            sph_kernel=DiracDeltaKernel(),
+            spectral_model=DiracDeltaSpectrum(),
+        )
         with _warns_pruned_empty():
-            pruned = Martini(
-                source=source,
-                datacube=datacube_galactocentric,
-                beam=GaussianBeam(),
-                noise=None,
-                sph_kernel=DiracDeltaKernel(),
-                spectral_model=DiracDeltaSpectrum(),
-            )
+            pruned._prepare_insertion()
         assert pruned.source.npart == 0
 
     @pytest.mark.parametrize(
@@ -1674,6 +1705,7 @@ class TestMartini:
             spectral_model=spectral_model,
             quiet=True,
         )
+        m._prepare_insertion()
         expected_channel = m.source.pixcoords[2, 0].to_value(U.pix)
         # the frames differ by many channels, else this test is not sensitive:
         assert np.abs(expected_channel - (datacube.n_channels - 1) / 2) > 10
@@ -1887,14 +1919,15 @@ class TestEmptySource:
         """
         prune_kwargs = {"spatial": False, "spectral": False, "mass": False}
         datacube = _tiny_datacube(no_particle_source)
+        m = _BaseMartini(
+            source=no_particle_source,
+            datacube=datacube,
+            sph_kernel=_CubicSplineKernel(),
+            spectral_model=GaussianSpectrum(),
+            _prune_kwargs=prune_kwargs,
+        )
         with _warns_pruned_empty():
-            m = _BaseMartini(
-                source=no_particle_source,
-                datacube=datacube,
-                sph_kernel=_CubicSplineKernel(),
-                spectral_model=GaussianSpectrum(),
-                _prune_kwargs=prune_kwargs,
-            )
+            m._prepare_insertion()
         assert m.source.npart == 0
         # a particle far outside the cube is kept without pruning, so there's no warning:
         with warnings.catch_warnings():
@@ -1906,6 +1939,7 @@ class TestEmptySource:
                 spectral_model=GaussianSpectrum(),
                 _prune_kwargs=prune_kwargs,
             )
+            m._prepare_insertion()
         assert m.source.npart == 1
 
 
@@ -1963,6 +1997,7 @@ class TestParallel:
             sph_kernel=sph_kernel(),
             spectral_model=GaussianSpectrum(),
         )
+        m._prepare_insertion()
         assert m.sph_kernel._numba_kernel_arrays() is not None
         m._numba_enabled = False
         m.insert_source_in_cube(skip_validation=True, progressbar=False)
@@ -2160,6 +2195,7 @@ class TestGlobalProfile:
             channel_width=10 * U.km * U.s**-1,
             spectral_centre=source.vsys,
         )
+        m._prepare_insertion()
         sm_ranges = m.sph_kernel.sm_ranges.to_value(U.pix)
         px_hits = m._count_px_hits(sm_ranges, 1)
         assert np.array_equal(px_hits, _BaseMartini._count_px_hits(m, sm_ranges, 1))
@@ -2274,11 +2310,14 @@ class TestGlobalProfile:
         }
         # if more than 1px (datacube) + 4px (4*spectrum_half_width) then expect to prune
         if not expect_particle:
+            pruned = GlobalProfile(**kwargs)
             with _warns_pruned_empty():
-                pruned = GlobalProfile(**kwargs)
+                pruned._prepare_insertion()
             assert pruned.source.npart == 0
         else:
-            assert GlobalProfile(**kwargs).source.npart == 1
+            kept = GlobalProfile(**kwargs)
+            kept._prepare_insertion()
+            assert kept.source.npart == 1
 
     def test_reset(self, gp):
         """Check that resetting global profile zeros out datacube and spectrum."""
@@ -2473,3 +2512,448 @@ class TestLogging:
             message.startswith("Source inserted in spectrum, took ")
             for message in messages
         )
+
+
+class TestContextManager:
+    """Test that Martini objects own their components, and release them."""
+
+    def test_with_releases_components(
+        self, many_particle_source, mock_martini, default_datacube
+    ):
+        """Check that the components are locked in the block and released after."""
+        source = many_particle_source()
+        npart = source.npart
+        datacube = default_datacube()
+        assert datacube._array.sum() == 0  # test is not trivially passed
+        beam = GaussianBeam()
+        noise = GaussianNoise(rms=1e-9 * U.Jy / U.beam, seed=3)
+        kernel = _GaussianKernel()
+        with mock_martini(
+            source, datacube, beam=beam, noise=noise, sph_kernel=kernel
+        ) as m:
+            assert isinstance(m, Martini)
+            for component in (source, datacube, beam, noise, kernel):
+                assert component._locked
+            m.insert_source_in_cube(progressbar=False)
+            assert m.source.npart < npart  # test is not trivially passed
+            m.add_noise()
+        for component in (source, datacube, beam, noise, kernel):
+            assert not component._locked
+        assert source.npart == npart  # pruned particles are back
+        assert source.skycoords is None
+        assert beam.kernel is None
+        assert kernel.sm_lengths is None
+        # the results are kept:
+        assert m.datacube is datacube
+        assert datacube._array.sum() != 0
+
+    def test_with_releases_on_error(
+        self, many_particle_source, mock_martini, default_datacube
+    ):
+        """Check that the components are released if the block raises."""
+        source = many_particle_source()
+        with pytest.raises(ZeroDivisionError):
+            with mock_martini(source, default_datacube()):
+                1 / 0
+        assert not source._locked
+
+    def test_released_methods_raise(
+        self, many_particle_source, tmp_path, mock_martini, default_datacube
+    ):
+        """Check that a released object only gives access to its results."""
+        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
+        source = many_particle_source()
+        with mock_martini(source, default_datacube(), beam=GaussianBeam()) as m:
+            m.insert_source_in_cube(progressbar=False)
+        for call in (
+            lambda: m.insert_source_in_cube(progressbar=False),
+            lambda: m.add_noise(),
+            lambda: m.convolve_beam(),
+            lambda: m.write_fits(tmp_path / "cube.fits"),
+            lambda: m.write_hdf5(str(tmp_path / "cube.hdf5")),
+            lambda: m.write_beam_fits(tmp_path / "beam.fits"),
+            lambda: m.preview(),
+            lambda: m.reset(),
+        ):
+            with pytest.raises(RuntimeError, match="was released at the end of its"):
+                call()
+        with pytest.raises(RuntimeError, match="already released"):
+            with m:
+                pass
+        assert m.datacube._array.sum() != 0
+
+    @pytest.mark.parametrize(
+        "cls, usable_after_release",
+        ((Martini, set()), (GlobalProfile, {"plot_spectrum"})),
+    )
+    def test_public_methods_require_lock(self, cls, usable_after_release):
+        """
+        Check that public methods require the components, unless explicitly exempt.
+
+        Methods that need the components of the object must raise once they are
+        released (decorated with ``_requires_locked``). Methods that only use results
+        are listed here as exempt, so that a new method is not left unguarded by
+        accident.
+        """
+        # every method decorated with _requires_locked shares the code of its wrapper:
+        wrapper_code = _requires_locked(lambda self: None).__code__
+        methods = {
+            name: method
+            for name, method in inspect.getmembers(cls, inspect.isfunction)
+            if not name.startswith("_")
+        }
+        assert usable_after_release <= methods.keys()
+        for name, method in methods.items():
+            guarded = method.__code__ is wrapper_code
+            assert guarded != (name in usable_after_release), name
+
+    def test_released_global_profile(self, single_particle_source):
+        """Check that a released global profile gives access to its spectrum."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+        with _default_global_profile(source=single_particle_source()) as gp:
+            gp.insert_source_in_spectrum()
+            spectrum = gp.spectrum.copy()
+        assert U.allclose(gp.spectrum, spectrum)
+        assert gp.channel_mids.size == spectrum.size
+        plt.close(gp.plot_spectrum())
+        with pytest.raises(RuntimeError, match="was released at the end of its"):
+            gp.insert_source_in_spectrum()
+
+    @pytest.mark.parametrize(
+        "name", ("source", "datacube", "beam", "noise", "sph_kernel", "spectral_model")
+    )
+    def test_components_read_only(self, m_init, name):
+        """Check that the components of a Martini object cannot be replaced."""
+        with pytest.raises(AttributeError):
+            setattr(m_init, name, None)
+
+    @pytest.mark.parametrize("component", ("source", "datacube", "beam", "noise"))
+    def test_shared_component_raises(
+        self, many_particle_source, component, mock_martini, default_datacube
+    ):
+        """Check that a component cannot be used by two Martini objects at once."""
+        source = many_particle_source()
+        components = dict(
+            source=source,
+            datacube=default_datacube(),
+            beam=GaussianBeam(),
+            noise=GaussianNoise(rms=1e-9 * U.Jy / U.beam),
+        )
+        first = mock_martini(**components)
+        others = dict(
+            source=many_particle_source(),
+            datacube=default_datacube(),
+            beam=GaussianBeam(),
+            noise=GaussianNoise(rms=1e-9 * U.Jy / U.beam),
+        )
+        others[component] = components[component]
+        with pytest.raises(RuntimeError, match="already in use by a Martini.*``with``"):
+            mock_martini(**others)
+        # the components of the failed object that were locked are released again:
+        for name, value in others.items():
+            if name != component:
+                assert not value._locked
+        with first:
+            pass
+        with mock_martini(**others):  # free once the first is released
+            pass
+
+    def test_failed_init_releases(
+        self, many_particle_source, mock_martini, default_datacube
+    ):
+        """Check that components are released if initialization fails."""
+        source = many_particle_source()
+        datacube = default_datacube()
+        beam = GaussianBeam()
+
+        def fail(datacube):
+            """
+            Fail to initialize the beam.
+
+            Parameters
+            ----------
+            datacube : ~martini.datacube.DataCube
+                The data cube.
+            """
+            raise RuntimeError("Beam initialization failed.")
+
+        beam.init_kernel = fail
+        with pytest.raises(RuntimeError, match="Beam initialization failed"):
+            mock_martini(source, datacube, beam=beam)
+        assert not source._locked
+        assert not datacube._locked
+        assert not beam._locked
+
+    def test_without_with(self, many_particle_source, mock_martini, default_datacube):
+        """Check that without ``with``, components stay locked while the object lives."""
+        source = many_particle_source()
+        m = mock_martini(source, default_datacube())
+        m.insert_source_in_cube(progressbar=False)
+        assert source._locked
+        with pytest.raises(RuntimeError, match="in use by a Martini"):
+            source.rotate(Rotation.from_euler("x", 30, degrees=True))
+        del m
+        gc.collect()
+        source.rotate(Rotation.from_euler("x", 30, degrees=True))  # released
+        assert not source._locked
+
+    def test_reuse_source(self, many_particle_source, mock_martini, default_datacube):
+        """Check that a source used in a block gives the same cube when used again."""
+        source = many_particle_source()
+        cubes = []
+        for _ in range(2):
+            with mock_martini(source, default_datacube(), beam=GaussianBeam()) as m:
+                m.insert_source_in_cube(progressbar=False)
+                m.convolve_beam()
+            cubes.append(m.datacube._array)
+        assert np.array_equal(cubes[0], cubes[1])
+
+    def test_reuse_datacube(self, many_particle_source, mock_martini, default_datacube):
+        """Check that a reused cube keeps its data, and is cleared on insertion."""
+        source = many_particle_source()
+        datacube = default_datacube()
+        with mock_martini(source, datacube, beam=GaussianBeam()) as m:
+            m.insert_source_in_cube(progressbar=False)
+            expected = datacube._array.copy()
+            pad = (datacube.pad_ra, datacube.pad_dec)
+        with mock_martini(source, datacube, beam=GaussianBeam()) as m:
+            # data and padding kept on initialization:
+            assert (datacube.pad_ra, datacube.pad_dec) == pad
+            assert np.array_equal(datacube._array, expected)
+            with pytest.warns(UserWarning, match="contains data, which are discarded"):
+                m.insert_source_in_cube(progressbar=False)
+        assert np.array_equal(datacube._array, expected)
+
+    @pytest.mark.parametrize("pad", ((2, 2), (30, 30)))
+    def test_prepadded_cube(
+        self, many_particle_source, mock_martini, default_datacube, pad
+    ):
+        """
+        Check that a cube already padded (more or less than needed) gives the same cube.
+
+        A cube re-created with ``DataCube.load_state`` (or reused) keeps its padding
+        until the source is inserted, when it is re-padded for the beam: the particle
+        coordinates must be those for that padding.
+        """
+        cubes = []
+        for prepad in (None, pad):
+            datacube = default_datacube()
+            if prepad is not None:
+                datacube.add_pad(prepad)
+            with mock_martini(
+                many_particle_source(), datacube, beam=GaussianBeam()
+            ) as m:
+                if prepad is not None:
+                    assert (datacube.pad_ra, datacube.pad_dec) == prepad
+                m.insert_source_in_cube(progressbar=False)
+                assert (datacube.pad_ra, datacube.pad_dec) == m._target_pad()
+                with datacube._without_pad():
+                    cubes.append(datacube._array.copy())
+        assert np.array_equal(cubes[0], cubes[1])
+
+    def test_insert_twice(self, many_particle_source, mock_martini, default_datacube):
+        """Check that inserting again re-uses the placed and pruned source."""
+        with mock_martini(
+            many_particle_source(), default_datacube(), beam=GaussianBeam()
+        ) as m:
+            assert not m._source_prepared
+            m.insert_source_in_cube(progressbar=False)
+            assert m._source_prepared
+            first = m.datacube._array.copy()
+            npart = m.source.npart
+            prune_calls = []
+            m._prune_particles = lambda **kwargs: prune_calls.append(kwargs)
+            with pytest.warns(UserWarning, match="contains data, which are discarded"):
+                m.insert_source_in_cube(progressbar=False)
+            assert prune_calls == []
+            assert m.source.npart == npart
+            assert np.array_equal(m.datacube._array, first)
+
+    def test_insert_after_convolve(
+        self, many_particle_source, mock_martini, default_datacube
+    ):
+        """Check that inserting again after beam convolution re-pads the cube."""
+        source = many_particle_source()
+        with mock_martini(source, default_datacube(), beam=GaussianBeam()) as m:
+            m.insert_source_in_cube(progressbar=False)
+            expected = m.datacube._array.copy()
+            pad = (m.datacube.pad_ra, m.datacube.pad_dec)
+            m.convolve_beam()
+            assert (m.datacube.pad_ra, m.datacube.pad_dec) == (0, 0)
+            with pytest.warns(UserWarning, match="contains data, which are discarded"):
+                m.insert_source_in_cube(progressbar=False)
+            assert (m.datacube.pad_ra, m.datacube.pad_dec) == pad
+            assert np.array_equal(m.datacube._array, expected)
+
+    def test_no_warning_for_empty_cube(
+        self, many_particle_source, dc_zeros_basic, mock_martini, default_datacube
+    ):
+        """Check that inserting into an empty (or all zero) cube does not warn."""
+        source = many_particle_source()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            for datacube in (default_datacube(), dc_zeros_basic):
+                with mock_martini(source, datacube) as m:
+                    m.insert_source_in_cube(progressbar=False)
+
+    def test_reset_keeps_cube(self, dc_wcs, many_particle_source, mock_martini):
+        """Check that reset empties the same cube and pads it."""
+        source = many_particle_source()
+        wcs_before = dc_wcs.wcs.deepcopy()
+        with warnings.catch_warnings():
+            # the source is not in the field of these cubes:
+            warnings.simplefilter("ignore", EmptySourceWarning)
+            m = mock_martini(source, dc_wcs, beam=GaussianBeam())
+        with m:
+            pad = m._target_pad()
+            dc_wcs._array[...] = 1 * dc_wcs._array.unit
+            m.reset()
+            assert m.datacube is dc_wcs
+            assert dc_wcs._cube_data is None
+            assert (dc_wcs.pad_ra, dc_wcs.pad_dec) == pad
+            with dc_wcs._without_pad():
+                assert np.allclose(dc_wcs.wcs.wcs.crpix, wcs_before.wcs.crpix)
+
+
+class TestWorkflows:
+    """Test workflows that write, reload or reprocess a mock observation."""
+
+    @pytest.mark.parametrize("fmt", ("fits", "hdf5"))
+    def test_write_twice(
+        self, many_particle_source, tmp_path, fmt, mock_martini, default_datacube
+    ):
+        """Check that the cube can be written, then processed further and written."""
+        if fmt == "hdf5":
+            pytest.importorskip(
+                "h5py", reason="h5py (optional dependency) not available."
+            )
+
+        def write(m, name):
+            """
+            Write the cube and read the data and header back.
+
+            Parameters
+            ----------
+            m : ~martini.martini.Martini
+                The mock observation.
+
+            name : str
+                File name (without extension).
+
+            Returns
+            -------
+            tuple
+                The data array and the reference pixel of the written cube.
+            """
+            if fmt == "fits":
+                m.write_fits(tmp_path / f"{name}.fits")
+                with fits.open(tmp_path / f"{name}.fits") as f:
+                    header = f[0].header
+                    return f[0].data.copy(), (header["CRPIX1"], header["CRPIX2"])
+            import h5py
+
+            m.write_hdf5(str(tmp_path / name))
+            with h5py.File(tmp_path / f"{name}.hdf5", "r") as f:
+                # (0-based reference pixel)
+                return f["FluxCube"][()], (
+                    f["FluxCube"].attrs["RA0_in_px"] + 1,
+                    f["FluxCube"].attrs["Dec0_in_px"] + 1,
+                )
+
+        source = many_particle_source()
+        noise = dict(rms=1e-8 * U.Jy / U.beam, seed=2)
+        # unpadded reference pixel:
+        crpix = tuple(default_datacube().wcs.wcs.crpix[:2])
+        with mock_martini(
+            source,
+            default_datacube(),
+            beam=GaussianBeam(),
+            noise=GaussianNoise(**noise),
+        ) as m:
+            m.insert_source_in_cube(progressbar=False)
+            pad = (m.datacube.pad_ra, m.datacube.pad_dec)
+            noiseless, noiseless_crpix = write(m, "noiseless")
+            assert (m.datacube.pad_ra, m.datacube.pad_dec) == pad
+            assert m.datacube.n_px_ra in (noiseless.shape[0], noiseless.shape[-1])
+            assert np.allclose(noiseless_crpix, crpix)
+            m.add_noise()
+            m.convolve_beam()
+            final, final_crpix = write(m, "final")
+        with mock_martini(
+            source,
+            default_datacube(),
+            beam=GaussianBeam(),
+            noise=GaussianNoise(**noise),
+        ) as m:
+            m.insert_source_in_cube(progressbar=False)
+            expected_noiseless, _ = write(m, "expected_noiseless")
+            m.add_noise()
+            m.convolve_beam()
+            expected, _ = write(m, "expected")
+        assert np.array_equal(noiseless, expected_noiseless)
+        assert np.array_equal(final, expected)
+        assert np.allclose(final_crpix, crpix)
+
+    @pytest.mark.parametrize("larger_pad", (False, True))
+    def test_load_state(
+        self, many_particle_source, tmp_path, larger_pad, mock_martini, default_datacube
+    ):
+        """
+        Check a cube re-created with ``load_state`` with a different beam.
+
+        A beam needing no more padding than the saved cube has can be convolved with
+        the saved cube. A beam needing more padding cannot, unless the source is
+        inserted again (which pads the cube for that beam).
+        """
+        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
+        source = many_particle_source()
+        filename = str(tmp_path / "state.hdf5")
+        with mock_martini(
+            source, default_datacube(), beam=GaussianBeam(bmaj=30 * U.arcsec)
+        ) as m:
+            m.insert_source_in_cube(progressbar=False)
+            m.datacube.save_state(filename)
+            saved_pad = (m.datacube.pad_ra, m.datacube.pad_dec)
+        loaded = DataCube.load_state(filename)
+        assert (loaded.pad_ra, loaded.pad_dec) == saved_pad
+        if not larger_pad:
+            beam = dict(bmaj=20 * U.arcsec, bmin=15 * U.arcsec)
+            noise = GaussianNoise(rms=1e-8 * U.Jy / U.beam)
+            with mock_martini(source, loaded, beam=GaussianBeam(**beam)) as m:
+                assert (loaded.pad_ra, loaded.pad_dec) == saved_pad
+                m.convolve_beam()
+                m.write_fits(tmp_path / "reloaded.fits")
+            with mock_martini(
+                source, default_datacube(), beam=GaussianBeam(**beam)
+            ) as m:
+                m.insert_source_in_cube(progressbar=False)
+                m.convolve_beam()
+            assert U.allclose(
+                loaded._array,
+                m.datacube._array,
+                rtol=0,
+                atol=1e-10 * np.abs(m.datacube._array).max(),
+            )
+            # different noise can be added to the reloaded cube, before convolving:
+            loaded = DataCube.load_state(filename)
+            with mock_martini(
+                source, loaded, beam=GaussianBeam(**beam), noise=noise
+            ) as m:
+                m.add_noise()
+                m.convolve_beam()
+                m.write_fits(tmp_path / "reloaded_noise.fits")
+        else:
+            with mock_martini(
+                source, loaded, beam=GaussianBeam(bmaj=60 * U.arcsec)
+            ) as m:
+                with pytest.raises(ValueError, match="datacube padding insufficient"):
+                    m.convolve_beam()
+                with pytest.warns(UserWarning, match="contains data"):
+                    m.insert_source_in_cube(progressbar=False)
+                m.convolve_beam()
