@@ -846,7 +846,7 @@ class TestMartini:
     def test_write_hdf5_uninitialized_beam(self, m_init, tmp_path):
         """Check that writing hdf5 fails if the beam kernel is uninitialized."""
         pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
-        m_init.beam.kernel = None
+        m_init.beam._kernel = None
         with pytest.raises(ValueError, match="beam kernel uninitialized"):
             m_init.write_hdf5(str(tmp_path / "cube.hdf5"))
 

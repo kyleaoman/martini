@@ -687,3 +687,72 @@ class TestDataCubeFromWCS:
                         dc.spectral_centre.unit, equivalencies=U.doppler_radio(HIfreq)
                     ),
                 )
+
+
+class _Owner:
+    """Stand-in for an object (e.g. :class:`~martini.martini.Martini`) using a cube."""
+
+
+class TestDataCubeLocking:
+    """Test locking data cubes for use by another object."""
+
+    @pytest.mark.parametrize(
+        "name, value",
+        (
+            ("n_px_ra", 8),
+            ("n_px_dec", 8),
+            ("n_channels", 8),
+            ("px_size", 1 * U.arcsec),
+            ("channel_width", 1 * U.km / U.s),
+            ("spectral_centre", 1 * U.km / U.s),
+            ("ra", 1 * U.deg),
+            ("dec", 1 * U.deg),
+            ("stokes_axis", True),
+            ("coordinate_frame", FK5()),
+            ("specsys", "galactocentric"),
+            ("cube_dtype", np.float32),
+        ),
+    )
+    def test_locked_cube_rejects_changes(self, dc_zeros_basic, name, value):
+        """Check that the configuration of a locked cube cannot be changed."""
+        owner = _Owner()  # kept alive, so the cube stays locked
+        dc_zeros_basic._lock(owner)
+        with pytest.raises(RuntimeError, match="datacube that is in use by a _Owner"):
+            setattr(dc_zeros_basic, name, value)
+        dc_zeros_basic._unlock(owner)
+        setattr(dc_zeros_basic, name, value)  # allowed once released
+
+    def test_lock_by_another_raises(self, dc_zeros_basic):
+        """Check that a locked cube cannot be used by another object."""
+        owner = _Owner()  # kept alive, so the cube stays locked
+        dc_zeros_basic._lock(owner)
+        with pytest.raises(RuntimeError, match="This datacube is already in use"):
+            dc_zeros_basic._lock(_Owner())
+
+    def test_locked_cube_padding(self, dc_zeros_basic):
+        """Check that a locked cube can be padded, and the data are kept on release."""
+        owner = _Owner()  # kept alive, so the cube stays locked
+        dc_zeros_basic._lock(owner)
+        dc_zeros_basic._array[...] = 1 * dc_zeros_basic._array.unit
+        dc_zeros_basic.add_pad((2, 3))
+        assert (dc_zeros_basic.pad_ra, dc_zeros_basic.pad_dec) == (2, 3)
+        dc_zeros_basic.drop_pad()
+        assert (dc_zeros_basic.pad_ra, dc_zeros_basic.pad_dec) == (0, 0)
+        dc_zeros_basic._unlock(owner)
+        assert (dc_zeros_basic._array.value == 1).all()
+
+    @pytest.mark.parametrize("name", ("pad_ra", "pad_dec"))
+    def test_padding_read_only(self, dc_zeros_basic, name):
+        """Check that the padding can only be changed with add_pad and drop_pad."""
+        with pytest.raises(AttributeError):
+            setattr(dc_zeros_basic, name, 1)
+
+    def test_copy_of_locked_cube(self, dc_zeros_basic):
+        """Check that a copy of a locked cube is not locked and keeps the padding."""
+        owner = _Owner()  # kept alive, so the cube stays locked
+        dc_zeros_basic._lock(owner)
+        dc_zeros_basic.add_pad((2, 3))
+        copy = dc_zeros_basic.copy()
+        assert not copy._locked
+        assert (copy.pad_ra, copy.pad_dec) == (2, 3)
+        copy.px_size = 1 * U.arcsec

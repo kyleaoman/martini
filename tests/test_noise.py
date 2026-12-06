@@ -243,3 +243,61 @@ class TestNoiseUnits:
         )
         with pytest.raises(ValueError, match="before `convolve_beam`"):
             m_init.add_noise()
+
+
+class _Owner:
+    """Stand-in for an object (e.g. :class:`~martini.martini.Martini`) using noise."""
+
+
+class TestNoiseLocking:
+    """Test locking noise models for use by another object."""
+
+    @pytest.mark.parametrize(
+        "change",
+        (
+            lambda noise: setattr(noise, "seed", 1),
+            lambda noise: setattr(noise, "rng", np.random.default_rng(1)),
+            lambda noise: setattr(noise, "target_rms", 2 * U.Jy * U.beam**-1),
+            lambda noise: noise.reset_rng(),
+        ),
+    )
+    def test_locked_noise_rejects_changes(self, change):
+        """Check that a locked noise model cannot be changed."""
+        noise = GaussianNoise()
+        owner = _Owner()  # kept alive, so the noise model stays locked
+        noise._lock(owner)
+        with pytest.raises(
+            RuntimeError, match="noise model that is in use by a _Owner"
+        ):
+            change(noise)
+        noise._unlock(owner)
+        change(noise)  # allowed once released
+
+    def test_release_resets_rng(self, dc_zeros_basic):
+        """Check that a released noise model generates the noise given by its seed."""
+        datacube, beam = dc_zeros_basic, GaussianBeam()
+        noise = GaussianNoise(seed=3)
+        noise.generate(datacube, beam)  # advance the generator before locking
+        rng = noise.rng
+        owner = _Owner()
+        noise._lock(owner)
+        noise.generate(datacube, beam)
+        noise._unlock(owner)
+        assert noise.rng is rng
+        assert U.allclose(
+            noise.generate(datacube, beam),
+            GaussianNoise(seed=3).generate(datacube, beam),
+        )
+
+    def test_reset_rng_follows_seed(self, dc_zeros_basic):
+        """Check that resetting the generator uses the current seed, in place."""
+        datacube, beam = dc_zeros_basic, GaussianBeam()
+        noise = GaussianNoise(seed=3)
+        rng = noise.rng
+        noise.seed = 4
+        noise.reset_rng()
+        assert noise.rng is rng
+        assert U.allclose(
+            noise.generate(datacube, beam),
+            GaussianNoise(seed=4).generate(datacube, beam),
+        )
