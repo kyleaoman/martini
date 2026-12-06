@@ -1053,6 +1053,55 @@ class TestSimbaSource:
 class TestTNGSource:
     """Test the functionality of the TNG-specific source module."""
 
+    def test_local_cutout(self, tmp_path):
+        """
+        Check a TNGSource made from a local cutout (no download needed).
+
+        The cutout is a tiny fake (full snapshot) cutout. The coordinate frame and
+        peculiar velocity given must reach the source.
+        """
+        from martini.sources.tng_source import cutout_file
+
+        simulation, snapshot, subhalo_id, halo_id = "TNG100-1", 99, 7, 3
+        n = 5
+        np.save(
+            tmp_path / f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
+            halo_id,
+        )
+        rng = np.random.default_rng(0)
+        position = np.array([1000.0, 2000.0, 3000.0])  # ckpc/h
+        with h5py.File(tmp_path / cutout_file(simulation, snapshot, halo_id), "w") as f:
+            f.create_group("Header").attrs.update(
+                {"HubbleParam": 0.7, "Redshift": 0.0, "Time": 1.0}
+            )
+            f.create_group(f"{subhalo_id}").attrs.update(
+                {"pos": position, "vel": np.zeros(3)}
+            )
+            gas = f.create_group("PartType0")
+            gas["Masses"] = np.full(n, 1.0e-4)  # 1e10 Msun / h
+            gas["Velocities"] = rng.normal(0, 50, (n, 3))  # km/s
+            gas["InternalEnergy"] = np.full(n, 100.0)  # (km/s)^2
+            gas["ElectronAbundance"] = np.full(n, 0.01)
+            gas["NeutralHydrogenAbundance"] = np.full(n, 0.9)
+            gas["StarFormationRate"] = np.zeros(n)  # Msun / yr
+            gas["Density"] = np.full(n, 1.0e-3)  # 1e10 Msun / h / (ckpc / h)^3
+            gas["CenterOfMass"] = position + rng.normal(0, 5, (n, 3))  # ckpc/h
+            gas["GFM_Metals"] = np.tile([0.76] + [0.0] * 9, (n, 1))
+        source = TNGSource(
+            simulation,
+            snapshot,
+            subhalo_id,
+            api_key="not used with a local cutout",
+            cutout_dir=str(tmp_path),
+            distance=4 * U.Mpc,
+            vpeculiar=50 * U.km / U.s,
+            coordinate_frame=FK5(),
+        )
+        assert source.npart == n
+        assert isinstance(source.coordinate_frame, FK5)
+        assert source.vpeculiar == 50 * U.km / U.s
+        assert (source.mHI_g > 0).all()
+
     def test_notebook_version(self):
         """Check that notebook installs current verison of martini."""
         with open("examples/martini_TNG.ipynb") as f:
@@ -1152,8 +1201,12 @@ class TestTNGSource:
                 ) as f:
                     # this was actually a mini snapshot:
                     assert "CenterOfMass" not in f["PartType0"].keys()
-            except HTTPError:
-                pytest.xfail("Failed, but due to TNG server issue.")
+            except HTTPError as error:
+                if any(
+                    server_error in str(error) for server_error in TNG_SERVER_ERRORS
+                ):
+                    pytest.xfail("Failed, but due to TNG server issue.")
+                raise
 
 
 class TestFIRESource:
