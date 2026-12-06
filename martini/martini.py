@@ -321,6 +321,7 @@ class _BaseMartini:
     _spectral_model: _BaseSpectrum
     _locked_components: tuple
     _released: bool = False
+    _source_prepared: bool = False
     quiet: bool
     _numba_enabled: bool = NUMBA_AVAILABLE  # enables switching off in tests
     # name of the object the source is inserted into, for log messages:
@@ -504,7 +505,11 @@ class _BaseMartini:
 
     def _init_components(self, _prune_kwargs: dict) -> None:
         """
-        Initialize the components for this mock observation, and prune the source.
+        Initialize the modules for this mock observation.
+
+        The source is placed in the data cube (and pruned) when it is first inserted, see
+        :meth:`~martini.martini._BaseMartini._prepare_insertion`. The data cube is left as
+        it is until then.
 
         Parameters
         ----------
@@ -513,6 +518,7 @@ class _BaseMartini:
             :meth:`~martini.martini._BaseMartini._prune_particles`.
         """
         self.sph_kernel._logger = self._logger
+        self._prune_kwargs = _prune_kwargs
 
         # Estimate memory for main allocations.
         # - The datacube itself (product of shape times size of an element).
@@ -534,21 +540,27 @@ class _BaseMartini:
 
         if self.beam is not None:
             self.beam.init_kernel(self._datacube)
-            if self._datacube.pad_ra == 0 and self._datacube.pad_dec == 0:
-                self._datacube.add_pad(self.beam.needs_pad())
+        return
 
+    def _prepare_insertion(self) -> None:
+        """
+        Prepare the data cube and the source for inserting the source.
+
+        The data cube is emptied and padded (see
+        :meth:`~martini.martini._BaseMartini.reset`). The first time, the source is also
+        placed in the data cube: the sky and pixel coordinates of the particles and their
+        smoothing lengths in pixels are evaluated, and particles that cannot contribute
+        are pruned. Later insertions use the same padding, so these are kept.
+        """
+        self.reset()
+        if self._source_prepared:
+            return
         self.source._init_skycoords()
-        self.source._init_pixcoords(
-            self._datacube, n_px_los=self._n_px_los
-        )  # after datacube is padded
-
+        self.source._init_pixcoords(self._datacube, n_px_los=self._n_px_los)
         self.sph_kernel._init_sm_lengths(source=self.source, datacube=self._datacube)
         self.sph_kernel._init_sm_ranges(ndim=self._kernel_ndim)
-        self._prune_particles(
-            **_prune_kwargs
-        )  # prunes both source, and kernel if applicable
-
-        return
+        self._prune_particles(**self._prune_kwargs)
+        self._source_prepared = True
 
     def _prune_particles(
         self,
@@ -1035,7 +1047,7 @@ class _BaseMartini:
                 "single source with martini.sources.CombinedSource.",
                 UserWarning,
             )
-        self.reset()
+        self._prepare_insertion()
         ncpu = resolve_ncpu(ncpu)
         quiet = self.quiet if quiet is None else quiet
 
@@ -1273,13 +1285,33 @@ class _BaseMartini:
         Re-initialize the :class:`~martini.datacube.DataCube` with zero-values.
 
         Any data in the data cube are discarded, and the data cube is padded as needed
-        by the beam (the same data cube object is kept).
+        for source insertion (see :meth:`~martini.martini._BaseMartini._target_pad`;
+        the same data cube object is kept).
         """
         self._datacube._cube_data = None
         self._datacube.drop_pad()
-        if self.beam is not None:
-            self._datacube.add_pad(self.beam.needs_pad())
+        pad = self._target_pad()
+        if pad != (0, 0):
+            self._datacube.add_pad(pad)
         return
+
+    def _target_pad(self) -> tuple[int, int]:
+        """
+        Get the padding of the data cube needed to insert the source.
+
+        The beam, if any, needs padding so that its convolution with the data cube near
+        the edges includes the flux from beyond them. The particle coordinates are
+        evaluated, and particles pruned, for this padding.
+
+        Returns
+        -------
+        tuple
+            The padding in pixels in the RA and Dec directions.
+        """
+        if self.beam is None:
+            return (0, 0)
+        pad_ra, pad_dec = self.beam.needs_pad()
+        return (int(pad_ra), int(pad_dec))
 
     @_requires_locked
     def preview(
@@ -2446,9 +2478,18 @@ class GlobalProfile(_BaseMartini):
             },
             quiet=quiet,
         )
-        self.source.pixcoords[:2] = 0
 
         return
+
+    def _prepare_insertion(self) -> None:
+        """
+        Prepare the spectrum and the source for inserting the source.
+
+        See :meth:`~martini.martini._BaseMartini._prepare_insertion`. All particles are
+        placed at the single pixel of the spectrum.
+        """
+        super()._prepare_insertion()
+        self.source.pixcoords[:2] = 0
 
     def _count_px_hits(self, sm_ranges: np.ndarray, ncpu: int) -> np.ndarray:
         """

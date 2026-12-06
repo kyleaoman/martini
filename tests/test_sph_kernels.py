@@ -270,6 +270,7 @@ class TestSPHKernels:
                 sph_kernel=k(),
                 quiet=True,
             )
+            m._prepare_insertion()
             if raises:
                 with pytest.raises(RuntimeError, match="use this with care"):
                     m.sph_kernel._confirm_validation(quiet=True)

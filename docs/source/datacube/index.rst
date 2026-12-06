@@ -59,10 +59,11 @@ If a Stokes' axis is desired, this can be enabled with ``stokes_axis=True``.
 .. note::
 
    The size of the array stored by a :class:`~martini.datacube.DataCube` typically changes
-   during the process of using MARTINI because some padding is applied to ensure accuracy
-   when convolving with a beam, but will return to its original size after convolution or
-   before writing out a mock observation. See the :doc:`core routines </martini/index>`
-   section for an explanation.
+   during the process of using MARTINI because some padding is applied (when the source
+   is inserted) to ensure accuracy when convolving with a beam, but will return to its
+   original size after convolution, and the padding is not included when writing out a
+   mock observation. See the :doc:`core routines </martini/index>` section for an
+   explanation.
 
 A possible initialization of a :class:`~martini.datacube.DataCube` looks like:
 

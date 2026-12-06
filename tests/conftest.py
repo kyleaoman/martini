@@ -317,9 +317,8 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
         quiet=True,
         _prune_kwargs=prune_kwargs,
     )
-    npart = m.source.npart
     m._insert_source_in_cube(skip_validation=True)
-    return n, npart, m._datacube._array
+    return n, m.source.npart, m._datacube._array
 
 
 def _initialized_kernel(
@@ -549,7 +548,10 @@ def _default_martini(
     Returns
     -------
     ~martini.martini.Martini
-        The martini object, without the source inserted yet.
+        The martini object, prepared for inserting the source (the source is placed in
+        the data cube and pruned, see
+        :meth:`~martini.martini._BaseMartini._prepare_insertion`), but without the source
+        inserted yet.
     """
     if source is None:
         source = SPHSource(**_SINGLE_PARTICLE)
@@ -561,7 +563,7 @@ def _default_martini(
         noise_model = None
     else:
         noise_model = noise
-    return Martini(
+    m = Martini(
         source=source,
         datacube=datacube,
         beam=GaussianBeam(bmaj=20.0 * U.arcsec, bmin=15.0 * U.arcsec) if beam else None,
@@ -569,6 +571,8 @@ def _default_martini(
         sph_kernel=_GaussianKernel(),
         spectral_model=GaussianSpectrum(),
     )
+    m._prepare_insertion()
+    return m
 
 
 def _mock_martini(
@@ -1158,15 +1162,19 @@ def _default_global_profile(source: SPHSource | None = None) -> GlobalProfile:
     Returns
     -------
     ~martini.martini.GlobalProfile
-        The global profile object, without the source inserted yet.
+        The global profile object, prepared for inserting the source (see
+        :meth:`~martini.martini._BaseMartini._prepare_insertion`), but without the source
+        inserted yet.
     """
-    return GlobalProfile(
+    gp = GlobalProfile(
         source=SPHSource(**_SINGLE_PARTICLE) if source is None else source,
         spectral_model=GaussianSpectrum(),
         n_channels=16,
         spectral_centre=SPHSource(**_SINGLE_PARTICLE).vsys,
         channel_width=4 * U.km / U.s,
     )
+    gp._prepare_insertion()
+    return gp
 
 
 @pytest.fixture(scope="function")

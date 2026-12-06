@@ -67,28 +67,9 @@ access its results (e.g. ``m.datacube``), so output files should be written insi
 block. A :class:`~martini.martini.Martini` object can also be created without a ``with``
 block, in which case its component modules remain locked for as long as it exists.
 
-A few things happen behind the scenes when the :class:`~martini.martini.Martini` object is
-initialized:
-
- - First, if you provided a beam, your :class:`~martini.datacube.DataCube` instance is
-   padded in preparation for convolution with the beam. This is because a beam centred
-   near the edge of the region of interest will pick up flux from outside of it, so
-   MARTINI needs to fill a buffer region. This padding will be removed after convolution
-   (and is not included in output files), but you may notice that your datacube doesn't
-   have the shape that you expect if you inspect it closely in the interim. A data cube
-   that is already padded (for example one re-created with
-   :meth:`~martini.datacube.DataCube.load_state`) keeps its padding.
- - Second, the source is moved to its orientation and location in the "sky" through a
-   series of rotations and translations (in both position and velocity). The source
-   modules allow for some inspection of the particles before making a mock observation
-   (see source module documentation pages). This is almost always best done before passing
-   the source to :class:`~martini.martini.Martini`.
- - Next, the source is checked for particles that are guaranteed not to contribute to the
-   datacube because they have no overlap with it in position (including their smoothing
-   kernel and the padding region) and/or velocity (including spectral broadening). This
-   speeds up later calculations. These particles are set aside while the source is in use,
-   so you may notice that some particles have disappeared from your source object, but
-   they are restored when the source is released.
+Creating the :class:`~martini.martini.Martini` object takes ownership of the components
+(see above), but leaves the data cube as it is (including any data that it contains) until
+the source is inserted, see below.
 
 Mock observation preview
 ++++++++++++++++++++++++
@@ -187,9 +168,28 @@ that needs to be done is to call :meth:`martini.martini.Martini.insert_source_in
 
     m.insert_source_in_cube()
 
-Any data already in the data cube are discarded first (with a warning). To insert several
-sources into the same data cube, combine them into one source with
-:class:`~martini.sources.combined_source.CombinedSource`.
+A few things happen behind the scenes before the flux is added:
+
+ - First, any data already in the data cube are discarded (with a warning). To insert
+   several sources into the same data cube, combine them into one source with
+   :class:`~martini.sources.combined_source.CombinedSource`.
+ - If you provided a beam, the :class:`~martini.datacube.DataCube` is padded in
+   preparation for convolution with the beam. This is because a beam centred near the
+   edge of the region of interest will pick up flux from outside of it, so MARTINI needs
+   to fill a buffer region. This padding will be removed after convolution (and is not
+   included in output files), but you may notice that your datacube doesn't have the
+   shape that you expect if you inspect it closely in the interim.
+ - The first time that the source is inserted, it is moved to its orientation and
+   location in the "sky" through a series of rotations and translations (in both
+   position and velocity). The source modules allow for some inspection of the particles
+   before making a mock observation (see source module documentation pages). This is
+   almost always best done before passing the source to :class:`~martini.martini.Martini`.
+ - Also the first time, the source is checked for particles that are guaranteed not to
+   contribute to the datacube because they have no overlap with it in position
+   (including their smoothing kernel and the padding region) and/or velocity (including
+   spectral broadening). This speeds up later calculations. These particles are set aside
+   while the source is in use, so you may notice that some particles have disappeared
+   from your source object, but they are restored when the source is released.
 
 There is an optional argument ``skip_validation``. Setting this to ``True`` disables
 internal accuracy checks and is only intended for experimentation/prototyping and code
