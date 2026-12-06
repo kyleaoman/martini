@@ -756,3 +756,47 @@ class TestDataCubeLocking:
         assert not copy._locked
         assert (copy.pad_ra, copy.pad_dec) == (2, 3)
         copy.px_size = 1 * U.arcsec
+
+
+class TestWithoutPad:
+    """Test temporarily removing the padding of a data cube."""
+
+    def test_without_pad(self, dc_zeros_basic):
+        """Check the cube inside and after the block, and changes made in the block."""
+        dc = dc_zeros_basic
+        dc.add_pad((2, 3))
+        dc._array[...] = 1 * dc._array.unit
+        padded = dc._array
+        crpix = dc.wcs.wcs.crpix.copy()
+        with dc._without_pad():
+            assert (dc.pad_ra, dc.pad_dec) == (0, 0)
+            assert dc._array.shape[:2] == (dc.n_px_ra, dc.n_px_dec)
+            assert np.allclose(dc.wcs.wcs.crpix[:2], crpix[:2] - [2, 3])
+            dc._array[0, 0] = 5 * dc._array.unit
+        assert (dc.pad_ra, dc.pad_dec) == (2, 3)
+        assert dc._array is padded
+        assert np.array_equal(dc.wcs.wcs.crpix, crpix)
+        assert (dc._array[2, 3].value == 5).all()  # changed through the view
+        assert (dc._array[0, 0].value == 1).all()  # pad region kept
+
+    def test_without_pad_unallocated(self):
+        """Check that an unallocated cube stays unallocated."""
+        dc = DataCube(
+            n_px_ra=8,
+            n_px_dec=8,
+            n_channels=4,
+            px_size=15 * U.arcsec,
+            channel_width=4 * U.km / U.s,
+        )
+        dc.add_pad((2, 2))
+        with dc._without_pad():
+            assert dc._array.shape[:2] == (8, 8)  # allocated in the block
+        assert dc._cube_data is None
+        assert (dc.pad_ra, dc.pad_dec) == (2, 2)
+
+    def test_without_pad_unpadded(self, dc_zeros_basic):
+        """Check that an unpadded cube is unchanged."""
+        array = dc_zeros_basic._array
+        with dc_zeros_basic._without_pad():
+            assert dc_zeros_basic._array is array
+        assert dc_zeros_basic._array is array

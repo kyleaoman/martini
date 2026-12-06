@@ -9,6 +9,7 @@ spatial information) is desired.
 import subprocess
 import os
 import contextlib
+import functools
 from tqdm.auto import tqdm
 from scipy.signal import fftconvolve
 import numpy as np
@@ -47,7 +48,7 @@ from martini._util import (
     _plan_segments,
 )
 from martini._logging import _ProgressLogger
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, Concatenate, ParamSpec, Self, TypeVar
 
 if NUMBA_AVAILABLE:
     from numba import njit
@@ -180,6 +181,66 @@ if NUMBA_AVAILABLE:
     )
 
 
+_Params = ParamSpec("_Params")
+_Return = TypeVar("_Return")
+_MartiniType = TypeVar("_MartiniType", bound="_BaseMartini")
+
+
+def _requires_locked(
+    method: Callable[Concatenate[_MartiniType, _Params], _Return],
+) -> Callable[Concatenate[_MartiniType, _Params], _Return]:
+    """
+    Make a method require that its :mod:`martini` object holds its components locked.
+
+    The method raises if the object has released the lock on its components (at the
+    end of its ``with`` block).
+
+    Parameters
+    ----------
+    method : ~collections.abc.Callable
+        The method to wrap.
+
+    Returns
+    -------
+    ~collections.abc.Callable
+        The wrapped method.
+    """
+
+    @functools.wraps(method)
+    def wrapper(
+        self: _MartiniType, *args: _Params.args, **kwargs: _Params.kwargs
+    ) -> _Return:
+        """
+        Call the method, unless the object's lock was released.
+
+        Parameters
+        ----------
+        self : ~martini.martini._BaseMartini
+            The object.
+
+        *args : tuple
+            Positional arguments of the method.
+
+        **kwargs : dict
+            Keyword arguments of the method.
+
+        Returns
+        -------
+        object
+            The result of the method.
+        """
+        if self._released:
+            raise RuntimeError(
+                f"This {type(self).__name__} object's lock was released at the end of "
+                "its ``with`` block: its components (source, data cube, etc.) may be in "
+                "use elsewhere. Only its results (e.g. its data cube) can still be "
+                "accessed."
+            )
+        return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class _BaseMartini:
     """
     Common methods for the core Martini class and related classes.
@@ -241,14 +302,25 @@ class _BaseMartini:
     martini.sph_kernels
     martini.spectral_models
     martini.martini.GlobalProfile
+
+    Notes
+    -----
+    The components given to the object (source, data cube, beam, noise and SPH kernel)
+    are locked while it uses them: they cannot be changed, or used by another such
+    object. Create the object in a ``with`` block (e.g. ``with Martini(...) as m:``) to
+    release them at the end of the block, so that they can be used again (after release,
+    only the results of the object, such as its data cube, can be accessed). Otherwise
+    they remain locked as long as the object exists.
     """
 
-    source: SPHSource
+    _source: SPHSource
     _datacube: DataCube
-    beam: _BaseBeam | None
-    noise: _BaseNoise | None
-    sph_kernel: _BaseSPHKernel
-    spectral_model: _BaseSpectrum
+    _beam: _BaseBeam | None
+    _noise: _BaseNoise | None
+    _sph_kernel: _BaseSPHKernel
+    _spectral_model: _BaseSpectrum
+    _locked_components: tuple
+    _released: bool = False
     quiet: bool
     _numba_enabled: bool = NUMBA_AVAILABLE  # enables switching off in tests
     # name of the object the source is inserted into, for log messages:
@@ -276,13 +348,171 @@ class _BaseMartini:
     ) -> None:
         self.quiet = quiet
         self._logger = _ProgressLogger()
-        self.source = source
+        self._source = source
         self._datacube = datacube
-        self.beam = beam
-        self.noise = noise
-        self.sph_kernel = sph_kernel
+        self._beam = beam
+        self._noise = noise
+        self._sph_kernel = sph_kernel
+        self._spectral_model = spectral_model
+        self._lock_components()
+        try:
+            self._init_components(_prune_kwargs)
+        except BaseException:
+            self._release_components()
+            raise
+        return
+
+    def _lock_components(self) -> None:
+        """
+        Lock the components (source, data cube, beam, noise, SPH kernel) for use.
+
+        Raises
+        ------
+        RuntimeError
+            If any of the components is in use by another object. Components already
+            locked by this object are then released.
+        """
+        components = (
+            self._source,
+            self._datacube,
+            self._beam,
+            self._noise,
+            self._sph_kernel,
+        )
+        locked: list = []
+        try:
+            for component in components:
+                if component is not None:
+                    component._lock(self)
+                    locked.append(component)
+        except BaseException:
+            for component in locked:
+                component._unlock(self)
+            raise
+        self._locked_components = tuple(locked)
+
+    def _release_components(self) -> None:
+        """Release the components locked by this object."""
+        for component in self._locked_components:
+            if component._owner is not None and component._owner() is self:
+                component._unlock(self)
+        self._released = True
+
+    def __enter__(self) -> "Self":
+        """
+        Enter a ``with`` block, at the end of which the components are released.
+
+        Returns
+        -------
+        ~martini.martini._BaseMartini
+            This object.
+
+        Raises
+        ------
+        RuntimeError
+            If this object was already released.
+        """
+        if self._released:
+            raise RuntimeError(
+                f"This {type(self).__name__} object was already released at the end of "
+                "a ``with`` block."
+            )
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        """
+        Release the components at the end of a ``with`` block.
+
+        Parameters
+        ----------
+        *exc_info : tuple
+            Exception type, value and traceback (if the block raised), not suppressed.
+        """
+        self._release_components()
+
+    @property
+    def source(self) -> SPHSource:
+        """
+        The source to use for this mock observation.
+
+        Returns
+        -------
+        ~martini.sources.sph_source.SPHSource
+            The source (locked while used by this object).
+        """
+        return self._source
+
+    @property
+    def datacube(self) -> DataCube:
+        """
+        The :class:`~martini.datacube.DataCube` object for this mock observation.
+
+        Returns
+        -------
+        ~martini.datacube.DataCube
+            The :class:`~martini.datacube.DataCube` contained by this object.
+        """
+        return self._datacube
+
+    @property
+    def beam(self) -> _BaseBeam | None:
+        """
+        The beam used for this mock observation.
+
+        Returns
+        -------
+        ~martini.beams._BaseBeam or None
+            The beam (locked while used by this object), if any.
+        """
+        return self._beam
+
+    @property
+    def noise(self) -> _BaseNoise | None:
+        """
+        The noise model used for this mock observation.
+
+        Returns
+        -------
+        ~martini.noise._BaseNoise or None
+            The noise model (locked while used by this object), if any.
+        """
+        return self._noise
+
+    @property
+    def sph_kernel(self) -> _BaseSPHKernel:
+        """
+        The SPH kernel of this mock observation.
+
+        Returns
+        -------
+        ~martini.sph_kernels._BaseSPHKernel
+            The SPH kernel (locked while used by this object).
+        """
+        return self._sph_kernel
+
+    @property
+    def spectral_model(self) -> _BaseSpectrum:
+        """
+        The spectral model used for this mock observation.
+
+        Returns
+        -------
+        ~martini.spectral_models._BaseSpectrum
+            The spectral model.
+        """
+        return self._spectral_model
+
+    def _init_components(self, _prune_kwargs: dict) -> None:
+        """
+        Initialize the components for this mock observation, and prune the source.
+
+        Parameters
+        ----------
+        _prune_kwargs : dict
+            Arguments to pass through to
+            :meth:`~martini.martini._BaseMartini._prune_particles`.
+        """
         self.sph_kernel._logger = self._logger
-        self.spectral_model = spectral_model
 
         # Estimate memory for main allocations.
         # - The datacube itself (product of shape times size of an element).
@@ -304,7 +534,8 @@ class _BaseMartini:
 
         if self.beam is not None:
             self.beam.init_kernel(self._datacube)
-            self._datacube.add_pad(self.beam.needs_pad())
+            if self._datacube.pad_ra == 0 and self._datacube.pad_dec == 0:
+                self._datacube.add_pad(self.beam.needs_pad())
 
         self.source._init_skycoords()
         self.source._init_pixcoords(
@@ -429,8 +660,8 @@ class _BaseMartini:
                     + mass_reject_conditions
                 )
             )
-            self.source.apply_mask(accept_mask)
-            self.sph_kernel._apply_mask(accept_mask)
+            self.source._prune_particles(accept_mask)
+            self.sph_kernel._prune_particles(accept_mask)
             self._logger.message(
                 f"{self.source.npart} particles remaining with total HI mass of "
                 f"{self.source.mHI_g.sum() << U.Msun:.2e}.",
@@ -796,6 +1027,15 @@ class _BaseMartini:
                 f"baseline memory requirement of {self.baseline_mem_estimate}GB. Increase"
                 f" `mem_lim_GB` when calling `insert_source_in_cube`."
             )
+        cube_data = self._datacube._cube_data
+        if cube_data is not None and np.any(cube_data.value != 0):
+            warn(
+                f"The {self._target_name} contains data, which are discarded before "
+                "inserting the source. To insert several sources, combine them in a "
+                "single source with martini.sources.CombinedSource.",
+                UserWarning,
+            )
+        self.reset()
         ncpu = resolve_ncpu(ncpu)
         quiet = self.quiet if quiet is None else quiet
 
@@ -1027,27 +1267,21 @@ class _BaseMartini:
         )
         return
 
+    @_requires_locked
     def reset(self) -> None:
-        """Re-initialize the :class:`~martini.datacube.DataCube` with zero-values."""
-        init_kwargs = {
-            "n_px_ra": self._datacube.n_px_ra,
-            "n_px_dec": self._datacube.n_px_dec,
-            "n_channels": self._datacube.n_channels,
-            "px_size": self._datacube.px_size,
-            "channel_width": self._datacube.channel_width,
-            "spectral_centre": self._datacube.spectral_centre,
-            "ra": self._datacube.ra,
-            "dec": self._datacube.dec,
-            "stokes_axis": self._datacube.stokes_axis,
-            "coordinate_frame": self._datacube.coordinate_frame,
-            "specsys": self._datacube.specsys,
-            "cube_dtype": self._datacube.cube_dtype,
-        }
-        self._datacube = DataCube(**init_kwargs)
+        """
+        Re-initialize the :class:`~martini.datacube.DataCube` with zero-values.
+
+        Any data in the data cube are discarded, and the data cube is padded as needed
+        by the beam (the same data cube object is kept).
+        """
+        self._datacube._cube_data = None
+        self._datacube.drop_pad()
         if self.beam is not None:
             self._datacube.add_pad(self.beam.needs_pad())
         return
 
+    @_requires_locked
     def preview(
         self,
         max_points: int = 5000,
@@ -1435,19 +1669,7 @@ class Martini(_BaseMartini):
 
         return
 
-    @property
-    def datacube(self) -> DataCube:
-        """
-        The :class:`~martini.datacube.DataCube` object for this mock observation.
-
-        Returns
-        -------
-        ~martini.datacube.DataCube
-            The :class:`~martini.datacube.DataCube` contained by this
-            :class:`~martini.martini.Martini` instance.
-        """
-        return self._datacube
-
+    @_requires_locked
     def insert_source_in_cube(
         self,
         skip_validation: bool = False,
@@ -1497,6 +1719,7 @@ class Martini(_BaseMartini):
 
         return
 
+    @_requires_locked
     def convolve_beam(self) -> None:
         """Convolve the beam and data cube."""
         if self.beam is None:
@@ -1544,6 +1767,7 @@ class Martini(_BaseMartini):
             )
         return
 
+    @_requires_locked
     def add_noise(self) -> None:
         """
         Insert noise into the data cube.
@@ -1609,6 +1833,7 @@ class Martini(_BaseMartini):
             )
         return
 
+    @_requires_locked
     def write_fits(
         self,
         filename: str,
@@ -1637,13 +1862,14 @@ class Martini(_BaseMartini):
             than ``uint8``) are converted by :mod:`astropy`, which needs more memory.
             Default to not do data type conversion.
         """
-        with self._logger.step(
-            "Writing data cube to FITS file...",
-            "Wrote FITS file",
-            quiet=self.quiet,
-        ) as step:
-            self._datacube.drop_pad()
-
+        with (
+            self._logger.step(
+                "Writing data cube to FITS file...",
+                "Wrote FITS file",
+                quiet=self.quiet,
+            ) as step,
+            self._datacube._without_pad(),
+        ):
             filename = str(filename)
             filename = (
                 filename + ".fits" if "fits" not in filename.split(".") else filename
@@ -1747,6 +1973,7 @@ class Martini(_BaseMartini):
 
             return
 
+    @_requires_locked
     def write_beam_fits(
         self,
         filename: str,
@@ -1843,6 +2070,7 @@ class Martini(_BaseMartini):
 
             return
 
+    @_requires_locked
     def write_hdf5(
         self,
         filename: str,
@@ -1873,14 +2101,15 @@ class Martini(_BaseMartini):
             case pixel coordinates can still be reconstructed from FITS-style
             keywords stored in the FluxCube attributes.
         """
-        with self._logger.step(
-            "Writing data cube to HDF5 file...",
-            "Wrote HDF5 file",
-            quiet=self.quiet,
-        ) as step:
+        with (
+            self._logger.step(
+                "Writing data cube to HDF5 file...",
+                "Wrote HDF5 file",
+                quiet=self.quiet,
+            ) as step,
+            self._datacube._without_pad(),
+        ):
             import h5py
-
-            self._datacube.drop_pad()
 
             filename = filename if filename[-5:] == ".hdf5" else filename + ".hdf5"
             step.end = f"Wrote HDF5 file {filename}"
@@ -2290,6 +2519,7 @@ class GlobalProfile(_BaseMartini):
             strides=np.array([[0, n]], dtype=np.int64),
         )
 
+    @_requires_locked
     def insert_source_in_spectrum(
         self, mem_lim_GB: float = 4.0, quiet: bool | None = None
     ) -> None:
@@ -2523,8 +2753,13 @@ class GlobalProfile(_BaseMartini):
         """
         return self._datacube.channel_width
 
+    @_requires_locked
     def reset(self) -> None:
-        """Re-initialize the spectrum with zero-values."""
+        """
+        Re-initialize the spectrum with zero-values.
+
+        This is also done when the source is inserted.
+        """
         super().reset()
         if hasattr(self, "_spectrum"):
             del self._spectrum

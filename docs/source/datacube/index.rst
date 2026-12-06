@@ -269,7 +269,7 @@ spectra in each pixel can be obtained as:
 Saving, loading & copying the data cube state
 +++++++++++++++++++++++++++++++++++++++++++++
 
-Because some operations that modify :class:`~martini.datacube.DataCube` objects are
+Because some operations that modify :class:`~martini.datacube.DataCube` objects can be
 computationally expensive, especially
 :meth:`~martini.martini.Martini.insert_source_in_cube`, some functionality to
 load/save/copy the state of a datacube object is provided. For instance, the result of
@@ -286,34 +286,41 @@ the cache file exists like this:
     from martini.sph_kernels import CubicSplineKernel
     from martini.spectral_models import GaussianSpectrum
 
+    cache_filename = "cache.hdf5"  # note h5py must be installed
+    cached = os.path.isfile(cache_filename)
+
     # initialization parameters omitted for this schematic example:
     source = SPHSource(...)
-    datacube = DataCube(...)
     beam = GaussianBeam(...)
     noise = GaussianNoise(...)
     sph_kernel = CubicSplineKernel(...)
     spectral_model = GaussianSpectrum(...)
+    # re-create the data cube with the source already inserted, if cached:
+    datacube = DataCube.load_state(cache_filename) if cached else DataCube(...)
 
-    m = Martini(
+    with Martini(
         source=source,
         datacube=datacube,
         beam=beam,
         noise=noise,
         sph_kernel=sph_kernel,
         spectral_model=spectral_model,
-    )
-    cache_filename = "cache.hdf5"  # note h5py must be installed
-    if not os.path.isfile(cache_filename):
-        m.insert_source_in_cube()  # expensive step
-        m.datacube.save_state(
-            cache_filename,
-            overwrite=False,  # set to True to allow overwriting existing files
-        )
-    else:
-        m.datacube.load_state(cache_filename)  # avoid expensive step
-    m.add_noise()
-    m.convolve_beam()
-    m.write_fits("my_mock.fits")
+    ) as m:
+        if not cached:
+            m.insert_source_in_cube()  # expensive step
+            m.datacube.save_state(
+                cache_filename,
+                overwrite=False,  # set to True to allow overwriting existing files
+            )
+        m.add_noise()
+        m.convolve_beam()
+        m.write_fits("my_mock.fits")
+
+A data cube passed to :class:`~martini.martini.Martini` keeps any data that it contains,
+so a re-created data cube can be given a different noise realization or beam than the one
+originally used. Inserting a source discards any data in the data cube (with a warning),
+so to insert several sources into the same data cube, combine them first with
+:class:`~martini.sources.combined_source.CombinedSource`.
 
 .. warning::
 
@@ -337,52 +344,49 @@ mock observations that share some common initial steps and then differ later:
 
     # initialization parameters omitted for this schematic example:
     source = SPHSource(...)
-    datacube1 = DataCube(...)
-    datacube2 = datacube1.copy()  # placeholder, we'll replace it below
     beam1 = GaussianBeam(bmaj=30 * U.arcsec, bmin=30 * U.arcsec)
     beam2 = GaussianBeam(bmaj=15 * U.arcsec, bmin=15 * U.arcsec)
     noise = GaussianNoise(...)
     sph_kernel = CubicSplineKernel(...)
     spectral_model = GaussianSpectrum(...)
 
-    m1 = Martini(
+    with Martini(
         source=source,
-        datacube=datacube1,
+        datacube=DataCube(...),
         beam=beam1,
         noise=noise,
         sph_kernel=sph_kernel,
         spectral_model=spectral_model,
-    )
-    m2 = Martini(
+    ) as m1:
+        m1.insert_source_in_cube()  # expensive step
+        datacube2 = m1.datacube.copy()  # bypass expensive step for the second mock
+        m1.add_noise()
+        m1.convolve_beam()
+        m1.write_fits("my_mock1.fits")
+    # the components used by m1 are released at the end of its block, re-use them:
+    with Martini(
         source=source,
         datacube=datacube2,
         beam=beam2,
         noise=noise,
         sph_kernel=sph_kernel,
         spectral_model=spectral_model,
-    )
-    m1.insert_source_in_cube()  # expensive step
-    m2.datacube = m1.datacube.copy()  # bypass expensive step
-    m1.add_noise()
-    m2.add_noise()
-    m1.convolve_beam()
-    m2.convolve_beam()
-    m1.write_fits("my_mock1.fits")
-    m2.write_fits("my_mock2.fits")
+    ) as m2:
+        m2.add_noise()
+        m2.convolve_beam()
+        m2.write_fits("my_mock2.fits")
 
 .. warning::
 
-   The example using :meth:`~martini.datacube.DataCube.copy` has a subtle potential
-   pitfall. Because of the padding applied to the datacube when creating the
-   :class:`~martini.martini.Martini` object in preparation for convolution with the beam
-   (see :doc:`core routines </martini/index>` section), the two datacubes have different
-   dimensions once ``m1`` and ``m2`` are initialized. A given beam requires a *minimum*
-   pad size, so this example has been carefully constructed to copy the datacube
-   associated with ``m1`` (with the larger pad associated with the larger beam) into
-   ``m2`` (that requires a smaller pad because of the smaller beam). Trying to swap which
-   :class:`~martini.datacube.DataCube` is copied results in a pad that is too small when
-   the :meth:`~martini.martini.Martini.convolve_beam` step is reached and raises an error
-   similar to:
+   These examples have a subtle potential pitfall. The data cube is padded in preparation
+   for convolution with the beam (see :doc:`core routines </martini/index>` section),
+   and a saved, re-created or copied data cube keeps the padding for the beam that it was
+   created with. A given beam requires a *minimum* pad size, so the copy example has been
+   carefully constructed to copy the datacube associated with ``m1`` (with the larger pad
+   associated with the larger beam) for use with ``m2`` (that requires a smaller pad
+   because of the smaller beam). Swapping the beams results in a pad that is too small
+   when the :meth:`~martini.martini.Martini.convolve_beam` step is reached and raises an
+   error similar to:
 
    .. code-block::
 
@@ -390,5 +394,5 @@ mock observations that share some common initial steps and then differ later:
        a datacube state with datacube.load_state that was previously initialized by
        martini with a smaller beam?)
 
-   It is a known issue that this kind of workflow is quite a fragile construct. Some
-   streamlining and simplification is planned for future code development.
+   In this case the source must be inserted again (which pads the data cube as needed by
+   the beam) before convolving.

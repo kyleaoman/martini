@@ -18,14 +18,18 @@ Once all of the component modules are set up, creating an instance of
     sph_kernel = GaussianKernel(...)
     spectral_model = GaussianSpectrum(...)
 
-    m = Martini(
+    with Martini(
         source=source,
         datacube=datacube,
         beam=beam,
         noise=noise,
         sph_kernel=sph_kernel,
         spectral_model=spectral_model,
-    )
+    ) as m:
+        m.insert_source_in_cube()
+        m.add_noise()
+        m.convolve_beam()
+        m.write_fits("mock.fits")
 
 The arguments to the various modules are omitted here (replaced with ``...``), check the
 documentation pages of each module for details. The ``source``, ``datacube``,
@@ -36,15 +40,44 @@ perhaps want to later insert your mock into an observed noise cube). There is on
 optional argument ``quiet`` (defaulting to ``False``) that can be switched on for batch
 jobs where you don't want any log messages.
 
+Using the component modules
++++++++++++++++++++++++++++
+
+The :class:`~martini.martini.Martini` object takes ownership of the module instances
+passed to it (source, data cube, beam, noise and SPH kernel) while it uses them: they are
+"locked", so they cannot be modified (for instance the source cannot be rotated) or passed
+to another :class:`~martini.martini.Martini` object at the same time. Creating the
+:class:`~martini.martini.Martini` object in a ``with`` block, as above, unlocks the
+component modules at the end of the block, so that they can be used again - for example to
+make another mock observation of the same source from a different viewing angle:
+
+.. code-block:: python
+
+    for angle in (0, 30, 60):
+        source.rotate(Rotation.from_euler("x", angle, degrees=True))  # cumulative
+        with Martini(source=source, datacube=DataCube(...), ...) as m:
+            m.insert_source_in_cube()
+            m.write_fits(f"mock_{angle}.fits")
+
+When the components are unlocked, the source is returned to its state before it was used
+(including any particles that were set aside, see below) and the beam and noise are reset
+(so that the same noise is produced if the noise module is used again). After the end of
+its ``with`` block, the :class:`~martini.martini.Martini` object can only be used to
+access its results (e.g. ``m.datacube``), so output files should be written inside the
+block. A :class:`~martini.martini.Martini` object can also be created without a ``with``
+block, in which case its component modules remain locked for as long as it exists.
+
 A few things happen behind the scenes when the :class:`~martini.martini.Martini` object is
 initialized:
 
  - First, if you provided a beam, your :class:`~martini.datacube.DataCube` instance is
    padded in preparation for convolution with the beam. This is because a beam centred
    near the edge of the region of interest will pick up flux from outside of it, so
-   MARTINI needs to fill a buffer region. This padding will be removed after convolution,
-   or before any output files are written, but you may notice that your datacube doesn't
-   have the shape that you expect if you inspect it closely in the interim.
+   MARTINI needs to fill a buffer region. This padding will be removed after convolution
+   (and is not included in output files), but you may notice that your datacube doesn't
+   have the shape that you expect if you inspect it closely in the interim. A data cube
+   that is already padded (for example one re-created with
+   :meth:`~martini.datacube.DataCube.load_state`) keeps its padding.
  - Second, the source is moved to its orientation and location in the "sky" through a
    series of rotations and translations (in both position and velocity). The source
    modules allow for some inspection of the particles before making a mock observation
@@ -53,8 +86,9 @@ initialized:
  - Next, the source is checked for particles that are guaranteed not to contribute to the
    datacube because they have no overlap with it in position (including their smoothing
    kernel and the padding region) and/or velocity (including spectral broadening). This
-   speeds up later calculations, but you may notice that some particles have disappeared
-   from your source object.
+   speeds up later calculations. These particles are set aside while the source is in use,
+   so you may notice that some particles have disappeared from your source object, but
+   they are restored when the source is released.
 
 Mock observation preview
 ++++++++++++++++++++++++
@@ -152,6 +186,10 @@ that needs to be done is to call :meth:`martini.martini.Martini.insert_source_in
 .. code-block:: python
 
     m.insert_source_in_cube()
+
+Any data already in the data cube are discarded first (with a warning). To insert several
+sources into the same data cube, combine them into one source with
+:class:`~martini.sources.combined_source.CombinedSource`.
 
 There is an optional argument ``skip_validation``. Setting this to ``True`` disables
 internal accuracy checks and is only intended for experimentation/prototyping and code
@@ -261,9 +299,16 @@ you want to save a beam image you can use :meth:`~martini.martini.Martini.write_
 Extra utilities
 +++++++++++++++
 
-If for some reason you want to reset the :class:`~martini.datacube.DataCube` to its state
-when :class:`~martini.martini.Martini` was initialized, you can use the
-:meth:`~martini.martini.Martini.reset` function. It's also possible to dump the datacube
-to a cache file with :meth:`~martini.datacube.DataCube.save_state` and later recover it
-with :meth:`~martini.datacube.DataCube.load_state`. This might be useful if you want to
-avoid repeating an expensive :meth:`~martini.martini.Martini.insert_source_in_cube` call.
+It's possible to dump the datacube to a cache file with
+:meth:`~martini.datacube.DataCube.save_state` and later recover it with
+:meth:`~martini.datacube.DataCube.load_state`. This might be useful if you want to avoid
+repeating an expensive :meth:`~martini.martini.Martini.insert_source_in_cube` call: the
+recovered data cube can be passed to a new :class:`~martini.martini.Martini` object (with
+a different beam or noise, for instance) to add noise, convolve the beam and write the
+output, without inserting the source again (see :doc:`/datacube/index`). Output files can
+also be written at any stage (for example both before and after adding noise), the
+data cube can still be processed further after writing.
+
+The :meth:`~martini.martini.Martini.reset` function discards the contents of the data cube
+(this also happens when the source is inserted), keeping the same
+:class:`~martini.datacube.DataCube` object.

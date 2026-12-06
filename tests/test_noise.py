@@ -7,6 +7,9 @@ from martini.beams import GaussianBeam
 from martini import DataCube
 from astropy import units as U
 
+# noise level used with Martini objects in the tests:
+_RMS = 1.0e-9 * U.Jy * U.beam**-1
+
 
 class TestNoise:
     """Test the functionality of the noise modules."""
@@ -194,37 +197,33 @@ class TestNoiseUnits:
         ).to(datacube.current_units, equivalencies=[datacube.arcsec2_to_pix])
         assert U.allclose(noise, expected)
 
-    def test_per_area_units_converted(self, m_init):
+    def test_per_area_units_converted(self, default_martini):
         """Check that per-area noise in other units gives the same data cube."""
-        rms = m_init.noise.target_rms
-        initial = m_init.datacube._array.copy()
-        m_init.noise = GaussianNoise(rms=rms, seed=5)
-        m_init.add_noise()
-        expected = m_init.datacube._array.copy()
-        m_init.datacube._array[...] = initial
-        m_init.noise = _PerAreaNoise(rms=rms, seed=5)
-        m_init.add_noise()
-        assert m_init.datacube._array.unit == expected.unit
-        assert U.allclose(m_init.datacube._array, expected)
+        m = default_martini(noise=GaussianNoise(rms=_RMS, seed=5))
+        m.add_noise()
+        expected = m.datacube._array
+        m = default_martini(noise=_PerAreaNoise(rms=_RMS, seed=5))
+        m.add_noise()
+        assert m.datacube._array.unit == expected.unit
+        assert U.allclose(m.datacube._array, expected)
 
     @pytest.mark.parametrize("unit", (U.Jy * U.beam**-1, U.mJy * U.beam**-1))
-    def test_convolved_noise_after_beam(self, m_init, unit):
+    def test_convolved_noise_after_beam(self, default_martini, unit):
         """Check that convolved noise is added after beam convolution."""
-        rms = m_init.noise.target_rms
-        m_init.insert_source_in_cube(progressbar=False)
-        m_init.convolve_beam()
-        before = m_init.datacube._array.copy()
-        m_init.noise = _ConvolvedNoise(rms=rms, seed=7, unit=unit)
-        m_init.add_noise()
-        expected = _ConvolvedNoise(rms=rms, seed=7).generate(m_init.datacube, None)
-        assert m_init.datacube._array.unit == U.Jy * U.beam**-1
-        assert U.allclose(m_init.datacube._array - before, expected)
+        m = default_martini(noise=_ConvolvedNoise(rms=_RMS, seed=7, unit=unit))
+        m.insert_source_in_cube(progressbar=False)
+        m.convolve_beam()
+        before = m.datacube._array.copy()
+        m.add_noise()
+        expected = _ConvolvedNoise(rms=_RMS, seed=7).generate(m.datacube, None)
+        assert m.datacube._array.unit == U.Jy * U.beam**-1
+        assert U.allclose(m.datacube._array - before, expected)
 
-    def test_convolved_noise_before_beam(self, m_init):
+    def test_convolved_noise_before_beam(self, default_martini):
         """Check that convolved noise added before beam convolution is an error."""
-        m_init.noise = _ConvolvedNoise(rms=m_init.noise.target_rms)
+        m = default_martini(noise=_ConvolvedNoise(rms=_RMS))
         with pytest.raises(ValueError, match="after `convolve_beam`"):
-            m_init.add_noise()
+            m.add_noise()
 
     def test_gaussian_noise_after_beam(self, m_init):
         """Check that noise to be convolved added after beam convolution is an error."""
@@ -233,16 +232,16 @@ class TestNoiseUnits:
         with pytest.raises(ValueError, match="before convolving the beam"):
             m_init.add_noise()
 
-    def test_per_area_noise_after_beam(self, m_init):
+    def test_per_area_noise_after_beam(self, default_martini):
         """Check the error from Martini for per-area noise after beam convolution."""
-        m_init.insert_source_in_cube(progressbar=False)
-        m_init.convolve_beam()
-        m_init.noise = _PerAreaNoise(rms=m_init.noise.target_rms)
-        m_init.noise.generate = lambda datacube, beam: U.Quantity(  # bypass own check
+        m = default_martini(noise=_PerAreaNoise(rms=_RMS))
+        m.insert_source_in_cube(progressbar=False)
+        m.convolve_beam()
+        m.noise.generate = lambda datacube, beam: U.Quantity(  # bypass own check
             np.zeros(datacube._array.shape), U.Jy * U.arcsec**-2
         )
         with pytest.raises(ValueError, match="before `convolve_beam`"):
-            m_init.add_noise()
+            m.add_noise()
 
 
 class _Owner:

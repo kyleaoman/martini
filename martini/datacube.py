@@ -1,5 +1,6 @@
 """Provide the :class:`~martini.datacube.DataCube` class for creating a data cube."""
 
+import contextlib
 from typing import Self
 from types import EllipsisType
 from collections.abc import Callable, Iterator
@@ -869,6 +870,35 @@ class DataCube(_Lockable):
         self.wcs.wcs.crpix = self.wcs.wcs.crpix - np.array(retract_crpix)
         self._pad_ra, self._pad_dec = 0, 0
         return
+
+    @contextlib.contextmanager
+    def _without_pad(self) -> Iterator[None]:
+        """
+        Temporarily remove the padding, keeping the padded data.
+
+        Inside the ``with`` block the data cube appears unpadded: its array is a view of
+        the unpadded region and its WCS describes that region. On exit the padding, the
+        padded array and the WCS are restored. Changes made to the data through the view
+        are kept. This is used to write the cube without discarding the padding.
+
+        Yields
+        ------
+        None
+            Nothing; the data cube itself is temporarily unpadded.
+        """
+        if self.pad_ra == 0 and self.pad_dec == 0:
+            yield
+            return
+        pad = (self.pad_ra, self.pad_dec)
+        data = self._cube_data
+        crpix = self.wcs.wcs.crpix.copy()
+        self.drop_pad()
+        try:
+            yield
+        finally:
+            self._cube_data = data
+            self._pad_ra, self._pad_dec = pad
+            self.wcs.wcs.crpix = crpix
 
     def copy(self) -> Self:
         """
