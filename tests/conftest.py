@@ -30,7 +30,6 @@ TNG_SERVER_ERRORS = (
     "502 Server Error",
     "503 Server Error",
     "504 Server Error",
-    "403 Client Error",
 )
 
 

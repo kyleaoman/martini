@@ -452,5 +452,6 @@ class TNGSource(SPHSource):
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
             hsm_g=hsm_g,
+            coordinate_frame=coordinate_frame,
         )
         return
