@@ -1,5 +1,6 @@
 """Test functionality of HI source module."""
 
+import gc
 import os
 import warnings
 import pytest
@@ -316,7 +317,7 @@ class TestSPHSource:
             distance=0 * U.Mpc,  # avoid translation
             h=0.0,  # avoid Hubble flow boosts
         )
-        s._init_skycoords(_reset=False)
+        placed = s._coordinates_at_source()
         R_y = np.array(
             [
                 [np.cos(dec), 0, np.sin(dec)],
@@ -332,10 +333,8 @@ class TestSPHSource:
             ]
         )
         rotmat = R_y.dot(R_z)
-        assert U.allclose(s.coordinates_g.xyz.T, xyz_g.dot(rotmat))
-        assert U.allclose(
-            s.coordinates_g.differentials["s"].d_xyz.T, vxyz_g.dot(rotmat)
-        )
+        assert U.allclose(placed.xyz.T, xyz_g.dot(rotmat))
+        assert U.allclose(placed.differentials["s"].d_xyz.T, vxyz_g.dot(rotmat))
 
     @pytest.mark.parametrize("ra", (0 * U.deg, 30 * U.deg, -30 * U.deg))
     @pytest.mark.parametrize("dec", (0 * U.deg, 30 * U.deg, -30 * U.deg))
@@ -356,7 +355,7 @@ class TestSPHSource:
             distance=distance,
             vpeculiar=vpeculiar,
         )
-        s._init_skycoords(_reset=False)
+        placed = s._coordinates_at_source()
         R_y = np.array(
             [
                 [np.cos(dec), 0, np.sin(dec)],
@@ -382,27 +381,24 @@ class TestSPHSource:
             + v_direction_vectors * vhubble
             + (direction_vector * vpeculiar).T
         )
-        assert U.allclose(s.coordinates_g.xyz.T, displaced_positions)
-        assert U.allclose(
-            s.coordinates_g.differentials["s"].d_xyz.T, displaced_velocities
-        )
+        assert U.allclose(placed.xyz.T, displaced_positions)
+        assert U.allclose(placed.differentials["s"].d_xyz.T, displaced_velocities)
 
-    def test_init_skycoords_resets(self, s):
-        """Check that particle coordinate arrays reset after initialising skycoords."""
-        initial_coords = s.coordinates_g
+    def test_init_skycoords_leaves_source(self, s):
+        """Check that initialising skycoords does not change the particle coordinates."""
+        initial_xyz = s.coordinates_g.xyz.copy()
+        initial_d_xyz = s.coordinates_g.differentials["s"].d_xyz.copy()
+        initial_transforms = (
+            s._coordinate_affine_transform.copy(),
+            s._velocity_affine_transform.copy(),
+        )
         s._init_skycoords()
-        ax_equal = [
-            U.allclose(getattr(s.coordinates_g, ax), getattr(initial_coords, ax))
-            for ax in "xyz"
-        ]
-        assert all(ax_equal)
+        assert np.array_equal(s.coordinates_g.xyz, initial_xyz)
+        assert np.array_equal(s.coordinates_g.differentials["s"].d_xyz, initial_d_xyz)
+        assert np.array_equal(s._coordinate_affine_transform, initial_transforms[0])
+        assert np.array_equal(s._velocity_affine_transform, initial_transforms[1])
         # make sure that it wasn't a no-op:
-        s._init_skycoords(_reset=False)
-        ax_equal = [
-            U.allclose(getattr(s.coordinates_g, ax), getattr(initial_coords, ax))
-            for ax in "xyz"
-        ]
-        assert not all(ax_equal)
+        assert not U.allclose(s._coordinates_at_source().xyz, initial_xyz)
 
     def test_init_pixcoords(self):
         """Check pixel coordinates obtained from angular positions & velocity offsets."""
@@ -1053,6 +1049,55 @@ class TestSimbaSource:
 class TestTNGSource:
     """Test the functionality of the TNG-specific source module."""
 
+    def test_local_cutout(self, tmp_path):
+        """
+        Check a TNGSource made from a local cutout (no download needed).
+
+        The cutout is a tiny fake (full snapshot) cutout. The coordinate frame and
+        peculiar velocity given must reach the source.
+        """
+        from martini.sources.tng_source import cutout_file
+
+        simulation, snapshot, subhalo_id, halo_id = "TNG100-1", 99, 7, 3
+        n = 5
+        np.save(
+            tmp_path / f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
+            halo_id,
+        )
+        rng = np.random.default_rng(0)
+        position = np.array([1000.0, 2000.0, 3000.0])  # ckpc/h
+        with h5py.File(tmp_path / cutout_file(simulation, snapshot, halo_id), "w") as f:
+            f.create_group("Header").attrs.update(
+                {"HubbleParam": 0.7, "Redshift": 0.0, "Time": 1.0}
+            )
+            f.create_group(f"{subhalo_id}").attrs.update(
+                {"pos": position, "vel": np.zeros(3)}
+            )
+            gas = f.create_group("PartType0")
+            gas["Masses"] = np.full(n, 1.0e-4)  # 1e10 Msun / h
+            gas["Velocities"] = rng.normal(0, 50, (n, 3))  # km/s
+            gas["InternalEnergy"] = np.full(n, 100.0)  # (km/s)^2
+            gas["ElectronAbundance"] = np.full(n, 0.01)
+            gas["NeutralHydrogenAbundance"] = np.full(n, 0.9)
+            gas["StarFormationRate"] = np.zeros(n)  # Msun / yr
+            gas["Density"] = np.full(n, 1.0e-3)  # 1e10 Msun / h / (ckpc / h)^3
+            gas["CenterOfMass"] = position + rng.normal(0, 5, (n, 3))  # ckpc/h
+            gas["GFM_Metals"] = np.tile([0.76] + [0.0] * 9, (n, 1))
+        source = TNGSource(
+            simulation,
+            snapshot,
+            subhalo_id,
+            api_key="not used with a local cutout",
+            cutout_dir=str(tmp_path),
+            distance=4 * U.Mpc,
+            vpeculiar=50 * U.km / U.s,
+            coordinate_frame=FK5(),
+        )
+        assert source.npart == n
+        assert isinstance(source.coordinate_frame, FK5)
+        assert source.vpeculiar == 50 * U.km / U.s
+        assert (source.mHI_g > 0).all()
+
     def test_notebook_version(self):
         """Check that notebook installs current verison of martini."""
         with open("examples/martini_TNG.ipynb") as f:
@@ -1152,8 +1197,12 @@ class TestTNGSource:
                 ) as f:
                     # this was actually a mini snapshot:
                     assert "CenterOfMass" not in f["PartType0"].keys()
-            except HTTPError:
-                pytest.xfail("Failed, but due to TNG server issue.")
+            except HTTPError as error:
+                if any(
+                    server_error in str(error) for server_error in TNG_SERVER_ERRORS
+                ):
+                    pytest.xfail("Failed, but due to TNG server issue.")
+                raise
 
 
 class TestFIRESource:
@@ -1292,9 +1341,12 @@ class TestCombinedSource:
         assert combined_source.spectralcoords is not None
         assert isinstance(combined_source.skycoords, SkyCoord)
         assert isinstance(combined_source.spectralcoords, SpectralCoord)
+        # the coordinates are stored by the combined source only:
         for i in (0, 1):
-            assert combined_source.sources[i].skycoords is not None
-            assert combined_source.sources[i].spectralcoords is not None
+            assert combined_source.sources[i].skycoords is None
+            assert combined_source.sources[i].spectralcoords is None
+        for source in combined_source.sources:
+            source._init_skycoords()
         for prop in ("ra", "dec", "distance"):
             assert U.allclose(
                 getattr(combined_source.skycoords, prop)[:n1],
@@ -1377,14 +1429,6 @@ class TestCombinedSource:
             assert (
                 combined_source.sources[i].coordinates_g.size == initial_npart_s[i] // 2
             )
-            assert combined_source.sources[i].skycoords.size == initial_npart_s[i] // 2
-            assert (
-                combined_source.sources[i].spectralcoords.size
-                == initial_npart_s[i] // 2
-            )
-            assert (
-                combined_source.sources[i].pixcoords.shape[1] == initial_npart_s[i] // 2
-            )
 
     def test_mask_initialized_props(self, combined_source, dc_zeros):
         """Test that masking applies to both combined and contained sources."""
@@ -1417,18 +1461,8 @@ class TestCombinedSource:
             assert (
                 combined_source.sources[i].coordinates_g.size == initial_npart_s[i] // 2
             )
-            assert combined_source.sources[i].skycoords.size == initial_npart_s[i] // 2
-            assert (
-                combined_source.sources[i].spectralcoords.size
-                == initial_npart_s[i] // 2
-            )
-            assert (
-                combined_source.sources[i].pixcoords.shape[1] == initial_npart_s[i] // 2
-            )
-            assert (
-                combined_source.sources[i].specsys_velocities.size
-                == initial_npart_s[i] // 2
-            )
+            # the coordinates are stored by the combined source only:
+            assert combined_source.sources[i].skycoords is None
 
     def test_mask_selects_particles(self, combined_source):
         """Check that each contained source is masked with its own part of the mask."""
@@ -1450,6 +1484,10 @@ class TestCombinedSource:
         assert combined_source.los_distance_pixcoords is None
         combined_source._init_pixcoords(dc_zeros, n_px_los=8)
         assert combined_source.los_distance_pixcoords.shape == (combined_source.npart,)
+        # each source's LoS coordinates are centred on its own distance:
+        for source in combined_source.sources:
+            source._init_skycoords()
+            source._init_pixcoords(dc_zeros, n_px_los=8)
         assert U.allclose(
             combined_source.los_distance_pixcoords,
             np.concatenate(
@@ -1467,6 +1505,9 @@ class TestCombinedSource:
         combined_source._init_skycoords()
         combined_source._init_pixcoords(dc_zeros)
         assert combined_source.specsys_velocities.shape == (combined_source.npart,)
+        for source in combined_source.sources:
+            source._init_skycoords()
+            source._init_pixcoords(dc_zeros)
         assert U.allclose(
             combined_source.specsys_velocities,
             np.concatenate(
@@ -1476,9 +1517,7 @@ class TestCombinedSource:
         with pytest.raises(ValueError, match="Wrong number of elements"):
             combined_source.specsys_velocities = combined_source.specsys_velocities[1:]
         combined_source.specsys_velocities = None
-        assert all(
-            source.specsys_velocities is None for source in combined_source.sources
-        )
+        assert combined_source.specsys_velocities is None
 
     def test_reinit_coords(self, combined_source, dc_zeros):
         """Check that re-initialized coordinates are combined from the sources again."""
@@ -1493,6 +1532,9 @@ class TestCombinedSource:
         combined_source._init_skycoords()
         dc_zeros.add_pad((2, 3))
         combined_source._init_pixcoords(dc_zeros, n_px_los=10)
+        for s in combined_source.sources:
+            s._init_skycoords()
+            s._init_pixcoords(dc_zeros, n_px_los=10)
         assert not U.allclose(combined_source.skycoords.ra, first_skycoords.ra)
         assert U.allclose(
             combined_source.skycoords.ra,
@@ -1522,12 +1564,12 @@ class TestCombinedSource:
         )
 
     @pytest.mark.parametrize("masked", (False, True))
-    def test_coords_shared_with_sources(self, combined_source, dc_zeros, masked):
+    def test_coords_stored_by_combined_source(self, combined_source, dc_zeros, masked):
         """
-        Check that the combined coordinates share memory with those of the sources.
+        Check that the combined coordinates are stored by the combined source only.
 
-        In-place modifications of the combined coordinates must reach the sources (and
-        vice versa), including after masking.
+        The sources are not given coordinates, and in-place modifications of the
+        combined coordinates persist, including after masking.
         """
         combined_source._init_skycoords()
         combined_source._init_pixcoords(dc_zeros, n_px_los=8)
@@ -1536,28 +1578,22 @@ class TestCombinedSource:
             mask[::2] = False
             combined_source.apply_mask(mask)
         for source in combined_source.sources:
-            assert np.shares_memory(combined_source.pixcoords, source.pixcoords)
-            assert np.shares_memory(
-                combined_source.los_distance_pixcoords, source.los_distance_pixcoords
-            )
-            assert np.shares_memory(
-                combined_source.specsys_velocities, source.specsys_velocities
-            )
-            assert np.shares_memory(
-                combined_source.skycoords.data.lon, source.skycoords.data.lon
-            )
-            assert np.shares_memory(
-                combined_source.spectralcoords, source.spectralcoords
-            )
-            # the target of the spectral coordinates is indexed consistently:
-            assert U.allclose(
-                source.spectralcoords.radial_velocity, source.skycoords.radial_velocity
-            )
-        combined_source.pixcoords[:2] += 1 * U.pix
+            for name in (
+                "skycoords",
+                "spectralcoords",
+                "pixcoords",
+                "los_distance_pixcoords",
+                "specsys_velocities",
+            ):
+                assert getattr(source, name) is None
+        # the target of the spectral coordinates is indexed consistently:
         assert U.allclose(
-            combined_source.pixcoords,
-            np.hstack([source.pixcoords for source in combined_source.sources]),
+            combined_source.spectralcoords.radial_velocity,
+            combined_source.skycoords.radial_velocity,
         )
+        before = combined_source.pixcoords.copy()
+        combined_source.pixcoords[:2] += 1 * U.pix
+        assert U.allclose(combined_source.pixcoords[:2], before[:2] + 1 * U.pix)
 
     def test_pixcoords_setters(self, combined_source, dc_zeros):
         """Check the pixel coordinate getter and setters for invalid use."""
@@ -1572,8 +1608,7 @@ class TestCombinedSource:
                 np.zeros(combined_source.npart - 1) * U.pix
             )
         combined_source.los_distance_pixcoords = None
-        for source in combined_source.sources:
-            assert source.los_distance_pixcoords is None
+        assert combined_source.los_distance_pixcoords is None
 
     def test_input_fields_follow_sources(self, combined_source):
         """Check that the combined input fields follow changes to the sources."""
@@ -1652,11 +1687,6 @@ class TestCombinedSource:
     def test_skycoords_setter(self, combined_source):
         """Check that the skycoords setter works correctly."""
         combined_source._skycoords = None
-        for source in combined_source.sources:
-            source._init_skycoords()
-            source.skycoords.ra[...] = 0 * U.deg
-            source.skycoords.dec[...] = 0 * U.deg
-            source.skycoords.distance[...] = 0 * U.Mpc
         with pytest.raises(ValueError, match="Wrong number of elements"):
             combined_source.skycoords = SkyCoord(
                 CartesianRepresentation(
@@ -1686,17 +1716,13 @@ class TestCombinedSource:
             copy=True,
         )
         assert combined_source._skycoords is not None
+        assert (combined_source.skycoords.distance != 0).all()
         for source in combined_source.sources:
-            assert (source.skycoords.ra != 0).all()
-            assert (source.skycoords.dec != 0).all()
-            assert (source.skycoords.distance != 0).all()
+            assert source.skycoords is None
 
     def test_spectralcoords_setter(self, combined_source):
         """Check that the spectralcoords setter works correctly."""
         combined_source._spectralcoords = None
-        for source in combined_source.sources:
-            source._init_skycoords()
-            source.spectralcoords.radial_velocity[...] = 0 * U.km / U.s
         origin_skycoord = SkyCoord(
             x=0 * U.kpc,
             y=0 * U.kpc,
@@ -1750,8 +1776,9 @@ class TestCombinedSource:
             observer=origin_skycoord,
         )
         assert combined_source._spectralcoords is not None
+        assert (combined_source.spectralcoords.radial_velocity != 0).all()
         for source in combined_source.sources:
-            assert (source.spectralcoords.radial_velocity != 0).all()
+            assert source.spectralcoords is None
 
     def test_mask_out_one_source(self, combined_source, dc_zeros):
         """Check that masking out all particles of one source leaves it empty."""
@@ -1765,11 +1792,9 @@ class TestCombinedSource:
         empty, full = combined_source.sources
         assert empty.npart == 0
         assert full.npart == n2
-        assert empty.skycoords.shape == (0,)
-        assert empty.spectralcoords.shape == (0,)
-        assert empty.spectralcoords.target.shape == (0,)
-        assert empty.pixcoords.shape == (3, 0)
+        assert empty.mHI_g.shape == (0,)
         assert combined_source.skycoords.shape == (n2,)
+        assert combined_source.spectralcoords.target.shape == (n2,)
         assert combined_source.pixcoords.shape == (3, n2)
 
     def test_apply_badmask(self, combined_source):
@@ -1861,3 +1886,324 @@ class TestCombinedSource:
             )
             / masses.sum(),
         )
+
+
+class _Owner:
+    """Stand-in for an object (e.g. :class:`~martini.martini.Martini`) using a source."""
+
+
+def _labelled(source):
+    """
+    Label the particles of a source with their index, as their temperature.
+
+    Parameters
+    ----------
+    source : ~martini.sources.sph_source.SPHSource
+        The source (not locked).
+
+    Returns
+    -------
+    ~martini.sources.sph_source.SPHSource
+        The same source, with ``T_g`` set to the particle indices (in K).
+    """
+    source.T_g = np.arange(source.npart) * U.K
+    return source
+
+
+class TestSourceLocking:
+    """Test locking sources for use by another object, and pruning locked sources."""
+
+    @pytest.mark.parametrize("combined", (False, True))
+    def test_prune_gives_views_of_remaining(
+        self, s, combined_source, dc_zeros_basic, combined
+    ):
+        """Check that pruned particles are hidden, and remaining ones are views."""
+        source = _labelled(combined_source if combined else s)
+        n = source.npart
+        owner = _Owner()
+        source._lock(owner)
+        source._init_skycoords()
+        source._init_pixcoords(dc_zeros_basic, n_px_los=8)
+        ra_before = source.skycoords.ra.copy()
+        pix_before = source.pixcoords.copy()
+        mask = np.zeros(n, dtype=bool)
+        mask[::3] = True
+        source._prune_particles(mask)
+        assert source.npart == mask.sum()
+        assert source._n_total == n
+        # the remaining particles, in their original order:
+        assert np.array_equal(source.T_g.to_value(U.K), np.flatnonzero(mask))
+        for name in ("mHI_g", "hsm_g", "los_distance_pixcoords", "specsys_velocities"):
+            value = getattr(source, name)
+            # (a scalar is one value for all particles)
+            assert value.isscalar or value.shape == (mask.sum(),)
+        assert source.coordinates_g.size == mask.sum()
+        assert source.pixcoords.shape == (3, mask.sum())
+        assert U.allclose(source.pixcoords, pix_before[:, mask])
+        assert U.allclose(source.skycoords.ra, ra_before[mask])
+        assert source.spectralcoords.target.size == mask.sum()
+        # views of the stored arrays, so in-place changes are kept:
+        assert np.shares_memory(source.mHI_g, source._mHI_g)
+        assert np.shares_memory(source.pixcoords, source._pixcoords)
+        source.pixcoords[:2] += 1 * U.pix
+        assert U.allclose(source.pixcoords[:2], pix_before[:2, mask] + 1 * U.pix)
+
+    def test_prune_twice(self, s):
+        """Check that a second pruning applies to the remaining particles."""
+        source = _labelled(s)
+        source._lock(owner := _Owner())
+        first = np.zeros(source.npart, dtype=bool)
+        first[::2] = True
+        source._prune_particles(first)
+        second = np.zeros(source.npart, dtype=bool)
+        second[:5] = True
+        source._prune_particles(second)
+        assert source.npart == 5
+        assert np.array_equal(
+            source.T_g.to_value(U.K), np.flatnonzero(first)[np.flatnonzero(second)]
+        )
+        source._unlock(owner)
+        assert np.array_equal(np.sort(source.T_g.to_value(U.K)), np.arange(1000))
+
+    def test_prune_requires_lock(self, s):
+        """Check that only a locked source can be pruned, with a mask of matching size."""
+        with pytest.raises(RuntimeError, match="Only a locked source can be pruned"):
+            s._prune_particles(np.ones(s.npart, dtype=bool))
+        owner = _Owner()  # kept alive, so the source stays locked
+        s._lock(owner)
+        with pytest.raises(ValueError, match="Mask must have same length"):
+            s._prune_particles(np.ones(s.npart + 1, dtype=bool))
+
+    @pytest.mark.parametrize("combined", (False, True))
+    def test_unlock_restores(self, s, combined_source, dc_zeros_basic, combined):
+        """Check that releasing a source restores all particles and clears coordinates."""
+        source = _labelled(combined_source if combined else s)
+        n = source.npart
+        source._lock(owner := _Owner())
+        source._init_skycoords()
+        source._init_pixcoords(dc_zeros_basic, n_px_los=8)
+        source._prune_particles(np.arange(n) % 4 == 0)
+        with pytest.raises(RuntimeError, match="not locked by this object"):
+            source._unlock(_Owner())
+        source._unlock(owner)
+        assert not source._locked
+        assert source.npart == n
+        assert np.array_equal(np.sort(source.T_g.to_value(U.K)), np.arange(n))
+        assert source._skycoords is None
+        assert source._spectralcoords is None
+        assert source._pixcoords is None
+        assert source._los_distance_pixcoords is None
+        assert source._specsys_velocities is None
+        # usable (and changeable) again:
+        source.apply_mask(np.ones(n, dtype=bool))
+        source._init_skycoords()
+        assert source.skycoords.size == n
+
+    def test_lock_by_another_raises(self, s):
+        """Check that a locked source cannot be locked by another object."""
+        s._lock(owner := _Owner())
+        s._lock(owner)  # locking again by the same object is allowed
+        with pytest.raises(RuntimeError, match=r"in use by a _Owner .*``with``"):
+            s._lock(_Owner())
+
+    @pytest.mark.parametrize(
+        "change",
+        (
+            lambda src: src.rotate(Rotation.from_euler("x", 30, degrees=True)),
+            lambda src: src.rotate(L_coords=L_coords()),
+            lambda src: src.translate(np.ones(3) * U.kpc),
+            lambda src: src.boost(np.ones(3) * U.km / U.s),
+            lambda src: src.apply_mask(np.ones(src.npart, dtype=bool)),
+            lambda src: setattr(src, "T_g", src.T_g),
+            lambda src: setattr(src, "mHI_g", src.mHI_g),
+            lambda src: setattr(src, "coordinates_g", src.coordinates_g),
+            lambda src: setattr(src, "pixcoords", None),
+            lambda src: setattr(src, "ra", 1 * U.deg),
+            lambda src: setattr(src, "distance", 1 * U.Mpc),
+            lambda src: setattr(src, "vpeculiar", 1 * U.km / U.s),
+        ),
+    )
+    def test_locked_source_rejects_changes(self, s, change):
+        """Check that the particles and position of a locked source cannot be changed."""
+        owner = _Owner()  # kept alive, so the source stays locked
+        s._lock(owner)
+        with pytest.raises(RuntimeError, match="in use by a _Owner"):
+            change(s)
+
+    def test_locked_affine_load_rejected(self, s, tmp_path_factory):
+        """Check that transformations cannot be loaded into a locked source."""
+        fname = str(tmp_path_factory.mktemp("affine") / "affine.npy")
+        s.save_current_affine_transformations(fname)
+        owner = _Owner()  # kept alive, so the source stays locked
+        s._lock(owner)
+        with pytest.raises(RuntimeError, match="in use by a _Owner"):
+            s.load_affine_transformations(fname)
+
+    def test_locked_source_allows(self, s):
+        """Check what can still be done with a locked source."""
+        owner = _Owner()  # kept alive, so the source stays locked
+        s._lock(owner)
+        s.rotate()  # no rotation is not a change
+        s.some_other_attribute = 1  # not a property of the particles
+        s.save_current_rotation  # reading is fine
+        assert s.current_rotation.shape == (3, 3)
+
+    def test_deleted_owner_releases(self, s, dc_zeros_basic):
+        """Check that a source locked by a deleted object is released when next used."""
+        owner = _Owner()
+        s._lock(owner)
+        s._init_skycoords()
+        s._prune_particles(np.arange(s.npart) < 10)
+        assert s._locked
+        del owner
+        gc.collect()
+        assert not s._locked
+        s.translate(np.ones(3) * U.kpc)  # releases the source
+        assert s.npart == 1000
+        assert s._skycoords is None
+        s._lock(_Owner())
+
+    def test_preview_while_locked(self, s, dc_zeros_basic):
+        """Check that a locked source can be previewed, without changing it."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+        owner = _Owner()  # kept alive, so the source stays locked
+        s._lock(owner)
+        s._init_skycoords()
+        s._prune_particles(np.arange(s.npart) < 10)
+        skycoords = s._skycoords
+        figure = s.preview(lim=1 * U.deg, vlim=1000 * U.km / U.s)
+        # only the remaining particles are shown:
+        assert figure.axes[0].collections[0].get_offsets().shape == (10, 2)
+        assert s._skycoords is skycoords
+        plt.close(figure)
+
+    def test_combined_locks_sources(self, combined_source):
+        """Check that locking a combined source locks the sources it combines."""
+        combined_source._lock(owner := _Owner())
+        for source in combined_source.sources:
+            assert source._locked
+            with pytest.raises(RuntimeError, match="in use by a CombinedSource"):
+                source.rotate(Rotation.from_euler("x", 30, degrees=True))
+            with pytest.raises(RuntimeError, match="in use by a CombinedSource"):
+                source._lock(_Owner())
+        combined_source._unlock(owner)
+        for source in combined_source.sources:
+            assert not source._locked
+            source.rotate(Rotation.from_euler("x", 30, degrees=True))
+
+    def test_combined_lock_rollback(self, combined_source):
+        """Check that a combined source is not locked if one of its sources is in use."""
+        first, second = combined_source.sources
+        second._lock(other := _Owner())
+        with pytest.raises(RuntimeError, match="in use by a _Owner"):
+            combined_source._lock(_Owner())
+        assert not combined_source._locked
+        assert not first._locked
+        assert second._owner() is other
+
+    def test_combined_prune_leaves_sources(self, combined_source):
+        """Check that pruning a combined source prunes its own copy of the particles."""
+        n1, n2 = (source.npart for source in combined_source.sources)
+        masses = [source.mHI_g.copy() for source in combined_source.sources]
+        combined_source._lock(owner := _Owner())
+        assert not any(
+            np.shares_memory(combined_source.mHI_g, source.mHI_g)
+            for source in combined_source.sources
+        )
+        mask = np.zeros(n1 + n2, dtype=bool)
+        mask[n1 - 3 : n1 + 2] = True
+        combined_source._prune_particles(mask)
+        assert combined_source.npart == 5
+        assert U.allclose(
+            combined_source.mHI_g, np.concatenate(masses)[mask], rtol=0, atol=0 * U.Msun
+        )
+        for source, before in zip(combined_source.sources, masses):
+            assert source.npart == before.size
+            assert np.array_equal(source.mHI_g, before)
+        combined_source._unlock(owner)
+        assert combined_source.npart == n1 + n2
+        assert not combined_source._has_storage
+
+    def test_combined_coords_after_prune(self, combined_source, dc_zeros_basic):
+        """Check that coordinates re-initialized after pruning follow the pruned order."""
+        owner = _Owner()  # kept alive, so the source stays locked
+        combined_source._lock(owner)
+        combined_source._init_skycoords()
+        combined_source._init_pixcoords(dc_zeros_basic, n_px_los=8)
+        mask = np.zeros(combined_source.npart, dtype=bool)
+        mask[::7] = True
+        mask[-3:] = True
+        ra = combined_source.skycoords.ra.copy()
+        los = combined_source.los_distance_pixcoords.copy()
+        combined_source._prune_particles(mask)
+        combined_source._init_skycoords()
+        combined_source._init_pixcoords(dc_zeros_basic, n_px_los=8)
+        assert U.allclose(combined_source.skycoords.ra, ra[mask])
+        assert U.allclose(combined_source.los_distance_pixcoords, los[mask])
+
+    def test_combined_deleted_owner_releases(self, combined_source):
+        """Check that sources locked through a combined source are released with it."""
+        owner = _Owner()
+        combined_source._lock(owner)
+        first = combined_source.sources[0]
+        del owner
+        gc.collect()
+        assert not first._locked
+        first.rotate(Rotation.from_euler("x", 30, degrees=True))
+        assert not combined_source._has_storage
+        new_owner = _Owner()  # kept alive, so the source stays locked
+        combined_source._lock(new_owner)
+        assert first._locked
+
+    def test_combined_preview_remaining(self, combined_source):
+        """Check that a pruned combined source previews only the remaining particles."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+        n1 = combined_source.sources[0].npart
+        owner = _Owner()  # kept alive, so the source stays locked
+        combined_source._lock(owner)
+        # keep 4 particles of the second source only:
+        mask = np.zeros(combined_source.npart, dtype=bool)
+        mask[n1 : n1 + 4] = True
+        combined_source._prune_particles(mask)
+        figure = combined_source.preview(lim=1 * U.deg, vlim=1000 * U.km / U.s)
+        assert len(figure.axes[0].collections) == 1
+        assert figure.axes[0].collections[0].get_offsets().shape == (4, 2)
+        plt.close(figure)
+
+    @pytest.mark.parametrize("field", ("T_g", "hsm_g"))
+    def test_combined_scalar_and_missing_fields(self, single_particle_source, field):
+        """Check combining sources with scalar, missing or partly missing fields."""
+        unit = U.K if field == "T_g" else U.kpc
+        scalar = single_particle_source(**{field: 3 * unit})
+        array = single_particle_source(**{field: np.ones(1) * unit})
+        combined = CombinedSource([scalar, array])
+        assert U.allclose(getattr(combined, field), [3, 1] * unit)
+        missing = CombinedSource(
+            [single_particle_source(**{field: None}) for _ in range(2)]
+        )
+        assert getattr(missing, field) is None
+        partly = CombinedSource([single_particle_source(**{field: None}), array])
+        with pytest.raises(ValueError, match="only some have"):
+            getattr(partly, field)
+
+    def test_particle_field_on_class(self):
+        """Check that the particle fields are descriptors on the class."""
+        assert SPHSource.mHI_g.name == "mHI_g"
+        assert SPHSource.mHI_g._private_name == "_mHI_g"
+
+    def test_combined_pixcoords_need_skycoords(self, combined_source, dc_zeros_basic):
+        """Check that combined pixel coordinates need the sky coordinates first."""
+        with pytest.raises(RuntimeError, match="Call _init_skycoords before calling"):
+            combined_source._init_pixcoords(dc_zeros_basic)

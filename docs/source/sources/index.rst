@@ -337,6 +337,18 @@ A source can be masked to remove particles, if desired. The method
 :meth:`~martini.sources.sph_source.SPHSource.apply_mask` enables this. It accepts a
 boolean array (or other objects that can be used to index numpy arrays).
 
+Re-using sources
+++++++++++++++++
+
+While a source is used by a :class:`~martini.martini.Martini` object (or other MARTINI
+objects such as :class:`~martini.martini.GlobalProfile`), it is locked: it cannot be
+modified (e.g. rotated, translated, boosted or masked) or used by another such object.
+Particles that will not contribute to the mock observation are set aside (the particle
+properties of the source then give only the remaining particles). Creating the
+:class:`~martini.martini.Martini` object in a ``with`` block releases the source at the
+end of the block: all of its particles are restored, and it can be modified and used again
+(see :doc:`/martini/index`).
+
 Combining sources
 +++++++++++++++++
 

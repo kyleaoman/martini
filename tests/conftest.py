@@ -1,22 +1,25 @@
 """Set up fixtures and helpers for tests."""
 
-import pytest
-from pytest import FixtureRequest
-import os
 import contextlib
 import functools
+import os
+from collections.abc import Callable, Generator
+from typing import TYPE_CHECKING
+
 import numpy as np
-from typing import TYPE_CHECKING, Generator, Callable
+import pytest
+from pytest import FixtureRequest
 from astropy import units as U
 from astropy import wcs
 from astropy.coordinates import ICRS
+
 from martini.martini import Martini, GlobalProfile, _BaseMartini
 from martini.datacube import DataCube, HIfreq
-from martini.beams import GaussianBeam
-from martini.noise import GaussianNoise
+from martini.beams import GaussianBeam, _BaseBeam
+from martini.noise import GaussianNoise, _BaseNoise
 from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
-from martini.spectral_models import GaussianSpectrum, _FlatSpectra
-from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel
+from martini.spectral_models import GaussianSpectrum, _BaseSpectrum, _FlatSpectra
+from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel, _BaseSPHKernel
 
 if TYPE_CHECKING:
     from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
@@ -30,7 +33,6 @@ TNG_SERVER_ERRORS = (
     "502 Server Error",
     "503 Server Error",
     "504 Server Error",
-    "403 Client Error",
 )
 
 
@@ -314,9 +316,35 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
         quiet=True,
         _prune_kwargs=prune_kwargs,
     )
-    npart = m.source.npart
     m._insert_source_in_cube(skip_validation=True)
-    return n, npart, m._datacube._array
+    return n, m.source.npart, m._datacube._array
+
+
+def _initialized_kernel(
+    kernel: _BaseSPHKernel, source: SPHSource, datacube: DataCube
+) -> _BaseSPHKernel:
+    """
+    Initialize the smoothing lengths and ranges of a kernel for a source and datacube.
+
+    Parameters
+    ----------
+    kernel : ~martini.sph_kernels._BaseSPHKernel
+        The kernel.
+
+    source : ~martini.sources.sph_source.SPHSource
+        The source, with sky coordinates initialized.
+
+    datacube : ~martini.datacube.DataCube
+        The datacube.
+
+    Returns
+    -------
+    ~martini.sph_kernels._BaseSPHKernel
+        The same kernel.
+    """
+    kernel._init_sm_lengths(source=source, datacube=datacube)
+    kernel._init_sm_ranges(ndim=2)
+    return kernel
 
 
 def _dense_spectra(
@@ -435,8 +463,60 @@ def _random_datacube(
     return dc
 
 
+def _default_datacube(
+    freq_channels: bool = False, **datacube_kwargs: object
+) -> DataCube:
+    """
+    Make the :class:`~martini.datacube.DataCube` of the ``m`` fixtures.
+
+    16x16 pixels of 15 arcsec at RA and Dec of 0, and 16 channels of 4 km/s centred on the
+    systemic velocity of the test sources (at 3 Mpc in the Hubble flow, so 210 km/s).
+
+    Parameters
+    ----------
+    freq_channels : bool, optional
+        If ``True``, the channels are spaced in frequency, otherwise in velocity.
+
+    **datacube_kwargs : dict
+        Arguments of the :class:`~martini.datacube.DataCube` replacing the defaults (e.g.
+        ``px_size`` or ``dec``).
+
+    Returns
+    -------
+    ~martini.datacube.DataCube
+        The data cube (not allocated).
+    """
+    spectral_centre = SPHSource(**_SINGLE_PARTICLE).vsys
+    channel_width = 4 * U.km / U.s
+    if freq_channels:
+        spectral_centre, channel_width = _frequency_channels(
+            spectral_centre, channel_width
+        )
+    return DataCube(
+        **(
+            dict(
+                n_px_ra=16,
+                n_px_dec=16,
+                n_channels=16,
+                spectral_centre=spectral_centre,
+                px_size=15.0 * U.arcsec,
+                channel_width=channel_width,
+            )
+            | datacube_kwargs
+        )
+    )
+
+
+# noise level of the Martini of the ``m`` fixtures:
+_DEFAULT_NOISE_RMS = 1.0e-9 * U.Jy * U.beam**-1
+
+
 def _default_martini(
-    noise: bool, freq_channels: bool = False, source: SPHSource | None = None
+    noise: bool | _BaseNoise,
+    freq_channels: bool = False,
+    source: SPHSource | None = None,
+    beam: bool = True,
+    **datacube_kwargs: U.Quantity,
 ) -> Martini:
     """
     Make the :class:`~martini.martini.Martini` of the ``m`` fixtures.
@@ -446,8 +526,8 @@ def _default_martini(
 
     Parameters
     ----------
-    noise : bool
-        If ``True``, include Gaussian noise.
+    noise : bool or ~martini.noise._BaseNoise
+        If ``True``, include Gaussian noise. A noise model can also be given.
 
     freq_channels : bool, optional
         If ``True``, the channels of the cube are spaced in frequency, otherwise in
@@ -457,35 +537,117 @@ def _default_martini(
         A source to use instead of the single particle source. The cube is still centred
         on the systemic velocity of the single particle source.
 
+    beam : bool, optional
+        If ``False``, use no beam.
+
+    **datacube_kwargs : dict
+        Arguments of the :class:`~martini.datacube.DataCube` replacing the defaults (e.g.
+        ``px_size`` or ``dec``).
+
     Returns
     -------
     ~martini.martini.Martini
-        The martini object, without the source inserted yet.
+        The martini object, prepared for inserting the source (the source is placed in
+        the data cube and pruned, see
+        :meth:`~martini.martini._BaseMartini._prepare_insertion`), but without the source
+        inserted yet.
     """
     if source is None:
         source = SPHSource(**_SINGLE_PARTICLE)
-    spectral_centre = SPHSource(**_SINGLE_PARTICLE).vsys
-    channel_width = 4 * U.km / U.s
-    if freq_channels:
-        spectral_centre, channel_width = _frequency_channels(
-            spectral_centre, channel_width
-        )
-    datacube = DataCube(
-        n_px_ra=16,
-        n_px_dec=16,
-        n_channels=16,
-        spectral_centre=spectral_centre,
-        px_size=15.0 * U.arcsec,
-        channel_width=channel_width,
-    )
-    return Martini(
+    datacube = _default_datacube(freq_channels=freq_channels, **datacube_kwargs)
+    noise_model: _BaseNoise | None
+    if noise is True:
+        noise_model = GaussianNoise(rms=_DEFAULT_NOISE_RMS, seed=0)
+    elif noise is False:
+        noise_model = None
+    else:
+        noise_model = noise
+    m = Martini(
         source=source,
         datacube=datacube,
-        beam=GaussianBeam(bmaj=20.0 * U.arcsec, bmin=15.0 * U.arcsec),
-        noise=GaussianNoise(rms=1.0e-9 * U.Jy * U.beam**-1, seed=0) if noise else None,
+        beam=GaussianBeam(bmaj=20.0 * U.arcsec, bmin=15.0 * U.arcsec) if beam else None,
+        noise=noise_model,
         sph_kernel=_GaussianKernel(),
         spectral_model=GaussianSpectrum(),
     )
+    m._prepare_insertion()
+    return m
+
+
+def _mock_martini(
+    source: SPHSource,
+    datacube: DataCube,
+    beam: _BaseBeam | None = None,
+    noise: _BaseNoise | None = None,
+    sph_kernel: _BaseSPHKernel | None = None,
+    spectral_model: _BaseSpectrum | None = None,
+) -> Martini:
+    """
+    Make a quiet :class:`~martini.martini.Martini` with the given components.
+
+    Parameters
+    ----------
+    source : ~martini.sources.sph_source.SPHSource
+        The source.
+
+    datacube : ~martini.datacube.DataCube
+        The data cube.
+
+    beam : ~martini.beams._BaseBeam, optional
+        The beam.
+
+    noise : ~martini.noise._BaseNoise, optional
+        The noise model.
+
+    sph_kernel : ~martini.sph_kernels._BaseSPHKernel, optional
+        The SPH kernel. Default: a :class:`~martini.sph_kernels._GaussianKernel`.
+
+    spectral_model : ~martini.spectral_models._BaseSpectrum, optional
+        The spectral model. Default: a
+        :class:`~martini.spectral_models.GaussianSpectrum`.
+
+    Returns
+    -------
+    ~martini.martini.Martini
+        The mock observation (source not inserted yet).
+    """
+    return Martini(
+        source=source,
+        datacube=datacube,
+        beam=beam,
+        noise=noise,
+        sph_kernel=_GaussianKernel() if sph_kernel is None else sph_kernel,
+        spectral_model=GaussianSpectrum() if spectral_model is None else spectral_model,
+        quiet=True,
+    )
+
+
+@pytest.fixture(scope="session")
+def default_datacube() -> Callable[..., DataCube]:
+    """
+    Provide a function to make the data cube of the ``m`` fixtures.
+
+    Returns
+    -------
+    Callable
+        Makes the :class:`~martini.datacube.DataCube`, optionally with arguments replacing
+        the defaults (see :func:`_default_datacube`).
+    """
+    return _default_datacube
+
+
+@pytest.fixture(scope="session")
+def mock_martini() -> Callable[..., Martini]:
+    """
+    Provide a function to make a quiet :class:`~martini.martini.Martini`.
+
+    Returns
+    -------
+    Callable
+        Takes the source, data cube and optionally beam, noise model, SPH kernel and
+        spectral model (see :func:`_mock_martini`).
+    """
+    return _mock_martini
 
 
 @pytest.fixture(scope="function", params=[True, False])
@@ -514,6 +676,23 @@ def m(request: FixtureRequest) -> Generator[Martini, None, None]:
 
 
 @pytest.fixture(scope="session")
+def initialized_kernel() -> Callable[
+    [_BaseSPHKernel, SPHSource, DataCube], _BaseSPHKernel
+]:
+    """
+    Provide a function to initialize a kernel for a source and datacube.
+
+    Returns
+    -------
+    Callable
+        Takes the kernel, the source (with sky coordinates initialized) and the datacube,
+        initializes the smoothing lengths and ranges (for a 2D grid) of the kernel and
+        returns it (see :func:`_initialized_kernel`).
+    """
+    return _initialized_kernel
+
+
+@pytest.fixture(scope="session")
 def dense_spectra() -> Callable[[_FlatSpectra, int], tuple[U.Quantity, np.ndarray]]:
     """
     Provide a function to lay out flat spectra as a dense array.
@@ -527,6 +706,20 @@ def dense_spectra() -> Callable[[_FlatSpectra, int], tuple[U.Quantity, np.ndarra
         :func:`_dense_spectra`).
     """
     return _dense_spectra
+
+
+@pytest.fixture(scope="session")
+def default_martini() -> Callable[..., Martini]:
+    """
+    Provide a function to make a :class:`~martini.martini.Martini` like ``m_init``.
+
+    Returns
+    -------
+    Callable
+        Makes the :class:`~martini.martini.Martini` without the source inserted (see
+        :func:`_default_martini` for its arguments, e.g. a noise model or no beam).
+    """
+    return _default_martini
 
 
 @pytest.fixture(scope="function")
@@ -968,15 +1161,19 @@ def _default_global_profile(source: SPHSource | None = None) -> GlobalProfile:
     Returns
     -------
     ~martini.martini.GlobalProfile
-        The global profile object, without the source inserted yet.
+        The global profile object, prepared for inserting the source (see
+        :meth:`~martini.martini._BaseMartini._prepare_insertion`), but without the source
+        inserted yet.
     """
-    return GlobalProfile(
+    gp = GlobalProfile(
         source=SPHSource(**_SINGLE_PARTICLE) if source is None else source,
         spectral_model=GaussianSpectrum(),
         n_channels=16,
         spectral_centre=SPHSource(**_SINGLE_PARTICLE).vsys,
         channel_width=4 * U.km / U.s,
     )
+    gp._prepare_insertion()
+    return gp
 
 
 @pytest.fixture(scope="function")

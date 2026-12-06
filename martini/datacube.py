@@ -1,5 +1,6 @@
 """Provide the :class:`~martini.datacube.DataCube` class for creating a data cube."""
 
+import contextlib
 from typing import Self
 from types import EllipsisType
 from collections.abc import Callable, Iterator
@@ -11,6 +12,7 @@ from astropy.coordinates import BaseRADecFrame, ICRS, SpectralCoord
 import warnings
 from astropy.coordinates import frame_transform_graph
 from ._util import HIfreq, deprecated_args
+from ._locking import _Lockable
 
 
 _supported_specsys = frame_transform_graph.get_names()
@@ -40,7 +42,7 @@ def _validate_specsys(specsys: str) -> str:
     return specsys
 
 
-class DataCube(object):
+class DataCube(_Lockable):
     """
     Handles creation and management of the data cube itself.
 
@@ -118,8 +120,30 @@ class DataCube(object):
     velocity. The ``spectral_centre`` is related and can also have units
     of frequency or velocity, but will be converted to have the same units
     as the ``channel_width`` in order to define the channels.
+
+    A data cube used by a :mod:`martini` object (for example
+    :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
+    used by another such object at the same time, and its configuration (size,
+    resolution, position, channels, etc.) cannot be changed.
     """
 
+    _lock_message_name = "datacube"
+    _protected_attributes = frozenset(
+        (
+            "n_px_ra",
+            "n_px_dec",
+            "n_channels",
+            "px_size",
+            "channel_width",
+            "spectral_centre",
+            "ra",
+            "dec",
+            "stokes_axis",
+            "coordinate_frame",
+            "specsys",
+            "cube_dtype",
+        )
+    )
     px_size: U.Quantity[U.arcsec]
     arcsec2_to_pix: tuple[
         U.Quantity[U.Jy * U.pix**-2],
@@ -131,8 +155,8 @@ class DataCube(object):
     spectral_centre: U.Quantity[U.km / U.s]
     ra: U.Quantity[U.deg]
     dec: U.Quantity[U.deg]
-    pad_ra: int
-    pad_dec: int
+    _pad_ra: int
+    _pad_dec: int
     _cube_data: (
         U.Quantity[U.Jy * U.pix**-2]
         | U.Quantity[U.Jy * U.arcsec**-2]
@@ -193,8 +217,8 @@ class DataCube(object):
         ).to(channel_width.unit)
         self.ra = ra
         self.dec = dec
-        self.pad_ra = 0
-        self.pad_dec = 0
+        self._pad_ra = 0
+        self._pad_dec = 0
         self._channel_edges = None
         self._channel_mids = None
         self._wcs = None
@@ -746,6 +770,30 @@ class DataCube(object):
         """
         return getattr(self._array, "unit", None)
 
+    @property
+    def pad_ra(self) -> int:
+        """
+        Number of padding pixels added on each side of the cube in the RA direction.
+
+        Returns
+        -------
+        int
+            The padding in pixels (see :meth:`~martini.datacube.DataCube.add_pad`).
+        """
+        return self._pad_ra
+
+    @property
+    def pad_dec(self) -> int:
+        """
+        Number of padding pixels added on each side of the cube in the Dec direction.
+
+        Returns
+        -------
+        int
+            The padding in pixels (see :meth:`~martini.datacube.DataCube.add_pad`).
+        """
+        return self._pad_dec
+
     def add_pad(self, pad: tuple[int, int]) -> None:
         """
         Resize the cube to add a padding region in the spatial direction.
@@ -768,7 +816,7 @@ class DataCube(object):
         if self.pad_ra > 0 or self.pad_dec > 0:
             raise RuntimeError("Tried to add padding to already padded datacube array.")
         self.wcs  # touch it to ensure it exists
-        self.pad_ra, self.pad_dec = (
+        self._pad_ra, self._pad_dec = (
             pad  # before accessing datacube_shape in this function
         )
         if self._cube_data is not None:
@@ -820,8 +868,37 @@ class DataCube(object):
         if self.stokes_axis:
             retract_crpix.append(0)
         self.wcs.wcs.crpix = self.wcs.wcs.crpix - np.array(retract_crpix)
-        self.pad_ra, self.pad_dec = 0, 0
+        self._pad_ra, self._pad_dec = 0, 0
         return
+
+    @contextlib.contextmanager
+    def _without_pad(self) -> Iterator[None]:
+        """
+        Temporarily remove the padding, keeping the padded data.
+
+        Inside the ``with`` block the data cube appears unpadded: its array is a view of
+        the unpadded region and its WCS describes that region. On exit the padding, the
+        padded array and the WCS are restored. Changes made to the data through the view
+        are kept. This is used to write the cube without discarding the padding.
+
+        Yields
+        ------
+        None
+            Nothing; the data cube itself is temporarily unpadded.
+        """
+        if self.pad_ra == 0 and self.pad_dec == 0:
+            yield
+            return
+        pad = (self.pad_ra, self.pad_dec)
+        data = self._cube_data
+        crpix = self.wcs.wcs.crpix.copy()
+        self.drop_pad()
+        try:
+            yield
+        finally:
+            self._cube_data = data
+            self._pad_ra, self._pad_dec = pad
+            self.wcs.wcs.crpix = crpix
 
     def copy(self) -> Self:
         """
@@ -849,7 +926,7 @@ class DataCube(object):
             specsys=self.specsys,
             cube_dtype=self.cube_dtype,
         )
-        copy.pad_ra, copy.pad_dec = self.pad_ra, self.pad_dec
+        copy._pad_ra, copy._pad_dec = self.pad_ra, self.pad_dec
         # WCS.copy() is shallow (shares the underlying Wcsprm), so deep copy:
         copy._wcs = self.wcs.deepcopy()
         copy._freq_channel_mode = self._freq_channel_mode

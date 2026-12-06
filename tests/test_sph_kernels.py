@@ -270,6 +270,7 @@ class TestSPHKernels:
                 sph_kernel=k(),
                 quiet=True,
             )
+            m._prepare_insertion()
             if raises:
                 with pytest.raises(RuntimeError, match="use this with care"):
                     m.sph_kernel._confirm_validation(quiet=True)
@@ -668,3 +669,136 @@ class TestCompiledKernels:
             expected = k.eval_kernel(r, np.full(r.size, sm_length))
             assert np.count_nonzero(expected) > 0
             assert np.allclose(result, expected, rtol=1e-10, atol=0)
+
+
+class _Owner:
+    """Stand-in for an object (e.g. :class:`~martini.martini.Martini`) using a kernel."""
+
+
+class TestKernelLocking:
+    """Test locking SPH kernels for use by another object, and pruning their particles."""
+
+    @pytest.mark.parametrize("kernel", simple_kernels + recommended_kernels)
+    def test_prune_follows_source(
+        self, kernel, many_particle_source, dc_zeros_basic, initialized_kernel
+    ):
+        """Check that a kernel pruned with its source keeps matching its particles."""
+        source = many_particle_source()
+        source.hsm_g = np.linspace(0.1, 3, source.npart) * U.kpc
+        source._init_skycoords()
+        k = initialized_kernel(kernel(), source, dc_zeros_basic)
+        owner = _Owner()
+        source._lock(owner)
+        k._lock(owner)
+        # per-particle values before pruning, labelled by the smoothing lengths in kpc:
+        before = {
+            name: np.atleast_1d(getattr(k, name)).copy()
+            for name in ("sm_lengths", "sm_ranges", "kernel_indices", "size_in_fwhm")
+            if np.ndim(getattr(k, name, None)) > 0
+        }
+        first = np.arange(source.npart) % 3 != 0
+        second = np.arange(first.sum()) < first.sum() // 2
+        for mask in (first, second):
+            source._prune_particles(mask)
+            k._prune_particles(mask)
+        kept = np.flatnonzero(first)[np.flatnonzero(second)]
+        assert k.sm_lengths.size == source.npart == kept.size
+        for name, value in before.items():
+            assert np.array_equal(np.atleast_1d(getattr(k, name)), value[kept])
+        # the kernel still describes the remaining particles of the source:
+        assert np.allclose(
+            k.sm_lengths,
+            np.arctan(source.hsm_g / source.skycoords.distance).to(
+                U.pix, U.pixel_scale(dc_zeros_basic.px_size / U.pix)
+            ),
+        )
+        arrays = k._numba_kernel_arrays()
+        if arrays is not None:
+            assert arrays[-1].size == kept.size
+        # ranges can be re-derived for the remaining particles (e.g. for a 3D grid):
+        k._init_sm_ranges(ndim=3)
+        assert k.sm_ranges.size == kept.size
+
+    @pytest.mark.parametrize("kernel", (DiracDeltaKernel, CubicSplineKernel))
+    def test_unlock_discards_derived(
+        self, kernel, s, dc_zeros_basic, initialized_kernel
+    ):
+        """Check that releasing a kernel discards the values derived for its particles."""
+        s._init_skycoords()
+        k = initialized_kernel(kernel(), s, dc_zeros_basic)
+        k._lock(owner := _Owner())
+        k._prune_particles(np.arange(s.npart) < 10)
+        with pytest.raises(RuntimeError, match="not locked by this object"):
+            k._unlock(_Owner())
+        k._unlock(owner)
+        assert k.sm_lengths is None
+        assert k.sm_ranges is None
+        assert k._n_total == 0
+        if isinstance(k, _AdaptiveKernel):
+            assert k.kernel_indices is None
+            assert k.size_in_fwhm is None
+            assert k._rescale == 1.0
+        # usable again:
+        initialized_kernel(k, s, dc_zeros_basic)
+        assert k.sm_lengths.size == s.npart
+
+    def test_init_after_prune_raises(self, s, dc_zeros_basic, initialized_kernel):
+        """Check that smoothing lengths cannot be re-initialized after pruning."""
+        s._init_skycoords()
+        k = initialized_kernel(CubicSplineKernel(), s, dc_zeros_basic)
+        k._lock(owner := _Owner())
+        k._prune_particles(np.arange(s.npart) < 10)
+        with pytest.raises(RuntimeError, match="before pruning"):
+            k._init_sm_lengths(source=s, datacube=dc_zeros_basic)
+        k._unlock(owner)
+
+    @pytest.mark.parametrize(
+        "change",
+        (
+            lambda k: setattr(k, "size_in_fwhm", 2.0),
+            lambda k: setattr(k, "sm_lengths", k.sm_lengths),
+            lambda k: setattr(k, "sm_ranges", k.sm_ranges),
+            lambda k: setattr(k, "_rescale", 2.0),
+            lambda k: setattr(k, "truncate", 4.0),
+            lambda k: k._apply_mask(np.ones(k.sm_lengths.size, dtype=bool)),
+        ),
+    )
+    def test_locked_kernel_rejects_changes(
+        self, change, s, dc_zeros_basic, initialized_kernel
+    ):
+        """Check that a locked kernel cannot be changed."""
+        s._init_skycoords()
+        k = initialized_kernel(_GaussianKernel(), s, dc_zeros_basic)
+        owner = _Owner()  # kept alive, so the kernel stays locked
+        k._lock(owner)
+        with pytest.raises(RuntimeError, match="SPH kernel that is in use by a _Owner"):
+            change(k)
+
+    def test_lock_by_another_raises(self):
+        """Check that a locked kernel cannot be locked by another object."""
+        k = CubicSplineKernel()
+        owner = _Owner()  # kept alive, so the kernel stays locked
+        k._lock(owner)
+        with pytest.raises(RuntimeError, match="This SPH kernel is already in use"):
+            k._lock(_Owner())
+
+    def test_unlocked_mask(self, s, dc_zeros_basic, initialized_kernel):
+        """Check that masking an unlocked kernel removes particles from all its arrays."""
+        s._init_skycoords()
+        k = initialized_kernel(CubicSplineKernel(), s, dc_zeros_basic)
+        mask = np.arange(s.npart) % 2 == 0
+        k._apply_mask(mask)
+        for name in ("sm_lengths", "sm_ranges", "kernel_indices", "size_in_fwhm"):
+            assert getattr(k, name).size == mask.sum()
+        assert k._rescale.size == mask.sum()
+        with pytest.raises(ValueError, match="Mask must have same length"):
+            k._apply_mask(mask)
+
+    def test_adaptive_ranges_dimensionality(
+        self, s, dc_zeros_basic, initialized_kernel
+    ):
+        """Check that adaptive kernel ranges need a 2D or 3D grid."""
+        s._init_skycoords()
+        k = initialized_kernel(CubicSplineKernel(), s, dc_zeros_basic)
+        with pytest.raises(ValueError, match="must be 2 or 3"):
+            k._init_sm_ranges(ndim=4)

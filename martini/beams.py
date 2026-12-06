@@ -6,9 +6,10 @@ import scipy.interpolate
 import numpy as np
 import astropy.units as U
 from martini.datacube import DataCube
+from martini._locking import _Lockable
 
 
-class _BaseBeam(object):
+class _BaseBeam(_Lockable):
     """
     Implement a radio telescope beam model.
 
@@ -29,7 +30,14 @@ class _BaseBeam(object):
     major/minor axis FWHM of the beam and its position angle are not defined when
     the beam object is initialized, for instance if modelling a particular telescope
     this function can be used to set the (constant) parameters of the beam of that
-    particular facility.
+    particular facility. It should set the private attributes ``_bmaj``, ``_bmin`` and
+    ``_bpa`` (the public ones cannot be set while the beam is locked, see below).
+
+    A beam used by a :mod:`martini` object (for example
+    :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
+    used by another such object at the same time, and its parameters cannot be changed.
+    The beam image (``kernel``) and the other values derived for the data cube of that
+    object are discarded when the beam is released.
 
     Parameters
     ----------
@@ -51,16 +59,18 @@ class _BaseBeam(object):
     """
 
     __metaclass__ = ABCMeta
+    _lock_message_name = "beam"
+    _protected_attributes = frozenset(("bmaj", "bmin", "bpa", "area", "truncate"))
 
-    bmaj: U.Quantity[U.arcsec]
-    bmin: U.Quantity[U.arcsec]
-    bpa: U.Quantity[U.deg]
-    px_size: U.Quantity[U.arcsec] | None
-    kernel: U.Quantity[U.dimensionless_unscaled] | None
+    _bmaj: U.Quantity[U.arcsec]
+    _bmin: U.Quantity[U.arcsec]
+    _bpa: U.Quantity[U.deg]
     area: U.Quantity[U.arcsec**2]
-    vel: U.Quantity[U.km / U.s]
-    ra: U.Quantity[U.deg]
-    dec: U.Quantity[U.deg]
+    _px_size: U.Quantity[U.arcsec] | None = None
+    _kernel: U.Quantity[U.dimensionless_unscaled] | None = None
+    _vel: U.Quantity[U.km / U.s] | None = None
+    _ra: U.Quantity[U.deg] | None = None
+    _dec: U.Quantity[U.deg] | None = None
 
     @U.quantity_input
     def __init__(
@@ -76,8 +86,6 @@ class _BaseBeam(object):
         self.bmaj = bmaj
         self.bmin = bmin if bmin is not None else bmaj
         self.bpa = bpa
-        self.px_size = None
-        self.kernel = None
 
         # since bmaj, bmin are FWHM, need to include conversion to
         # gaussian-equivalent width (2sqrt(2log2)sigma = FWHM), and then
@@ -85,6 +93,151 @@ class _BaseBeam(object):
         self.area = (np.pi * self.bmaj * self.bmin) / 4 / np.log(2)
 
         return
+
+    @property
+    def bmaj(self) -> U.Quantity[U.arcsec]:
+        """
+        Beam major axis (FWHM) angular size.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        return self._bmaj
+
+    @bmaj.setter
+    def bmaj(self, value: U.Quantity[U.arcsec]) -> None:
+        """
+        Set the beam major axis (FWHM) angular size.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        self._bmaj = value
+
+    @property
+    def bmin(self) -> U.Quantity[U.arcsec]:
+        """
+        Beam minor axis (FWHM) angular size.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        return self._bmin
+
+    @bmin.setter
+    def bmin(self, value: U.Quantity[U.arcsec]) -> None:
+        """
+        Set the beam minor axis (FWHM) angular size.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        self._bmin = value
+
+    @property
+    def bpa(self) -> U.Quantity[U.deg]:
+        """
+        Beam position angle (East of North).
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        return self._bpa
+
+    @bpa.setter
+    def bpa(self, value: U.Quantity[U.deg]) -> None:
+        """
+        Set the beam position angle (East of North).
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        self._bpa = value
+
+    @property
+    def kernel(self) -> U.Quantity[U.dimensionless_unscaled] | None:
+        """
+        Beam image, sampled on the pixel grid of the data cube.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            Dimensionless :class:`~astropy.units.Quantity`, or ``None`` if not
+            initialized (see :meth:`~martini.beams._BaseBeam.init_kernel`).
+        """
+        return self._kernel
+
+    @property
+    def px_size(self) -> U.Quantity[U.arcsec] | None:
+        """
+        Pixel size of the data cube for which the beam image was initialized.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of angle, or ``None`` if
+            not initialized.
+        """
+        return self._px_size
+
+    @property
+    def vel(self) -> U.Quantity[U.km / U.s] | None:
+        """
+        Spectral centre of the data cube for which the beam image was initialized.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            The spectral centre, or ``None`` if not initialized.
+        """
+        return self._vel
+
+    @property
+    def ra(self) -> U.Quantity[U.deg] | None:
+        """
+        Right ascension of the data cube for which the beam image was initialized.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of angle, or ``None`` if
+            not initialized.
+        """
+        return self._ra
+
+    @property
+    def dec(self) -> U.Quantity[U.deg] | None:
+        """
+        Declination of the data cube for which the beam image was initialized.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of angle, or ``None`` if
+            not initialized.
+        """
+        return self._dec
+
+    def _release(self) -> None:
+        """Unlock the beam and discard the values derived for a data cube."""
+        super()._release()
+        self._kernel = None
+        self._px_size = None
+        self._vel = None
+        self._ra = None
+        self._dec = None
 
     def needs_pad(self) -> tuple[int, int]:
         """
@@ -112,10 +265,10 @@ class _BaseBeam(object):
             velocity centroids.
         """
         px_size = datacube.px_size  # local variable placates mypy
-        self.px_size = px_size
-        self.vel = datacube.spectral_centre
-        self.ra = datacube.ra
-        self.dec = datacube.dec
+        self._px_size = px_size
+        self._vel = datacube.spectral_centre
+        self._ra = datacube.ra
+        self._dec = datacube.dec
         if (self.bmaj is None) or (self.bmin is None) or (self.bpa is None):
             self.init_beam_header()
         npx_x, npx_y = self.kernel_size_px()
@@ -146,7 +299,7 @@ class _BaseBeam(object):
         # f_kernel is in px_size_unit ** -2, xgrid and ygrid are in px_size_unit so 2D
         # integral is dimensionless. The kernel is indexed (x, y) like the datacube, and
         # flipped along x since RA offsets increase towards decreasing pixel x:
-        self.kernel = (
+        self._kernel = (
             np.vectorize(rbs.integral)(
                 xgrid[:-1, :-1], xgrid[1:, 1:], ygrid[:-1, :-1], ygrid[1:, 1:]
             )[::-1, :]
@@ -190,7 +343,9 @@ class _BaseBeam(object):
 
         This method is optional, and only needs to be defined if these
         parameters are not specified in the call to the ``__init__`` method of the
-        derived class.
+        derived class. It should set the private attributes ``_bmaj``, ``_bmin`` and
+        ``_bpa``: it may be called while the beam is locked, when the public ones cannot
+        be set.
         """
         pass  # pragma: no cover
 

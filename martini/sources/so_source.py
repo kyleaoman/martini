@@ -125,11 +125,13 @@ class SOSource(SPHSource):
                 }
                 super().__init__(
                     distance=distance,
+                    vpeculiar=vpeculiar,
                     rotation=rotation,
                     L_coords=L_coords,
                     ra=ra,
                     dec=dec,
                     h=SO.h,
+                    coordinate_frame=coordinate_frame,
                     **particles,
                 )
         elif SO_instance is not None:

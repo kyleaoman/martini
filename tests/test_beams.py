@@ -221,8 +221,8 @@ class TestBaseBeam:
                 self.bmaj = self.bmin = self.bpa = None
 
             def init_beam_header(self) -> None:
-                self.bmaj = self.bmin = 15 * U.arcsec
-                self.bpa = 0 * U.deg
+                self._bmaj = self._bmin = 15 * U.arcsec
+                self._bpa = 0 * U.deg
 
         d = DataCube(
             n_px_ra=1,
@@ -237,3 +237,84 @@ class TestBaseBeam:
         reference.init_kernel(d)
         assert b.bmaj == reference.bmaj
         assert U.allclose(b.kernel, reference.kernel)
+
+
+class _Owner:
+    """Stand-in for an object (e.g. :class:`~martini.martini.Martini`) using a beam."""
+
+
+class TestBeamLocking:
+    """Test locking beams for use by another object."""
+
+    @pytest.mark.parametrize(
+        "name, value",
+        (
+            ("bmaj", 10 * U.arcsec),
+            ("bmin", 10 * U.arcsec),
+            ("bpa", 10 * U.deg),
+            ("area", 10 * U.arcsec**2),
+            ("truncate", 2.0),
+        ),
+    )
+    def test_locked_beam_rejects_changes(self, name, value):
+        """Check that the parameters of a locked beam cannot be changed."""
+        beam = GaussianBeam()
+        owner = _Owner()  # kept alive, so the beam stays locked
+        beam._lock(owner)
+        with pytest.raises(RuntimeError, match="beam that is in use by a _Owner"):
+            setattr(beam, name, value)
+        beam._unlock(owner)
+        setattr(beam, name, value)  # allowed once released
+        assert getattr(beam, name) == value
+
+    @pytest.mark.parametrize("name", ("kernel", "px_size", "vel", "ra", "dec"))
+    def test_derived_read_only(self, name):
+        """Check that the values derived for a data cube cannot be set."""
+        with pytest.raises(AttributeError):
+            setattr(GaussianBeam(), name, None)
+
+    def test_init_and_release(self, dc_zeros_basic):
+        """Check that a locked beam can be initialized, and is reset on release."""
+        beam = GaussianBeam(bmaj=20 * U.arcsec, bmin=10 * U.arcsec, bpa=30 * U.deg)
+        owner = _Owner()  # kept alive, so the beam stays locked
+        beam._lock(owner)
+        beam.init_kernel(dc_zeros_basic)
+        assert beam.kernel is not None
+        assert beam.px_size == dc_zeros_basic.px_size
+        assert beam.ra == dc_zeros_basic.ra
+        assert beam.dec == dc_zeros_basic.dec
+        assert beam.vel == dc_zeros_basic.spectral_centre
+        beam._unlock(owner)
+        for name in ("kernel", "px_size", "vel", "ra", "dec"):
+            assert getattr(beam, name) is None
+        assert (beam.bmaj, beam.bmin, beam.bpa) == (
+            20 * U.arcsec,
+            10 * U.arcsec,
+            30 * U.deg,
+        )
+
+    def test_init_deferred_while_locked(self, dc_zeros_basic):
+        """
+        Check that a locked beam can set its parameters on initialization.
+
+        A beam, e.g. initialized from a beam image, might need to set its own
+        parameters like ``bmaj``, ``bmin``, ``bpa`` when it initializes its kernel.
+        """
+
+        class DeferredBeam(GaussianBeam):
+            """A beam that sets its parameters when initialized for a data cube."""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.bmaj = self.bmin = self.bpa = None
+
+            def init_beam_header(self) -> None:
+                self._bmaj = self._bmin = 15 * U.arcsec
+                self._bpa = 0 * U.deg
+
+        beam = DeferredBeam()
+        owner = _Owner()  # kept alive, so the beam stays locked
+        beam._lock(owner)
+        beam.init_kernel(dc_zeros_basic)
+        assert beam.bmaj == 15 * U.arcsec
+        assert beam.kernel is not None

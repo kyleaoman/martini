@@ -26,6 +26,10 @@ from ._extra_cartesian_transforms import (
     affine_transform_d,
 )
 from .._util import HIfreq
+from .._locking import (
+    _ParticleCarrier,
+    _ParticleField,
+)
 from ..datacube import DataCube
 from ..L_coords import L_coords
 
@@ -45,40 +49,119 @@ class EmptySourceWarning(UserWarning):
     """Warn that a source has no particles."""
 
 
-def _index_spectralcoord(
-    spectralcoord: SpectralCoord, index: slice | np.ndarray
+def _spectralcoords_from(
+    skycoords: SkyCoord, coordinate_frame: BaseRADecFrame | None
 ) -> SpectralCoord:
     """
-    Index a :class:`~astropy.coordinates.SpectralCoord` and its target consistently.
-
-    Indexing a :class:`~astropy.coordinates.SpectralCoord` does not index its target, so
-    that evaluating e.g. its radial velocity fails.
+    Make the spectral coordinates of particles from their sky coordinates.
 
     Parameters
     ----------
-    spectralcoord : ~astropy.coordinates.SpectralCoord
-        The spectral coordinates to index.
+    skycoords : ~astropy.coordinates.SkyCoord
+        The sky coordinates of the particles, including their velocities.
 
-    index : slice or ~numpy.ndarray
-        The index (e.g. a :class:`slice`, giving a view, or a boolean mask).
+    coordinate_frame : ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
+        The coordinate frame of the source, whose origin is the observer.
 
     Returns
     -------
     ~astropy.coordinates.SpectralCoord
-        The indexed spectral coordinates.
+        The spectral coordinates (radio convention, HI line) of the particles.
     """
-    # Construct directly instead of using ``SpectralCoord.replicate``: that falls back to
-    # the original target if the new one is empty (it checks truthiness, and an empty
-    # ``SkyCoord`` is falsy), leaving a mismatched target when indexing selects nothing.
-    # https://github.com/astropy/astropy/issues/20970
-    return SpectralCoord(
-        spectralcoord.quantity[index],
-        observer=spectralcoord.observer,
-        target=spectralcoord.target[index],
-        doppler_convention=spectralcoord.doppler_convention,
-        doppler_rest=spectralcoord.doppler_rest,
-        copy=False,
+    origin_skycoord = SkyCoord(
+        x=0 * U.kpc,
+        y=0 * U.kpc,
+        z=0 * U.kpc,
+        v_x=0 * U.km / U.s,
+        v_y=0 * U.km / U.s,
+        v_z=0 * U.km / U.s,
+        representation_type="cartesian",
+        differential_type="cartesian",
+        frame=coordinate_frame,
     )
+    return SpectralCoord(
+        skycoords.radial_velocity,
+        doppler_convention="radio",
+        doppler_rest=HIfreq,
+        target=skycoords,
+        observer=origin_skycoord,
+    )
+
+
+def _datacube_coordinates(
+    skycoords: SkyCoord,
+    spectralcoords: SpectralCoord,
+    reference_distance: U.Quantity[U.Mpc],
+    datacube: DataCube,
+    origin: int = 0,
+    n_px_los: int | None = None,
+) -> tuple[U.Quantity, U.Quantity, U.Quantity | None]:
+    """
+    Find the coordinates of particles in a datacube.
+
+    Parameters
+    ----------
+    skycoords : ~astropy.coordinates.SkyCoord
+        The sky coordinates of the particles.
+
+    spectralcoords : ~astropy.coordinates.SpectralCoord
+        The spectral coordinates of the particles.
+
+    reference_distance : ~astropy.units.Quantity
+        :class:`~astropy.units.Quantity`, with dimensions of length. The distance of the
+        source (or of the source of each particle), placed at the centre of the
+        line-of-sight distance axis.
+
+    datacube : ~martini.datacube.DataCube
+        The DataCube (including its WCS) for which to calculate coordinates.
+
+    origin : int, optional
+        Index of the first pixel in the WCS (FITS-style is ``1``, python-style is ``0``).
+
+    n_px_los : int, optional
+        Number of pixels along the line-of-sight distance axis, if line-of-sight pixel
+        coordinates are needed.
+
+    Returns
+    -------
+    tuple
+        The line-of-sight velocities in the spectral reference frame (``specsys``) of the
+        datacube (radio convention), the pixel coordinates with shape ``(3, N)``, and the
+        line-of-sight distance pixel coordinates (or ``None`` if ``n_px_los`` is not
+        given).
+    """
+    skycoords_df_frame = skycoords.transform_to(datacube.coordinate_frame)
+    spectralcoords_df_specsys = spectralcoords.with_observer_stationary_relative_to(
+        datacube.specsys
+    )
+    specsys_velocities = spectralcoords_df_specsys.to_value(U.km / U.s) * (U.km / U.s)
+    # pixels indexed from 0 (not like in FITS!) for better use with numpy
+    pixcoords = (
+        np.vstack(
+            datacube.wcs.sub(3).wcs_world2pix(
+                skycoords_df_frame.ra.to(datacube.units[0]),
+                skycoords_df_frame.dec.to(datacube.units[1]),
+                spectralcoords_df_specsys.to(datacube.units[2]),
+                origin,
+            )
+        )
+        * U.pix
+    )
+    los_distance_pixcoords = None
+    if n_px_los is not None:
+        distances = skycoords_df_frame.distance
+        # The source distance is at the centre of the LoS axis. Pixels are locally
+        # cubic: at distance d the LoS pixel depth is px_size * d, like the width and
+        # height, so the LoS coordinate is logarithmic in distance.
+        los_distance_pixcoords = (
+            origin
+            + (n_px_los - 1) / 2
+            + np.log(
+                (distances / reference_distance).to_value(U.dimensionless_unscaled)
+            )
+            / datacube.px_size.to_value(U.rad)
+        ) * U.pix
+    return specsys_velocities, pixcoords, los_distance_pixcoords
 
 
 _origin = CartesianRepresentation(
@@ -93,7 +176,7 @@ _COORDINATE_TRANSFORM_UNITS = U.Mpc
 _VELOCITY_TRANSFORM_UNITS = U.km / U.s
 
 
-class SPHSource(object):
+class SPHSource(_ParticleCarrier):
     r"""
     Class abstracting HI emission sources consisting of SPH simulation particles.
 
@@ -188,14 +271,74 @@ class SPHSource(object):
         :class:`~astropy.coordinates.LSRK`, :class:`~astropy.coordinates.LSRD` or
         :class:`~astropy.coordinates.LSR`. The frame should be passed initialized, e.g.
         ``ICRS()`` (not just ``ICRS``).
+
+    Notes
+    -----
+    A source used by a :mod:`martini` object (for example
+    :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
+    rotated, translated, boosted or masked, and its particle properties and position
+    cannot be set. Particles that the object prunes (for example because they fall
+    outside the data cube) are kept but hidden: the particle properties give only the
+    remaining particles. When the source is released all of its particles are available
+    again (possibly in a different order).
     """
 
+    _lock_message_name = "source"
+    # public attributes that define the particles or where they are placed on the sky:
+    _protected_attributes = frozenset(
+        (
+            "T_g",
+            "mHI_g",
+            "hsm_g",
+            "coordinates_g",
+            "skycoords",
+            "spectralcoords",
+            "pixcoords",
+            "los_distance_pixcoords",
+            "specsys_velocities",
+            "ra",
+            "dec",
+            "distance",
+            "vpeculiar",
+            "vhubble",
+            "vsys",
+            "h",
+            "coordinate_frame",
+            "input_mass",
+        )
+    )
+
+    T_g = _ParticleField["U.Quantity[U.K] | None"]()
+    mHI_g = _ParticleField["U.Quantity[U.Msun]"]()
+    hsm_g = _ParticleField["U.Quantity[U.kpc] | None"]()
+    coordinates_g = _ParticleField[CartesianRepresentation]()
+    skycoords = _ParticleField["SkyCoord | None"]()
+    spectralcoords = _ParticleField["SpectralCoord | None"]()
+    pixcoords = _ParticleField["U.Quantity[U.pix]"]()
+    los_distance_pixcoords = _ParticleField["U.Quantity[U.pix]"]()
+    specsys_velocities = _ParticleField["U.Quantity[U.km / U.s]"]()
+
+    # stored per-particle fields: given (or derived from given) properties of the
+    # particles, and coordinates derived when the source is used with a datacube
+    _base_fields: tuple[str, ...] = ("_T_g", "_mHI_g", "_hsm_g", "_coordinates_g")
+    _derived_fields: tuple[str, ...] = (
+        "_skycoords",
+        "_spectralcoords",
+        "_pixcoords",
+        "_los_distance_pixcoords",
+        "_specsys_velocities",
+    )
+
+    _T_g: U.Quantity[U.K] | None
+    _mHI_g: U.Quantity[U.Msun]
+    _hsm_g: U.Quantity[U.kpc] | None
+    _coordinates_g: CartesianRepresentation
+    _skycoords: SkyCoord | None
+    _spectralcoords: SpectralCoord | None
+    _pixcoords: U.Quantity[U.pix] | None
+    _los_distance_pixcoords: U.Quantity[U.pix] | None
+    _specsys_velocities: U.Quantity[U.km / U.s] | None
     h: float
-    T_g: U.Quantity[U.K] | None
-    mHI_g: U.Quantity[U.Msun]
-    coordinates_g: U.Quantity[U.kpc]
-    hsm_g: U.Quantity[U.kpc] | None
-    npart: int
     ra: U.Quantity[U.deg]
     dec: U.Quantity[U.deg]
     distance: U.Quantity[U.Mpc]
@@ -206,12 +349,7 @@ class SPHSource(object):
     vsys: U.Quantity[U.km / U.s]
     sky_coordinates: ICRS
     coordinate_frame: "BaseRADecFrame"
-    pixcoords: U.Quantity[U.pix]
-    los_distance_pixcoords: U.Quantity[U.pix]
-    specsys_velocities: U.Quantity[U.km / U.s]
     input_mass: U.Quantity[U.Msun]
-    skycoords: SkyCoord | None
-    spectralcoords: SpectralCoord | None
 
     @U.quantity_input
     def __init__(
@@ -232,6 +370,8 @@ class SPHSource(object):
         coordinate_axis: int | None = None,
         coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
+        self._owner = None
+        self._n_active = None
         if isinstance(rotation, dict):
             raise ValueError(
                 "The method to specify rotations in martini has been updated. Replace:\n"
@@ -292,7 +432,6 @@ class SPHSource(object):
         )
         self.hsm_g = hsm_g
 
-        self.npart = self.coordinates_g.size
         if self.npart == 0:
             warn(
                 f"{self.__class__.__name__} initialized without particles.",
@@ -315,76 +454,93 @@ class SPHSource(object):
         self.specsys_velocities = None
         return
 
-    def _init_skycoords(self, _reset: bool = True) -> None:
+    def _coordinates_at_source(
+        self, index: slice | np.ndarray = slice(None)
+    ) -> CartesianRepresentation:
         """
-        Initialize the sky coordinates of the particles.
+        Get the coordinates of the particles moved to the position of the source.
+
+        The particles are rotated so that the line of sight (``x``) axis points to the
+        ``ra`` and ``dec`` of the source, then offset by its ``distance`` and peculiar
+        velocity, and given the Hubble flow velocity at their position. The
+        transformation is done with a copy of the particles.
 
         Parameters
         ----------
-        _reset : bool
-            If ``True``, return particles to their original positions. Setting to
-            ``False`` is only intended for testing.
+        index : slice or ~numpy.ndarray, optional
+            Selects particles from the stored particles. Default: all.
+
+        Returns
+        -------
+        ~astropy.coordinates.CartesianRepresentation
+            The coordinates of the particles at the source location, with velocities
+            as differentials, in the observer frame.
         """
-        # _reset False only for unit testing
         distance_unit_vector = (
             SphericalRepresentation(self.ra, self.dec, 1)
             .represent_as(CartesianRepresentation)
             .xyz
         )
-        distance_vector = distance_unit_vector * self.distance
-        vpeculiar_vector = distance_unit_vector * self.vpeculiar
-
-        self.rotate(Rotation.from_euler("y", -self.dec.to_value(U.rad)))
-        self.rotate(Rotation.from_euler("z", self.ra.to_value(U.rad)))
-        self.translate(distance_vector)
-        # must be after translate:
-        # \vec{v_H} = (100 h km/s/Mpc * D) * r^, but D * r^ is just \vec{r}:
-        vhubble_vectors = (
-            self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1
-        ) * self.coordinates_g.xyz
-        self.boost(vpeculiar_vector)
-        # can't use boost for particle-by-particle velocities:
-        self.coordinates_g.differentials["s"] = CartesianDifferential(
-            self.coordinates_g.differentials["s"].d_xyz + vhubble_vectors
+        coordinates = self._coordinates_g[index]
+        # rotations return new representations, the source's coordinates are unchanged:
+        coordinates = coordinates.transform(
+            Rotation.from_euler("y", -self.dec.to_value(U.rad)).as_matrix()
         )
+        coordinates = coordinates.transform(
+            Rotation.from_euler("z", self.ra.to_value(U.rad)).as_matrix()
+        )
+        xyz = coordinates.get_xyz() + (distance_unit_vector * self.distance).reshape(
+            3, 1
+        )
+        # \vec{v_H} = (100 h km/s/Mpc * D) * r^, but D * r^ is just \vec{r}:
+        vhubble_vectors = (self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1) * xyz
+        d_xyz = (
+            coordinates.differentials["s"].get_d_xyz()
+            + (distance_unit_vector * self.vpeculiar).reshape(3, 1)
+        ) + vhubble_vectors
+        return CartesianRepresentation(
+            xyz, differentials={"s": CartesianDifferential(d_xyz)}
+        )
+
+    def _sky_coordinates(self, index: slice | np.ndarray = slice(None)) -> SkyCoord:
+        """
+        Get the sky coordinates of the particles.
+
+        Parameters
+        ----------
+        index : slice or ~numpy.ndarray, optional
+            Selects particles from the stored particles. Default: all.
+
+        Returns
+        -------
+        ~astropy.coordinates.SkyCoord
+            The sky coordinates, including velocities, of the selected particles.
+        """
         # Realize the frame explicitly: ``SkyCoord(representation, frame=...)`` drops the
         # velocity differentials of an empty (zero particle) representation.
         # https://github.com/astropy/astropy/issues/20968
         frame = self.coordinate_frame if self.coordinate_frame is not None else ICRS()
-        self.skycoords = SkyCoord(
+        return SkyCoord(
             frame.realize_frame(
-                self.coordinates_g.represent_as(
+                self._coordinates_at_source(index).represent_as(
                     frame.representation_type, frame.differential_type
                 )
             ),
             copy=True,
         )
-        origin_skycoord = SkyCoord(
-            x=0 * U.kpc,
-            y=0 * U.kpc,
-            z=0 * U.kpc,
-            v_x=0 * U.km / U.s,
-            v_y=0 * U.km / U.s,
-            v_z=0 * U.km / U.s,
-            representation_type="cartesian",
-            differential_type="cartesian",
-            frame=self.coordinate_frame,
+
+    def _init_skycoords(self) -> None:
+        """
+        Initialize the sky coordinates of the particles.
+
+        The sky (and spectral) coordinates of all stored particles are evaluated.
+        Copies of the particle properties are used, the original values are left
+        unchanged to be available for later re-use.
+        """
+        self._skycoords = self._sky_coordinates()
+        self._spectralcoords = _spectralcoords_from(
+            self._skycoords, self.coordinate_frame
         )
-        self.spectralcoords = SpectralCoord(
-            self.skycoords.radial_velocity,
-            doppler_convention="radio",
-            doppler_rest=HIfreq,
-            target=self.skycoords,
-            observer=origin_skycoord,
-        )
-        if _reset:
-            self.coordinates_g.differentials["s"] = CartesianDifferential(
-                self.coordinates_g.differentials["s"].d_xyz - vhubble_vectors
-            )
-            self.boost(-vpeculiar_vector)
-            self.translate(-distance_vector)
-            self.rotate(Rotation.from_euler("z", -self.ra.to_value(U.rad)))
-            self.rotate(Rotation.from_euler("y", self.dec.to_value(U.rad)))
         return
 
     def _init_pixcoords(
@@ -414,48 +570,31 @@ class SPHSource(object):
             for RA and Dec and stored as ``self.los_distance_pixcoords``. The coordinate
             is logarithmic in distance, such that pixels are locally cubic.
         """
-        assert self.skycoords is not None, (
+        assert self._skycoords is not None, (
             "Initialize source.skycoords before calling _init_pixcoords."
         )
-        assert self.spectralcoords is not None, (
+        assert self._spectralcoords is not None, (
             "Initialize source.spectralcoords before calling _init_pixcoords."
         )
-        skycoords_df_frame = self.skycoords.transform_to(datacube.coordinate_frame)
-        spectralcoords_df_specsys = (
-            self.spectralcoords.with_observer_stationary_relative_to(datacube.specsys)
+        specsys_velocities, pixcoords, los_distance_pixcoords = _datacube_coordinates(
+            self._skycoords,
+            self._spectralcoords,
+            self.distance,
+            datacube,
+            origin=origin,
+            n_px_los=n_px_los,
         )
-        self.specsys_velocities = spectralcoords_df_specsys.to_value(U.km / U.s) * (
-            U.km / U.s
-        )
-        # pixels indexed from 0 (not like in FITS!) for better use with numpy
-        self.pixcoords = (
-            np.vstack(
-                datacube.wcs.sub(3).wcs_world2pix(
-                    skycoords_df_frame.ra.to(datacube.units[0]),
-                    skycoords_df_frame.dec.to(datacube.units[1]),
-                    spectralcoords_df_specsys.to(datacube.units[2]),
-                    origin,
-                )
-            )
-            * U.pix
-        )
-        if n_px_los is not None:
-            distances = skycoords_df_frame.distance
-            # The source distance is at the centre of the LoS axis. Pixels are locally
-            # cubic: at distance d the LoS pixel depth is px_size * d, like the width and
-            # height, so the LoS coordinate is logarithmic in distance.
-            self.los_distance_pixcoords = (
-                origin
-                + (n_px_los - 1) / 2
-                + np.log((distances / self.distance).to_value(U.dimensionless_unscaled))
-                / datacube.px_size.to_value(U.rad)
-            ) * U.pix
-
+        self._specsys_velocities = specsys_velocities
+        self._pixcoords = pixcoords
+        if los_distance_pixcoords is not None:
+            self._los_distance_pixcoords = los_distance_pixcoords
         return
 
     def apply_mask(self, mask: np.ndarray) -> None:
         """
         Remove particles from source arrays according to a mask.
+
+        Not allowed while the source is locked (used by a :mod:`martini` object).
 
         Parameters
         ----------
@@ -464,28 +603,36 @@ class SPHSource(object):
             from the source arrays. Masking out all particles is allowed, leaving an
             empty source (that contributes nothing to a mock observation).
         """
-        mask = np.asarray(mask, dtype=bool)
-        if mask.size != self.npart:
-            raise ValueError("Mask must have same length as particle arrays.")
-        self.npart = np.sum(mask)
-        if self.T_g is not None and not self.T_g.isscalar:
-            self.T_g = self.T_g[mask]
-        if not self.mHI_g.isscalar:
-            self.mHI_g = self.mHI_g[mask]
-        self.coordinates_g = self.coordinates_g[mask]
-        if self.skycoords is not None:
-            self.skycoords = self.skycoords[mask]
-        if self.spectralcoords is not None:
-            self.spectralcoords = _index_spectralcoord(self.spectralcoords, mask)
-        if self.pixcoords is not None:
-            self.pixcoords = self.pixcoords[:, mask]
-        if self.los_distance_pixcoords is not None:
-            self.los_distance_pixcoords = self.los_distance_pixcoords[mask]
-        if self.specsys_velocities is not None:
-            self.specsys_velocities = self.specsys_velocities[mask]
-        if self.hsm_g is not None and not self.hsm_g.isscalar:
-            self.hsm_g = self.hsm_g[mask]
+        self._check_unlocked(action="apply a mask to")
+        self._apply_particle_mask(mask)
         return
+
+    @property
+    def npart(self) -> int:
+        """
+        Number of particles in the source.
+
+        While the source is locked, particles removed by
+        :meth:`~martini.sources.sph_source.SPHSource._prune_particles` are not counted.
+
+        Returns
+        -------
+        int
+            The number of (remaining) particles.
+        """
+        return self._n_particles
+
+    @property
+    def _n_total(self) -> int:
+        """
+        Number of stored particles, including any set aside while locked.
+
+        Returns
+        -------
+        int
+            The number of stored particles.
+        """
+        return int(self._coordinates_g.size)
 
     def _append_to_coordinate_affine_transform(
         self, affine_transform: np.ndarray
@@ -572,6 +719,8 @@ class SPHSource(object):
             done in this function call.
         """
         args_given = (rotation is not None, L_coords is not None)
+        if np.sum(args_given) > 0:
+            self._check_unlocked(action="rotate")
         if np.sum(args_given) == 0:
             # no-op
             return Rotation.identity()
@@ -584,9 +733,9 @@ class SPHSource(object):
         if L_coords is not None:
             do_rot = np.eye(3)
             do_rot = L_align(
-                self.coordinates_g.get_xyz(),
-                self.coordinates_g.differentials["s"].get_d_xyz(),
-                self.mHI_g,
+                self._coordinates_g.get_xyz(),
+                self._coordinates_g.differentials["s"].get_d_xyz(),
+                self._mHI_g,
                 frac=0.3,
                 Laxis="x",
             ).dot(do_rot)
@@ -617,7 +766,7 @@ class SPHSource(object):
         affine_transform[:3, :3] = do_rot
         self._append_to_coordinate_affine_transform(affine_transform)
         self._append_to_velocity_affine_transform(affine_transform)
-        self.coordinates_g = self.coordinates_g.transform(do_rot)
+        self._coordinates_g = self._coordinates_g.transform(do_rot)
         return Rotation.from_matrix(do_rot)
 
     @U.quantity_input
@@ -633,7 +782,8 @@ class SPHSource(object):
             :class:`~astropy.units.Quantity` with shape (3, ), with dimensions of length.
             Vector by which to offset the source particle coordinates.
         """
-        self.coordinates_g = self.coordinates_g.translate(translation_vector)
+        self._check_unlocked(action="translate")
+        self._coordinates_g = self._coordinates_g.translate(translation_vector)
         affine_transform = np.eye(4)
         affine_transform[:3, 3] = translation_vector.squeeze().to_value(
             _COORDINATE_TRANSFORM_UNITS
@@ -655,7 +805,8 @@ class SPHSource(object):
             velocity.
             Vector by which to offset the source particle velocities.
         """
-        self.coordinates_g.differentials["s"] = self.coordinates_g.differentials[
+        self._check_unlocked(action="boost")
+        self._coordinates_g.differentials["s"] = self._coordinates_g.differentials[
             "s"
         ].translate(boost_vector)
         affine_transform = np.eye(4)
@@ -803,6 +954,7 @@ class SPHSource(object):
         --------
         martini.sources.sph_source.SPHSource.save_current_affine_transformations
         """
+        self._check_unlocked(action="transform")
         coordinate_affine_transform, velocity_affine_transform = np.load(fname)
         if not np.allclose(
             coordinate_affine_transform[:3, :3], velocity_affine_transform[:3, :3]
@@ -811,10 +963,10 @@ class SPHSource(object):
                 "Rotation portion of position and velocity affine transforms do not"
                 " match, source would be put into an inconsistent state."
             )
-        self.coordinates_g = self.coordinates_g.affine_transform(
+        self._coordinates_g = self._coordinates_g.affine_transform(
             coordinate_affine_transform, _COORDINATE_TRANSFORM_UNITS
         )
-        self.coordinates_g.differentials["s"] = self.coordinates_g.differentials[
+        self._coordinates_g.differentials["s"] = self._coordinates_g.differentials[
             "s"
         ].affine_transform(velocity_affine_transform, _VELOCITY_TRANSFORM_UNITS)
         self._append_to_coordinate_affine_transform(coordinate_affine_transform)
@@ -881,17 +1033,83 @@ class SPHSource(object):
         ~matplotlib.figure.Figure
             The preview figure.
         """
+        return self._preview(
+            max_points=max_points,
+            fig=fig,
+            lim=lim,
+            vlim=vlim,
+            point_scaling=point_scaling,
+            title=title,
+            save=save,
+        )
+
+    def _preview(
+        self,
+        max_points: int = 5000,
+        fig: "int | Figure" = 1,
+        lim: U.Quantity[U.deg] | None = None,
+        vlim: U.Quantity[U.km / U.s] | None = None,
+        point_scaling: str = "auto",
+        title: str = "",
+        save: str | None = None,
+        particles: slice | np.ndarray | None = None,
+    ) -> "Figure":
+        """
+        Produce a figure showing (selected) source particle coordinates and velocities.
+
+        See :meth:`~martini.sources.sph_source.SPHSource.preview`.
+
+        Parameters
+        ----------
+        max_points : int, optional
+            Maximum number of points to draw per panel.
+
+        fig : int or ~matplotlib.figure.Figure, optional
+            Number of the figure in matplotlib, or an existing figure.
+
+        lim : ~astropy.units.Quantity, optional
+            :class:`~astropy.units.Quantity`, with dimensions of angle. Extent of the
+            coordinate axes.
+
+        vlim : ~astropy.units.Quantity, optional
+            :class:`~astropy.units.Quantity`, with dimensions of speed. Extent of the
+            velocity axes and colorbar.
+
+        point_scaling : str, optional
+            ``"auto"`` or ``"fixed"`` scaling of the points.
+
+        title : str, optional
+            A title for the figure.
+
+        save : str, optional
+            If provided, the figure is saved using ``plt.savefig(save)``.
+
+        particles : slice or ~numpy.ndarray, optional
+            Selects the stored particles to show. Default: the remaining (not pruned)
+            particles.
+
+        Returns
+        -------
+        ~matplotlib.figure.Figure
+            The preview figure.
+        """
         import matplotlib.pyplot as plt
 
-        self._init_skycoords()
-        assert self.skycoords is not None  # placate mypy
+        if particles is None:
+            particles = slice(0, self.npart)
+        skycoords = self._sky_coordinates(particles)
+        hsm_g = (
+            self._hsm_g
+            if self._hsm_g is None or self._hsm_g.isscalar
+            else self._hsm_g[particles]
+        )
 
         # Default limits enclose all particles. Without particles (or if they're all at
         # the centre) there's no extent to enclose, so fall back to fixed limits.
         if lim is None:
             lim = np.max(
                 SkyCoord(self.ra, self.dec, frame=self.coordinate_frame)
-                .separation(self.skycoords)
+                .separation(skycoords)
                 .to_value(U.deg),
                 initial=0,
             ) or (1 * U.arcmin).to_value(U.deg)
@@ -901,9 +1119,7 @@ class SPHSource(object):
             vlim = (
                 np.max(
                     np.abs(
-                        (self.skycoords.radial_velocity - self.vsys).to_value(
-                            U.km / U.s
-                        )
+                        (skycoords.radial_velocity - self.vsys).to_value(U.km / U.s)
                     ),
                     initial=0,
                 )
@@ -911,31 +1127,29 @@ class SPHSource(object):
             )
         else:
             vlim = vlim.to_value(U.km / U.s)
-        wrapped_ra = self.skycoords.ra.wrap_at(self.ra + 180 * U.deg)
+        wrapped_ra = skycoords.ra.wrap_at(self.ra + 180 * U.deg)
         cmask = np.logical_and.reduce(
             (
                 np.abs((wrapped_ra - self.ra)).to_value(U.deg) < lim,
-                np.abs((self.skycoords.dec - self.dec)).to_value(U.deg) < lim,
-                np.abs((self.skycoords.radial_velocity - self.vsys)).to_value(
-                    U.km / U.s
-                )
+                np.abs((skycoords.dec - self.dec)).to_value(U.deg) < lim,
+                np.abs((skycoords.radial_velocity - self.vsys)).to_value(U.km / U.s)
                 < vlim,
             )
         )
         nparts = cmask.sum()
         # every Nth particle to plot at most max_points, or all particles:
-        mask = np.arange(self.mHI_g.size)[cmask][:: max(nparts // max_points, 1)]
+        mask = np.arange(skycoords.size)[cmask][:: max(nparts // max_points, 1)]
         hsm_factor = (
             1
-            if (self.hsm_g is None or self.hsm_g.isscalar or mask.size <= 1)
-            else (1 - (self.hsm_g[mask] / self.hsm_g[mask].max()) ** 0.1).to_value(
+            if (hsm_g is None or hsm_g.isscalar or mask.size <= 1)
+            else (1 - (hsm_g[mask] / hsm_g[mask].max()) ** 0.1).to_value(
                 U.dimensionless_unscaled
             )  # larger -> more transparent
-            + (self.hsm_g[mask].min() == self.hsm_g[mask].max())
+            + (hsm_g[mask].min() == hsm_g[mask].max())
             * 0.5  # guard against getting all 0s
         )
         alpha = hsm_factor if point_scaling == "auto" else 1.0
-        hsm_g = getattr(self, "hsm_g", 1 * U.kpc)
+        hsm_g = hsm_g if hsm_g is not None else 1 * U.kpc
         size_scale = (
             hsm_g.to_value(U.kpc)
             / (lim * U.deg * self.distance).to_value(U.kpc, U.dimensionless_angles())
@@ -980,8 +1194,8 @@ class SPHSource(object):
                 )
         scatter = sp1.scatter(
             wrapped_ra[mask].to_value(U.deg),
-            self.skycoords.dec[mask].to_value(U.deg),
-            c=(self.skycoords.radial_velocity[mask] - self.vsys).to_value(U.km / U.s),
+            skycoords.dec[mask].to_value(U.deg),
+            c=(skycoords.radial_velocity[mask] - self.vsys).to_value(U.km / U.s),
             marker="o",
             cmap="coolwarm",
             edgecolor="None",
@@ -1029,7 +1243,7 @@ class SPHSource(object):
         # ----- PV Y -----
         sp2.scatter(
             wrapped_ra[mask].to_value(U.deg),
-            self.skycoords.radial_velocity[mask].to_value(U.km / U.s),
+            skycoords.radial_velocity[mask].to_value(U.km / U.s),
             c="white",
             edgecolors="None",
             marker="o",
@@ -1070,8 +1284,8 @@ class SPHSource(object):
 
         # ----- PV Z -----
         sp3.scatter(
-            self.skycoords.dec[mask].to_value(U.deg),
-            self.skycoords.radial_velocity[mask].to_value(U.km / U.s),
+            skycoords.dec[mask].to_value(U.deg),
+            skycoords.radial_velocity[mask].to_value(U.km / U.s),
             c="white",
             edgecolors="None",
             marker="o",

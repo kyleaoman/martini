@@ -7,6 +7,9 @@ from martini.beams import GaussianBeam
 from martini import DataCube
 from astropy import units as U
 
+# noise level used with Martini objects in the tests:
+_RMS = 1.0e-9 * U.Jy * U.beam**-1
+
 
 class TestNoise:
     """Test the functionality of the noise modules."""
@@ -194,37 +197,33 @@ class TestNoiseUnits:
         ).to(datacube.current_units, equivalencies=[datacube.arcsec2_to_pix])
         assert U.allclose(noise, expected)
 
-    def test_per_area_units_converted(self, m_init):
+    def test_per_area_units_converted(self, default_martini):
         """Check that per-area noise in other units gives the same data cube."""
-        rms = m_init.noise.target_rms
-        initial = m_init.datacube._array.copy()
-        m_init.noise = GaussianNoise(rms=rms, seed=5)
-        m_init.add_noise()
-        expected = m_init.datacube._array.copy()
-        m_init.datacube._array[...] = initial
-        m_init.noise = _PerAreaNoise(rms=rms, seed=5)
-        m_init.add_noise()
-        assert m_init.datacube._array.unit == expected.unit
-        assert U.allclose(m_init.datacube._array, expected)
+        m = default_martini(noise=GaussianNoise(rms=_RMS, seed=5))
+        m.add_noise()
+        expected = m.datacube._array
+        m = default_martini(noise=_PerAreaNoise(rms=_RMS, seed=5))
+        m.add_noise()
+        assert m.datacube._array.unit == expected.unit
+        assert U.allclose(m.datacube._array, expected)
 
     @pytest.mark.parametrize("unit", (U.Jy * U.beam**-1, U.mJy * U.beam**-1))
-    def test_convolved_noise_after_beam(self, m_init, unit):
+    def test_convolved_noise_after_beam(self, default_martini, unit):
         """Check that convolved noise is added after beam convolution."""
-        rms = m_init.noise.target_rms
-        m_init.insert_source_in_cube(progressbar=False)
-        m_init.convolve_beam()
-        before = m_init.datacube._array.copy()
-        m_init.noise = _ConvolvedNoise(rms=rms, seed=7, unit=unit)
-        m_init.add_noise()
-        expected = _ConvolvedNoise(rms=rms, seed=7).generate(m_init.datacube, None)
-        assert m_init.datacube._array.unit == U.Jy * U.beam**-1
-        assert U.allclose(m_init.datacube._array - before, expected)
+        m = default_martini(noise=_ConvolvedNoise(rms=_RMS, seed=7, unit=unit))
+        m.insert_source_in_cube(progressbar=False)
+        m.convolve_beam()
+        before = m.datacube._array.copy()
+        m.add_noise()
+        expected = _ConvolvedNoise(rms=_RMS, seed=7).generate(m.datacube, None)
+        assert m.datacube._array.unit == U.Jy * U.beam**-1
+        assert U.allclose(m.datacube._array - before, expected)
 
-    def test_convolved_noise_before_beam(self, m_init):
+    def test_convolved_noise_before_beam(self, default_martini):
         """Check that convolved noise added before beam convolution is an error."""
-        m_init.noise = _ConvolvedNoise(rms=m_init.noise.target_rms)
+        m = default_martini(noise=_ConvolvedNoise(rms=_RMS))
         with pytest.raises(ValueError, match="after `convolve_beam`"):
-            m_init.add_noise()
+            m.add_noise()
 
     def test_gaussian_noise_after_beam(self, m_init):
         """Check that noise to be convolved added after beam convolution is an error."""
@@ -233,13 +232,71 @@ class TestNoiseUnits:
         with pytest.raises(ValueError, match="before convolving the beam"):
             m_init.add_noise()
 
-    def test_per_area_noise_after_beam(self, m_init):
+    def test_per_area_noise_after_beam(self, default_martini):
         """Check the error from Martini for per-area noise after beam convolution."""
-        m_init.insert_source_in_cube(progressbar=False)
-        m_init.convolve_beam()
-        m_init.noise = _PerAreaNoise(rms=m_init.noise.target_rms)
-        m_init.noise.generate = lambda datacube, beam: U.Quantity(  # bypass own check
+        m = default_martini(noise=_PerAreaNoise(rms=_RMS))
+        m.insert_source_in_cube(progressbar=False)
+        m.convolve_beam()
+        m.noise.generate = lambda datacube, beam: U.Quantity(  # bypass own check
             np.zeros(datacube._array.shape), U.Jy * U.arcsec**-2
         )
         with pytest.raises(ValueError, match="before `convolve_beam`"):
-            m_init.add_noise()
+            m.add_noise()
+
+
+class _Owner:
+    """Stand-in for an object (e.g. :class:`~martini.martini.Martini`) using noise."""
+
+
+class TestNoiseLocking:
+    """Test locking noise models for use by another object."""
+
+    @pytest.mark.parametrize(
+        "change",
+        (
+            lambda noise: setattr(noise, "seed", 1),
+            lambda noise: setattr(noise, "rng", np.random.default_rng(1)),
+            lambda noise: setattr(noise, "target_rms", 2 * U.Jy * U.beam**-1),
+            lambda noise: noise.reset_rng(),
+        ),
+    )
+    def test_locked_noise_rejects_changes(self, change):
+        """Check that a locked noise model cannot be changed."""
+        noise = GaussianNoise()
+        owner = _Owner()  # kept alive, so the noise model stays locked
+        noise._lock(owner)
+        with pytest.raises(
+            RuntimeError, match="noise model that is in use by a _Owner"
+        ):
+            change(noise)
+        noise._unlock(owner)
+        change(noise)  # allowed once released
+
+    def test_release_resets_rng(self, dc_zeros_basic):
+        """Check that a released noise model generates the noise given by its seed."""
+        datacube, beam = dc_zeros_basic, GaussianBeam()
+        noise = GaussianNoise(seed=3)
+        noise.generate(datacube, beam)  # advance the generator before locking
+        rng = noise.rng
+        owner = _Owner()
+        noise._lock(owner)
+        noise.generate(datacube, beam)
+        noise._unlock(owner)
+        assert noise.rng is rng
+        assert U.allclose(
+            noise.generate(datacube, beam),
+            GaussianNoise(seed=3).generate(datacube, beam),
+        )
+
+    def test_reset_rng_follows_seed(self, dc_zeros_basic):
+        """Check that resetting the generator uses the current seed, in place."""
+        datacube, beam = dc_zeros_basic, GaussianBeam()
+        noise = GaussianNoise(seed=3)
+        rng = noise.rng
+        noise.seed = 4
+        noise.reset_rng()
+        assert noise.rng is rng
+        assert U.allclose(
+            noise.generate(datacube, beam),
+            GaussianNoise(seed=4).generate(datacube, beam),
+        )
