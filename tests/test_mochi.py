@@ -1,6 +1,7 @@
 """Tests of the mochi sub-module."""
 
 from martini.mochi.mochi import Mochi, _coarse_shape
+from martini.martini import _requires_locked
 from martini.datacube import DataCube
 from martini.sources import SPHSource
 from martini.beams import GaussianBeam
@@ -26,6 +27,7 @@ from scipy.spatial import KDTree, distance
 from martini.sph_kernels import _BaseSPHKernel
 import pytest
 import numpy as np
+import inspect
 import itertools
 import re
 import functools
@@ -2525,6 +2527,7 @@ class TestMochi:
             specsys="galactocentric",
         )
         m = self._make_mochi(source, datacube, spectral_model=spectral_model)
+        m._prepare_insertion()
         expected_channel = m.source.pixcoords[2, 0].to_value(U.pix)
         # the frames differ by many channels, else this test is not sensitive:
         assert np.abs(expected_channel - (datacube.n_channels - 1) / 2) > 10
@@ -2645,6 +2648,7 @@ class TestMochi:
             interpolant=module_interpolants.SPHInterpolant(),
             quiet=True,
         )
+        m._prepare_insertion()
         kept = np.rint(m.source.T_g.to_value(U.K) - 1.0e4).astype(int)
         assert set(kept) == expected_kept
 
@@ -2686,6 +2690,7 @@ class TestMochi:
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
+        m._prepare_insertion()
         grid = m._make_cell_grid()
         assert isinstance(grid, AdaptiveCellGrid) == adaptive_grid
         assert grid.los_region == m._los_bounds
@@ -2762,6 +2767,7 @@ class TestMochi:
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
+        m_reference._prepare_insertion()
         n_px_los = m_reference._n_px_los
         # distance of the far edge of the grid along the LoS:
         grid_far = distance * np.exp(n_px_los / 2 * px_size.to_value(U.rad))
@@ -2807,6 +2813,7 @@ class TestMochi:
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
+        m._prepare_insertion()
         assert m._n_px_los == n_px_los
         if adaptive_grid and n_px == 32:
             assert coarse_pad > 0  # check that the coarse padding is tested
@@ -2877,9 +2884,9 @@ class TestMochi:
 
         # pixel x increases with decreasing source y, from the centre to the edge of the
         # grid is half of its (padded) width:
-        sky_edge_px = (
-            make_mochi(np.zeros((1, 3)) * U.kpc).datacube.datacube_shape[0] / 2
-        )
+        reference = make_mochi(np.zeros((1, 3)) * U.kpc)
+        reference._prepare_insertion()  # pads the cube to the extent of the grid
+        sky_edge_px = reference.datacube.datacube_shape[0] / 2
         between = (fallback.size_in_fwhm + preferred.size_in_fwhm) / 2
         beyond = 1.2 * preferred.size_in_fwhm
         m = make_mochi(
@@ -2892,6 +2899,7 @@ class TestMochi:
                 U.kpc,
             )
         )
+        m._prepare_insertion()
         kept = np.rint(m.source.T_g.to_value(U.K) - 1.0e4).astype(int)
         assert set(kept) == {0, 1}
         assert np.all(m.sph_kernel.kernel_indices == 1)  # martini falls back
@@ -2899,6 +2907,55 @@ class TestMochi:
         assert U.allclose(m.sph_kernel.sm_ranges, expected)
         m.insert_source_in_cube()
         assert U.allclose(m.sph_kernel.sm_ranges, expected)
+
+    def test_public_methods_require_lock(self):
+        """
+        Check that the public methods of Mochi raise once its components are released.
+
+        As for :class:`~martini.martini.Martini`, every public method requires the
+        components (none is exempt), including those that Mochi overrides.
+        """
+        # every method decorated with _requires_locked shares the code of its wrapper:
+        wrapper_code = _requires_locked(lambda self: None).__code__
+        for name, method in inspect.getmembers(Mochi, inspect.isfunction):
+            if not name.startswith("_"):
+                assert method.__code__ is wrapper_code, name
+
+    @pytest.mark.parametrize("pad", ((2, 2), (40, 40)))
+    def test_prepadded_cube(self, many_particle_source, dc_zeros_basic, pad):
+        """
+        Check that a cube already padded (more or less than needed) gives the same cube.
+
+        A cube re-created with ``DataCube.load_state`` (or reused) keeps its padding
+        until the source is inserted, when it is padded to the extent of the coarse grid.
+        """
+        cubes = []
+        for prepad in (None, pad):
+            datacube = dc_zeros_basic.copy()
+            datacube._cube_data = None
+            if prepad is not None:
+                datacube.add_pad(prepad)
+            with self._make_mochi(
+                many_particle_source(), datacube, beam=GaussianBeam()
+            ) as m:
+                if prepad is not None:
+                    assert (datacube.pad_ra, datacube.pad_dec) == prepad
+                m.insert_source_in_cube(progressbar=False)
+                assert (datacube.pad_ra, datacube.pad_dec) == m._target_pad()
+                with datacube._without_pad():
+                    cubes.append(datacube._array.copy())
+        assert np.array_equal(cubes[0], cubes[1])
+
+    def test_insert_twice(self, many_particle_source, dc_zeros_basic):
+        """Check that inserting again discards the cube and re-uses the placed source."""
+        with self._make_mochi(
+            many_particle_source(), dc_zeros_basic, beam=GaussianBeam()
+        ) as m:
+            m.insert_source_in_cube(progressbar=False)
+            first = m.datacube._array.copy()
+            with pytest.warns(UserWarning, match="contains data, which are discarded"):
+                m.insert_source_in_cube(progressbar=False)
+            assert np.array_equal(m.datacube._array, first)
 
     def test_pixcoords_match_padded_datacube(
         self, many_particle_source, dc_zeros_basic
@@ -2922,6 +2979,7 @@ class TestMochi:
             interpolant=module_interpolants.SPHInterpolant(),
             quiet=True,
         )
+        m._prepare_insertion()
         # the coarse grid needs additional padding in this configuration:
         assert m.datacube.pad_ra > beam.needs_pad()[0]
         skycoords = m.source.skycoords.transform_to(m.datacube.coordinate_frame)
@@ -3064,6 +3122,7 @@ class TestMochi:
             dc_zeros_basic.copy(),
             interpolant=module_interpolants.MFMInterpolant(),
         )
+        m._prepare_insertion()
         cell_grid = m._make_cell_grid()
         cell_grid.init_particle_locations(m.source, m.sph_kernel)
         initial_grid_mem_GB = cell_grid._mem_usage_GB()

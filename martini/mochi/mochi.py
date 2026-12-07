@@ -4,10 +4,9 @@ Create mock observations of HI sources from cosmological hydrodynamical simulati
 Provides :class:`~martini.martini.Mochi`, the main class of the package.
 """
 
-import warnings
 import numpy as np
 from astropy import units as U
-from martini.martini import Martini
+from martini.martini import Martini, _requires_locked
 from martini.datacube import DataCube
 from martini.beams import _BaseBeam
 from martini.sources import SPHSource
@@ -19,7 +18,6 @@ from martini.mochi.refinement import _BaseRefinementStrategy
 from martini.mochi.radiative_transfer import _BaseRadiativeTransfer
 from martini.mochi.interpolants import _BaseInterpolant
 from martini._unit_conversion import MHI_to_Jy_inplace
-from martini._util import resolve_ncpu, _to_unit_in_place
 
 
 def _coarse_shape(
@@ -226,8 +224,6 @@ class Mochi(Martini):
         self.refinement_strategy = refinement_strategy
         self.adaptive_grid = adaptive_grid
         self.los_depth = los_depth
-        # The cell grid must be known before _BaseMartini.__init__ does pruning.
-        self._init_grid_geometry(source, datacube, beam)
         super().__init__(
             source=source,
             datacube=datacube,
@@ -239,6 +235,41 @@ class Mochi(Martini):
         )
 
         return
+
+    def _init_components(self, _prune_kwargs: dict) -> None:
+        """
+        Initialize the components for this mock observation, and the cell grid geometry.
+
+        The extent of the cell grid depends on the padding needed by the beam, so it is
+        determined once the beam is initialized (see
+        :meth:`~martini.mochi.mochi.Mochi._init_grid_geometry`).
+
+        Parameters
+        ----------
+        _prune_kwargs : dict
+            Arguments to pass through to
+            :meth:`~martini.mochi.mochi.Mochi._prune_particles`.
+        """
+        super()._init_components(_prune_kwargs)
+        self._init_grid_geometry(self.source, self._datacube, self.beam)
+
+    def _target_pad(self) -> tuple[int, int]:
+        """
+        Get the padding of the data cube needed to insert the source.
+
+        The data cube is padded as needed by the beam, and further to the extent of the
+        coarse cell grid (see :meth:`~martini.mochi.mochi.Mochi._init_grid_geometry`).
+
+        Returns
+        -------
+        tuple
+            The padding in pixels in the RA and Dec directions.
+        """
+        beam_pad = super()._target_pad()
+        return (
+            beam_pad[0] + int(self._coarse_pad[0]),
+            beam_pad[1] + int(self._coarse_pad[1]),
+        )
 
     def _prune_particles(
         self,
@@ -279,9 +310,9 @@ class Mochi(Martini):
         region contributes the part of its mass inside the region assuming that its
         density is uniform, so the particles touching the part of the cell beyond the
         region must contribute to its density. The datacube is therefore padded to the
-        extent of the coarse grid before pruning.
+        extent of the coarse grid (see :meth:`~martini.mochi.mochi.Mochi._target_pad`)
+        before the source is placed in it and pruned.
         """
-        self._apply_coarse_padding()
         super()._prune_particles(
             spatial=spatial, spectral=spectral, mass=mass, los_distance=los_distance
         )
@@ -359,10 +390,11 @@ class Mochi(Martini):
             The source module, needed for its distance.
 
         datacube : ~martini.datacube.DataCube
-            The datacube, before any padding.
+            The datacube (its size without padding is used).
 
         beam : _BaseBeam or None
-            The beam, needed for the padding of the datacube that it requires.
+            The beam (initialized), needed for the padding of the datacube that it
+            requires.
         """
         u_lo, u_hi = self._los_region(self.los_depth, source.distance, datacube.px_size)
         # the region is wider on the near side than on the far side in pixels
@@ -370,7 +402,6 @@ class Mochi(Martini):
         self._coarse_pad: tuple[int, ...] = (0, 0)
         if self.adaptive_grid:
             if beam is not None:
-                beam.init_kernel(datacube)
                 beam_pad = beam.needs_pad()
             else:
                 beam_pad = (0, 0)
@@ -390,26 +421,6 @@ class Mochi(Martini):
             self._n_px_los = int(np.ceil(2 * los_half_extent))
         los_centre = (self._n_px_los - 1) / 2
         self._los_bounds = (los_centre + u_lo, los_centre + u_hi)
-        return
-
-    def _apply_coarse_padding(self) -> None:
-        """
-        Pad the datacube to the extent of the coarse grid.
-
-        The particle pixel coordinates evaluated for the datacube before the additional
-        padding are shifted accordingly.
-        """
-        if self._coarse_pad == (0, 0):
-            return
-        pad = (
-            self._coarse_pad[0] + self._datacube.pad_ra,
-            self._coarse_pad[1] + self._datacube.pad_dec,
-        )
-        self._datacube.drop_pad()
-        self._datacube.add_pad(pad)
-        # The padding shifts the pixel grid by a whole number of pixels.
-        self.source.pixcoords[:2] += np.array(self._coarse_pad)[:, np.newaxis] * U.pix
-        self._coarse_pad = (0, 0)  # applied
         return
 
     def _make_cell_grid(self) -> CellGrid:
@@ -438,6 +449,7 @@ class Mochi(Martini):
             (self._n_px_los,) + tuple(self._datacube.datacube_shape[:2]),
         )
 
+    @_requires_locked
     def insert_source_in_cube(
         self,
         skip_validation: bool = False,
@@ -483,6 +495,48 @@ class Mochi(Martini):
             The memory held by the cell grid counts towards the limit. This is a "soft"
             limit.
         """
+        self._insert_source_in_cube(
+            skip_validation=skip_validation,
+            progressbar=progressbar,
+            ncpu=ncpu,
+            mem_lim_GB=mem_lim_GB,
+        )
+        return
+
+    def _insert_flux(
+        self,
+        *,
+        skip_validation: bool,
+        progressbar: bool,
+        ncpu: int,
+        mem_lim_GB: float,
+        quiet: bool,
+    ) -> None:
+        """
+        Fill the cube with flux from the source via the cell grid, in Jy/pix^2.
+
+        See :meth:`~martini.martini._BaseMartini._insert_flux`. The cell grid is
+        built (and refined, if adaptive), the particles are interpolated onto it and
+        the radiative transfer assembles the cube.
+
+        Parameters
+        ----------
+        skip_validation : bool
+            Currently has no effect (see
+            :meth:`~martini.mochi.mochi.Mochi.insert_source_in_cube`).
+
+        progressbar : bool
+            Whether to show a progress bar (always ``False`` with :mod:`numba`).
+
+        ncpu : int
+            Number of threads to use (already resolved, i.e. not ``-1``).
+
+        mem_lim_GB : float
+            The (soft) memory limit, in GB.
+
+        quiet : bool
+            If ``True``, suppress output to stdout.
+        """
         # TODO: resolution checks. Kernels are point-sampled at cell centres, so accuracy
         # depends on cell size relative to the kernel FWHM, not on pixel size as for
         # Martini's kernel integrals. Refinement (e.g. HalfParticleScaleRefinement)
@@ -493,143 +547,105 @@ class Mochi(Martini):
         # used to check that the refinement strategy yields a fine enough grid for the
         # kernel at hand, e.g. by validating smoothing lengths in units of the sizes of
         # the cells that each particle deposits into (with Mochi-specific tolerances).
-        if self.baseline_mem_estimate > mem_lim_GB:
-            raise RuntimeError(
-                f"Requested memory limit ({mem_lim_GB}GB) is less than estimated "
-                f"baseline memory requirement of {self.baseline_mem_estimate}GB. Increase"
-                f" `mem_lim_GB` when calling `insert_source_in_cube`."
-            )
-        if progressbar and self._numba_enabled:
-            warnings.warn(
-                "'numba'-accelerated 'mochi' does not support progress bar (but it "
-                "will be pretty fast anyway!).",
-                RuntimeWarning,
-            )
-        if self._numba_enabled:
-            progressbar = False
-        elif progressbar is None:
-            progressbar = not self.quiet
-        self.sph_kernel._init_sm_ranges(ndim=self._kernel_ndim)
-        ncpu = resolve_ncpu(ncpu)
-        quiet = self.quiet
         log = self._logger
-        with log.step(
-            f"Inserting source in {self._target_name}...",
-            f"Source inserted in {self._target_name}",
-            quiet=quiet,
-        ):
+        with log.step("Building cell grid...", "Built cell grid", quiet=quiet) as step:
+            cell_grid = self._make_cell_grid()
+            cell_grid.init_particle_locations(self.source, self.sph_kernel)
+            step.end = (
+                f"Built cell grid of {len(cell_grid.cells)} cells "
+                f"({'x'.join(map(str, cell_grid.grid_shape))} along LoS, RA, Dec)"
+            )
+
+        def mem_allowance_GB() -> float:
+            """
+            Get the memory available to the next step, after the baseline and grid.
+
+            Returns
+            -------
+            float
+                The memory allowance, in GB.
+            """
+            return mem_lim_GB - self.baseline_mem_estimate - cell_grid._mem_usage_GB()
+
+        if hasattr(cell_grid, "eval_grid_refinement"):
             with log.step(
-                "Building cell grid...", "Built cell grid", quiet=quiet
+                "Refining cell grid...", "Refined cell grid", quiet=quiet
             ) as step:
-                cell_grid = self._make_cell_grid()
-                cell_grid.init_particle_locations(self.source, self.sph_kernel)
-                step.end = (
-                    f"Built cell grid of {len(cell_grid.cells)} cells "
-                    f"({'x'.join(map(str, cell_grid.grid_shape))} along LoS, RA, Dec)"
-                )
-
-            def mem_allowance_GB() -> float:
-                """
-                Get the memory available to the next step, after the baseline and grid.
-
-                Returns
-                -------
-                float
-                    The memory allowance, in GB.
-                """
-                return (
-                    mem_lim_GB - self.baseline_mem_estimate - cell_grid._mem_usage_GB()
-                )
-
-            if hasattr(cell_grid, "eval_grid_refinement"):
-                with log.step(
-                    "Refining cell grid...", "Refined cell grid", quiet=quiet
-                ) as step:
-                    cell_grid.eval_grid_refinement(
-                        self.source,
-                        self._datacube,
-                        self.refinement_strategy,
-                        ncpu=ncpu,
-                        mem_allowance_GB=mem_allowance_GB(),
-                    )
-                    sizes = cell_grid.adaptive_cells["size"]
-                    depth = int(np.rint(np.log2(cell_grid.cell_size / sizes.min())))
-                    step.end = (
-                        f"Refined cell grid to {sizes.size} cells (depth {depth}, "
-                        f"{self.refinement_strategy})"
-                    )
-                    step.annotation = f"on {ncpu} cores"
-            with log.step(
-                "Interpolating particles onto cell grid...",
-                "Interpolated particles",
-                quiet=quiet,
-            ) as step:
-                if isinstance(cell_grid, AdaptiveCellGrid):
-                    # build the tree to search (unless the refinement already did), so
-                    # that it is counted with the cell grid:
-                    cell_grid.octree
-                # every interpolant takes the options that it uses:
-                interpolant_kwargs: dict[str, int | bool | float] = dict(
-                    ncpu=ncpu,
-                    compiled=self._numba_enabled,
-                    mem_allowance_GB=mem_allowance_GB(),
-                )
-                cell_grid.interpolate_fields(
+                cell_grid.eval_grid_refinement(
                     self.source,
-                    self.sph_kernel,
-                    self.interpolant,
-                    # the source attributes that the spectral model needs (e.g.
-                    # temperatures):
-                    source_fields=self.spectral_model.extra_data_source_fields(),
-                    **interpolant_kwargs,
-                )
-                cell_grid.free_particle_locations()
-                step.end = (
-                    f"Interpolated {self.source.npart} particles onto the cells "
-                    f"({self.interpolant})"
-                )
-                step.annotation = f"on {ncpu} cores"
-
-            with log.step(
-                "Evaluating radiative transfer...",
-                f"Assembled cube ({self.radiative_transfer})",
-                quiet=quiet,
-            ) as step:
-                datacube_array = cell_grid.eval_radiative_transfer(
                     self._datacube,
-                    self.spectral_model,
-                    self.radiative_transfer,
+                    self.refinement_strategy,
                     ncpu=ncpu,
                     mem_allowance_GB=mem_allowance_GB(),
-                    # every radiative transfer takes the options that it uses:
-                    compiled=self._numba_enabled,
-                    progressbar=progressbar,
+                )
+                sizes = cell_grid.adaptive_cells["size"]
+                depth = int(np.rint(np.log2(cell_grid.cell_size / sizes.min())))
+                step.end = (
+                    f"Refined cell grid to {sizes.size} cells (depth {depth}, "
+                    f"{self.refinement_strategy})"
                 )
                 step.annotation = f"on {ncpu} cores"
-            with log.step(
-                "Converting cube to Jy/arcsec^2...", "Converted cube", quiet=quiet
-            ):
-                # As Martini's insertion (see _BaseSpectrum.init_spectra), but for the
-                # whole cube rather than per spectrum: divide by the channel widths and
-                # convert HI mass to flux density, all in place.
-                datacube_array /= np.abs(
-                    np.diff(self._datacube.velocity_channel_edges)
-                ).to(U.km / U.s)
-                if np.isnan(datacube_array).any():
-                    raise RuntimeError(
-                        "NaN values in the MOCHI spectral cube, this indicates a bug "
-                        "(e.g. a kernel that the interpolant cannot evaluate)."
-                    )
-                MHI_to_Jy_inplace(datacube_array)
-                datacube_array /= U.pix**2
-                datacube_array = _to_unit_in_place(
-                    datacube_array,
-                    U.Jy / U.arcsec**2,
-                    equivalencies=[self._datacube.arcsec2_to_pix],
+        with log.step(
+            "Interpolating particles onto cell grid...",
+            "Interpolated particles",
+            quiet=quiet,
+        ) as step:
+            if isinstance(cell_grid, AdaptiveCellGrid):
+                # build the tree to search (unless the refinement already did), so
+                # that it is counted with the cell grid:
+                cell_grid.octree
+            # every interpolant takes the options that it uses:
+            interpolant_kwargs: dict[str, int | bool | float] = dict(
+                ncpu=ncpu,
+                compiled=self._numba_enabled,
+                mem_allowance_GB=mem_allowance_GB(),
+            )
+            cell_grid.interpolate_fields(
+                self.source,
+                self.sph_kernel,
+                self.interpolant,
+                # the source attributes that the spectral model needs (e.g.
+                # temperatures):
+                source_fields=self.spectral_model.extra_data_source_fields(),
+                **interpolant_kwargs,
+            )
+            cell_grid.free_particle_locations()
+            step.end = (
+                f"Interpolated {self.source.npart} particles onto the cells "
+                f"({self.interpolant})"
+            )
+            step.annotation = f"on {ncpu} cores"
+
+        with log.step(
+            "Evaluating radiative transfer...",
+            f"Assembled cube ({self.radiative_transfer})",
+            quiet=quiet,
+        ) as step:
+            datacube_array = cell_grid.eval_radiative_transfer(
+                self._datacube,
+                self.spectral_model,
+                self.radiative_transfer,
+                ncpu=ncpu,
+                mem_allowance_GB=mem_allowance_GB(),
+                # every radiative transfer takes the options that it uses:
+                compiled=self._numba_enabled,
+                progressbar=progressbar,
+            )
+            step.annotation = f"on {ncpu} cores"
+            # As Martini's insertion (see _BaseSpectrum.init_spectra), but for the whole
+            # cube rather than per spectrum: divide by the channel widths and convert HI
+            # mass to flux density, all in place.
+            datacube_array /= np.abs(np.diff(self._datacube.velocity_channel_edges)).to(
+                U.km / U.s
+            )
+            if np.isnan(datacube_array).any():
+                raise RuntimeError(
+                    "NaN values in the MOCHI spectral cube, this indicates a bug "
+                    "(e.g. a kernel that the interpolant cannot evaluate)."
                 )
-                if self._datacube.stokes_axis:
-                    datacube_array = datacube_array[..., np.newaxis]
-                self._datacube._array = datacube_array
-        if not quiet:
-            self._log_insertion_summary()
+            MHI_to_Jy_inplace(datacube_array)
+            datacube_array /= U.pix**2
+        if self._datacube.stokes_axis:
+            datacube_array = datacube_array[..., np.newaxis]
+        self._datacube._array = datacube_array
         return
