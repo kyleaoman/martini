@@ -166,39 +166,61 @@ with some simulations including APOSTLE, C-EAGLE/Hydrangea and Auriga.
 .. _SOAP: https://github.com/SWIFTSIM/SOAP
 .. _SimObj: https://github.com/kyleaoman/simobj
 
-Distance, peculiar velocity, right ascension and declination
-++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Position: sky coordinates, distance and peculiar velocity
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
-Any source module can be configured with the ``distance``, ``vpeculiar``, ``ra`` and
-``dec`` keyword arguments. The distance, RA and Dec define the offset of the particles
-relative to the observer. The source is given a recession velocity that places it in the
-Hubble flow according to its distance and the Hubble constant
+All source modules accept the ``position`` keyword argument, an
+:class:`~astropy.coordinates.SkyCoord` giving the sky coordinates and distance of the
+source centre, and optionally its peculiar velocity and coordinate frame. The sky
+coordinates and distance define the offset of the particles relative to the observer.
+For example:
+
+.. code-block:: python
+
+    import astropy.units as U
+    from astropy.coordinates import SkyCoord
+    from martini.sources import SPHSource
+
+    source = SPHSource(
+        ...,
+        position=SkyCoord(
+            ra=45 * U.deg,
+            dec=-30 * U.deg,
+            distance=10 * U.Mpc,
+            radial_velocity=-75 * U.km / U.s,  # optional peculiar velocity
+        ),
+    )
+
+The source is given a recession velocity that places it in the Hubble flow according to
+its distance and the Hubble constant
 :math:`H_0=h(100\,\mathrm{km}\,\mathrm{s}^{-1}\,\mathrm{Mpc}^{-1})`. By default ``h=0.7``,
 but this can be adjusted with the ``h`` keyword argument.
 
-The systemic velocity of the source is defined as the sum of the Hubble and peculiar
-velocities: :math:`v_\mathrm{sys}=v_\mathrm{Hubble}+v_\mathrm{peculiar}`. A positive
-peculiar velocity therefore makes the source recede faster than
+The velocity of the ``position``, if any, is the peculiar velocity of the source. The
+systemic velocity of the source is defined as the sum of the Hubble and (line-of-sight)
+peculiar velocities: :math:`v_\mathrm{sys}=v_\mathrm{Hubble}+v_\mathrm{peculiar}`. A
+positive peculiar velocity therefore makes the source recede faster than
 :math:`v_\mathrm{Hubble}=H_0D`, and vice-versa. The source is assigned a nominal systemic
 velocity accessible as the ``vsys`` attribute, but particle velocities are shifted
 according to their individual distances (this avoids errors in sources with large extents
 along the line of sight).
 
+The peculiar velocity can be a 3D velocity: give proper motions (e.g. ``pm_ra_cosdec`` and
+``pm_dec``) as well as the ``radial_velocity`` of the ``position``. Proper motions without
+a radial velocity are not accepted.
+
 A note on implementation details: the peculiar velocity is (correctly) applied as a
-constant, parallel shift to particle velocities in the source along the direction to the
-source centre (as defined by its RA, Dec and distance). The Hubble flow velocity offsets,
-however, are applied to each particle individually along the radial (not parallel) vectors
-joining them to the "observer". The nominal systemic velocity of the source (provided as
-the ``vsys`` attribute of a source object) is therefore not exactly the shift applied to
-each particle in the source, it is that which would be applied to a particle at exactly
-the RA, Dec and distance of the source centre. 3D peculiar velocities are not (yet)
-supported. These would typically have a negligible influence on an output data cube unless
-the observation subtends a large solid angle or the peculiar velocity is exceptionally
-large. In these cases the projections of the ``y`` and ``z`` components onto the radial
-vector to a particle can start to make a significant contribution to its line-of-sight
-velocity (nominally along the ``x`` axis, but only strictly parallel to it along the axis
-through the centre of the source). This is, again, because MARTINI uses a full perspective
-projection, not a parallel projection.
+constant, parallel shift to particle velocities in the source. The Hubble flow velocity
+offsets, however, are applied to each particle individually along the radial (not
+parallel) vectors joining them to the "observer". The nominal systemic velocity of the
+source (provided as the ``vsys`` attribute of a source object) is therefore not exactly
+the shift applied to each particle in the source, it is that which would be applied to a
+particle at exactly the position of the source centre. The components of a 3D peculiar
+velocity across the line of sight typically have a negligible influence on an output data
+cube unless the observation subtends a large solid angle or the peculiar velocity is
+exceptionally large. In these cases their projections onto the radial vector to a particle
+can start to make a significant contribution to its line-of-sight velocity. This is,
+again, because MARTINI uses a full perspective projection, not a parallel projection.
 
 Coordinate frame
 ++++++++++++++++
@@ -207,15 +229,44 @@ The conversion from the Cartesian coordinates of particles in a simulation to RA
 distance is conceptually a straightforward conversion to a spherical coordinate system,
 but there are many celestial coordinate frames. For many use cases of MARTINI the specific
 choice of coordinate frame is unimportant, but when working closely with observational
-data the distinction between frames may become important. By default the
-:class:`~astropy.coordinates.ICRS` coordinate frame is assumed, which is centred on and at
-rest with respect to the Solar System barycentre. The source distance is defined from this
-origin, as is the radial velocity. `Other frames`_ implemented by :mod:`astropy` can be
-specified as arguments to :class:`~martini.sources.sph_source.SPHSource` or other source
-modules, e.g. ``SPHSource(..., coordinate_frame=GCRS())``. MARTINI's
-:class:`~martini.datacube.DataCube` class also defines a coordinate frame. At present
-using different coordinate frames for the two is in principle possible but not well
-supported, so using the same for both is recommended.
+data the distinction between frames may become important. The frame is that of the
+``position``. The :class:`~astropy.coordinates.ICRS` frame (the default of
+:class:`~astropy.coordinates.SkyCoord`) is centred on and at rest with respect to the
+Solar System barycentre. The source distance is defined from this origin, as is the radial
+velocity. `Other frames`_ implemented by :mod:`astropy` can be used, e.g.
+``position=SkyCoord(..., frame=GCRS())``. MARTINI's :class:`~martini.datacube.DataCube`
+class also defines a coordinate frame. At present using different coordinate frames for
+the two is in principle possible but not well supported, so using the same for both is
+recommended.
+
+The ``position`` can also be given in a frame without RA and Dec, such as
+:class:`~astropy.coordinates.Galactic`, :class:`~astropy.coordinates.Supergalactic` or
+:class:`~astropy.coordinates.Galactocentric` coordinates. It is then transformed to the
+:class:`~astropy.coordinates.ICRS` frame (including any velocity: a velocity in
+:class:`~astropy.coordinates.Galactocentric` coordinates, for example, then includes the
+motion of the Sun) and the source is placed as usual. For example:
+
+.. code-block:: python
+
+    import astropy.units as U
+    from astropy.coordinates import SkyCoord, Galactocentric
+
+    source = SPHSource(
+        ...,
+        position=SkyCoord(
+            x=1 * U.Mpc,
+            y=2 * U.Mpc,
+            z=0.5 * U.Mpc,
+            v_x=100 * U.km / U.s,
+            v_y=-50 * U.km / U.s,
+            v_z=20 * U.km / U.s,
+            frame=Galactocentric(),
+        ),
+    )
+    source.position  # in the ICRS frame
+
+The orientation of the source on the sky (see ``rotation`` and ``L_coords``) is always
+relative to the RA and Dec axes of the frame used to place it.
 
 .. _Other frames: https://docs.astropy.org/en/stable/
                   coordinates/#module-astropy.coordinates.builtin_frames

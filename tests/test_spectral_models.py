@@ -11,6 +11,7 @@ from martini.spectral_models import (
     _FlatSpectra,
 )
 from astropy import units as U
+from astropy.coordinates import SkyCoord
 from scipy.special import erf
 
 spectral_models = GaussianSpectrum, DiracDeltaSpectrum
@@ -25,7 +26,9 @@ class TestGaussianSpectrum:
         self, sigma, single_particle_source, frequency_channels, channel_mode
     ):
         """Check that spectrum sums to expected flux."""
-        source = single_particle_source(distance=1 * U.Mpc)  # D=1Mpc
+        source = single_particle_source(
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=1 * U.Mpc)
+        )
         source._init_skycoords()
         spectral_model = GaussianSpectrum(sigma=sigma)
         velocity_channel_width = 4 * U.km / U.s
@@ -179,7 +182,9 @@ class TestDiracDeltaSpectrum:
         self, single_particle_source, frequency_channels, channel_mode
     ):
         """Check that spectrum sums to expected flux."""
-        source = single_particle_source(distance=1 * U.Mpc)  # D=1Mpc
+        source = single_particle_source(
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=1 * U.Mpc)
+        )
         source._init_skycoords()
         spectral_model = DiracDeltaSpectrum()
         velocity_channel_width = 4 * U.km / U.s

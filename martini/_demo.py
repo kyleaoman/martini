@@ -13,6 +13,7 @@ from .spectral_models import GaussianSpectrum
 from .sph_kernels import CubicSplineKernel
 from .sources import SPHSource
 import astropy.units as U
+from astropy.coordinates import SkyCoord
 import numpy as np
 from scipy.optimize import fsolve
 
@@ -77,10 +78,8 @@ def demo_source(N: int = 500) -> SPHSource:
     # ---------------------------------
 
     source = SPHSource(
-        distance=3.0 * U.Mpc,
+        position=SkyCoord(ra=0.0 * U.deg, dec=0.0 * U.deg, distance=3.0 * U.Mpc),
         L_coords=L_coords(incl=60.0 * U.deg, az_rot=0.0 * U.deg, pa=270 * U.deg),
-        ra=0.0 * U.deg,
-        dec=0.0 * U.deg,
         h=0.7,
         T_g=T_g,
         mHI_g=mHI_g,

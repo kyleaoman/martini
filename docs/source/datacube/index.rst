@@ -28,17 +28,20 @@ the state of a data cube to disk (and restoring from this).
 Initialization parameters
 +++++++++++++++++++++++++
 
-The footprint of the mock observation on the sky is set by the five parameters: ``ra``,
-``dec``, ``px_size``, ``n_px_ra``, ``n_px_dec``. It is recommended to choose even numbers
-of pixels along each axis for ``n_px_ra`` (RA axis) and ``n_px_dec`` (Dec axis). The
-``ra`` and ``dec`` parameters then control the location of the boundary between the two
-centremost pixels along each axis, the the boundaries of pixels going out from this centre
-are each offset in angle by ``px_size`` from their neighbour. For users accustomed to the
-FITS_ standard, the ``px_size`` corresponds to ``CDELT`` and ``ra`` and ``dec`` correspond
-to ``CRVAL``, with ``CRPIX`` set to the boundary between the two central pixels (or the
-central pixel if an odd number is chosen). There is also an option to initialize the data
-cube from a FITS_ header (see below). The ``ra``, ``dec`` and ``px_size`` parameters
-should be provided with :mod:`astropy.units` with dimensions of angle.
+The footprint of the mock observation on the sky is set by the four parameters:
+``position``, ``px_size``, ``n_px_ra``, ``n_px_dec``. The ``position`` is an
+:class:`~astropy.coordinates.SkyCoord` (any distance or velocity that it has is ignored),
+ and it may specify a coordinate frame (otherwise ICRS is assumed).
+It is recommended to choose even numbers of pixels along each axis for ``n_px_ra`` (RA
+axis) and ``n_px_dec`` (Dec axis). The ``position`` then controls the location of the
+boundary between the two centremost pixels along each axis, the the boundaries of pixels
+going out from this centre are each offset in angle by ``px_size`` from their neighbour.
+For users accustomed to the FITS_ standard, the ``px_size`` corresponds to ``CDELT`` and
+the RA and Dec of the ``position`` correspond to ``CRVAL``, with ``CRPIX`` set to the
+boundary between the two central pixels (or the central pixel if an odd number is
+chosen). There is also an option to initialize the data cube from a FITS_ header (see
+below). The ``px_size`` parameter should be provided with :mod:`astropy.units` with
+dimensions of angle.
 
 .. _FITS: https://fits.gsfc.nasa.gov/fits_standard.html
 
@@ -71,7 +74,7 @@ A possible initialization of a :class:`~martini.datacube.DataCube` looks like:
 
     import astropy.units as U
     from martini import DataCube
-    from astropy.coordinates import ICRS
+    from astropy.coordinates import SkyCoord
 
     datacube = DataCube(
         n_px_ra=256,
@@ -80,26 +83,28 @@ A possible initialization of a :class:`~martini.datacube.DataCube` looks like:
         px_size=15 * U.arcsec,
         channel_width=4 * U.km / U.s,
         spectral_centre=1000 * U.km / U.s,
-        ra=45 * U.deg,
-        dec=-30 * U.deg,
+        position=SkyCoord(ra=45 * U.deg, dec=-30 * U.deg),
         stokes_axis=False,
     )
 
-It often makes sense to place the source centre (defined by its RA, Dec and systemic
+It often makes sense to place the source centre (defined by its position and systemic
 velocity) in the centre of the data cube. A convenient way to do this looks like (omitting
 the particle data in the source initialization):
 
 .. code-block:: python
 
     import astropy.units as U
+    from astropy.coordinates import SkyCoord
     from martini.sources import SPHSource
     from martini import DataCube
 
     source = SPHSource(
-        distance=10 * U.Mpc,
-        vpeculiar=-75 * U.km / U.s,
-        ra=45 * U.deg,
-        dec=-30 * U.deg,
+        position=SkyCoord(
+            ra=45 * U.deg,
+            dec=-30 * U.deg,
+            distance=10 * U.Mpc,
+            radial_velocity=-75 * U.km / U.s,
+        ),
         h=0.7,
         T_g=...,
         mHI_g=...,
@@ -108,7 +113,7 @@ the particle data in the source initialization):
         hsm_g=...,
     )
     # the source provides an attribute called vsys
-    # defined as h * 100km/s * distance + vpeculiar
+    # defined as h * 100km/s * distance + peculiar (radial) velocity
     datacube = DataCube(
         n_px_ra=256,
         n_px_dec=256,
@@ -116,8 +121,7 @@ the particle data in the source initialization):
         px_size=15 * U.arcsec,
         channel_width=4 * U.km / U.s,
         spectral_centre=source.vsys,
-        ra=source.ra,
-        dec=source.dec,
+        position=source.position,
         stokes_axis=False,
     )
 
@@ -143,16 +147,18 @@ Coordinate frames and standard of rest
 
 By default the :class:`~martini.datacube.DataCube` coordinate frame is
 :class:`~astropy.coordinates.ICRS` that is centred and at rest with respect to the Solar
-System barycentre. Some use cases of MARTINI might require a different frame. This can be
-set with a keyword argument as ``DataCube(..., coordinate_frame=LSRK())``, for example -
-notice that the frame should be initialized (``LSRK()`` not ``LSRK``). Keep in mind that
+System barycentre. Some use cases of MARTINI might require a different frame. The frame
+is that of the ``position``, so this can be set as
+``DataCube(..., position=SkyCoord(..., frame=LSRK()))``, for example. Keep in mind that
 since this frame defines the coordinate system for an observation within a World
-Coordinate System (WCS), the coordinate frame must be one with a notion of RA and Dec (so
-no, for example, :class:`~astropy.coordinates.Galactocentric` coordinates).
-:class:`~astropy.coordinates.Galactic` coordinates are not currently supported.
+Coordinate System (WCS), the coordinate frame must be one with a notion of RA and Dec. A
+``position`` given in another frame (for example
+:class:`~astropy.coordinates.Galactic` coordinates) is transformed to the
+:class:`~astropy.coordinates.ICRS` frame, so the data cube then has RA and Dec axes in
+that frame.
 
 Note that the source is also defined in the :class:`~astropy.coordinates.ICRS` frame by
-default. If the ``coordinate_frame`` of the :class:`~martini.datacube.DataCube` is changed
+default. If the coordinate frame of the :class:`~martini.datacube.DataCube` is changed
 from the default, consider whether the source frame needs to be changed to match. In most
 cases leaving both in :class:`~astropy.coordinates.ICRS` is all that's needed. You could
 link the two programatically like this (schematically), if desired:
@@ -161,28 +167,29 @@ link the two programatically like this (schematically), if desired:
 
     from martini.sources import SPHSource
     from martini import DataCube
-    from astropy.coordinates import LSRK
+    from astropy.coordinates import SkyCoord, LSRK
 
-    source = SPHSource(..., coordinate_frame=LSRK())
+    source = SPHSource(..., position=SkyCoord(..., frame=LSRK()))
     datacube = DataCube(
         ...,
-            coordinate_frame=source.coordinate_frame,
-            specsys=source.coordinate_frame.name
+        position=source.position,
+        specsys=source.coordinate_frame.name,
     )
 
 The "standard of rest" (in FITS headers identified by the ``'SPECSYS'`` card) can also be
 controlled. When the source is created its velocity is defined with respect to the origin
-of its ``coordinate_frame`` (:class:`~astropy.coordinates.ICRS`, by default), which is
-taken to be at rest. The velocity is converted to the :class:`~martini.datacube.DataCube`
-coordinate frame and also its standard of rest. By default this is ``"icrs"`` (i.e. the
-origin of the :class:`~astropy.coordinates.ICRS` frame is taken to be at rest). This can
-be changed with a keyword argument as ``DataCube(..., specsys="lsrk")``, for example. Any
-`standard of rest supported`_ by :mod:`astropy` is allowed, and the coordinate origin can
-be in motion depending on the choice of standard of rest. Keep in mind that the velocity
-of the source in its frame will be converted to the specified standard of rest - for ease
-of control of where your source lands in the channels of your
-:class:`~martini.datacube.DataCube` it's simplest to define the source in the same
-standard of rest (and coordinate frame) as that in which you wish to observe it.
+of the frame of its ``position`` (:class:`~astropy.coordinates.ICRS`, by default), which
+is taken to be at rest. The velocity is converted to the
+:class:`~martini.datacube.DataCube` coordinate frame and also its standard of rest. By
+default this is ``"icrs"`` (i.e. the origin of the :class:`~astropy.coordinates.ICRS`
+frame is taken to be at rest). This can be changed with a keyword argument as
+``DataCube(..., specsys="lsrk")``, for example. Any `standard of rest supported`_ by
+:mod:`astropy` is allowed, and the coordinate origin can be in motion depending on the
+choice of standard of rest. Keep in mind that the velocity of the source in its frame will
+be converted to the specified standard of rest - for ease of control of where your source
+lands in the channels of your :class:`~martini.datacube.DataCube` it's simplest to define
+the source in the same standard of rest (and coordinate frame) as that in which you wish
+to observe it.
 
 .. _standard of rest supported: https://docs.astropy.org/en/stable/coordinates/
                                 spectralcoord.html#common-velocity-frames
@@ -192,9 +199,9 @@ Initializing from a FITS header
 
 If you have a precise observational footprint in mind because you want to compare with or
 even inject sources into an existing data cube, calculating the initialization parameters
-for :class:`~martini.datacube.DataCube` can be quite tedious (especially ``ra`` and
-``dec`` if the target data cube is not defined by its centre). To simplify this workflow
-:class:`~martini.datacube.DataCube` provides a method
+for :class:`~martini.datacube.DataCube` can be quite tedious (especially the
+``position`` if the target data cube is not defined by its centre). To simplify this
+workflow :class:`~martini.datacube.DataCube` provides a method
 :meth:`~martini.datacube.DataCube.from_wcs`. This accepts a :class:`~astropy.wcs.WCS`
 instance that describes the World Coordinate System of the data cube, and this can be very
 easily created from a FITS header. For example, given a FITS file ``my_cube.fits``:
@@ -223,16 +230,17 @@ and ``"icrs"``, respectively), when a :class:`~martini.datacube.DataCube` is ini
 from a FITS header, MARTINI will try to determine the coordinate frame and standard of
 rest from the header. This generally works well for the coordinate frame (but for headers
 that don't conform to the FITS standard, could fail, raising an exception originating in
-:mod:`astropy`). The standard of rest is in practice less standardized. MARTINI will look
-for a ``specsys`` in the WCS object and try to interpret this as a
-`standard of rest supported`_ by :mod:`astropy`. If the WCS specifies ``BARYCENT`` this
-will be interpreted as ``"icrs"`` (a common barycentric frame of reference), but since
-this choice is ambiguous a warning will be produced. If the WCS doesn't specify a
-``specsys`` a warning will be produced (ignoring this one probably results in a crash
-later in typical MARTINI use). If the WCS does provide a ``specsys`` but MARTINI fails to
-interpret it an exception is raised. All of this can be overridden by explicitly setting
-the standard of rest with ``DataCube.from_wcs(..., specsys="icrs")``, for example. For a
-complete list of options you can do:
+:mod:`astropy`). The header must have RA and Dec axes (e.g. a header with Galactic
+longitude and latitude axes is rejected). The standard of rest is in practice less
+standardized. MARTINI will look for a ``specsys`` in the WCS object and try to interpret
+this as a `standard of rest supported`_ by :mod:`astropy`. If the WCS specifies
+``BARYCENT`` this will be interpreted as ``"icrs"`` (a common barycentric frame of
+reference), but since this choice is ambiguous a warning will be produced. If the WCS
+doesn't specify a ``specsys`` a warning will be produced (ignoring this one probably
+results in a crash later in typical MARTINI use). If the WCS does provide a ``specsys``
+but MARTINI fails to interpret it an exception is raised. All of this can be overridden by
+explicitly setting the standard of rest with ``DataCube.from_wcs(..., specsys="icrs")``,
+for example. For a complete list of options you can do:
 
 .. code-block:: python
 
