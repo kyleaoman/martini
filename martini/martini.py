@@ -990,10 +990,11 @@ class _BaseMartini:
         """
         Populate the :class:`~martini.datacube.DataCube` with flux from source particles.
 
-        With numba, kernel weights are evaluated on the fly in compiled code while
-        inserting the weighted spectra into the cube (the weights are never stored).
-        Without numba, weights are evaluated with numpy and stored, then used to insert
-        spectra.
+        Shared by the public insertion methods: checks the memory limit, discards any
+        data in the cube, pads it and places the source in it (see
+        :meth:`~martini.martini._BaseMartini._prepare_insertion`), fills it with
+        :meth:`~martini.martini._BaseMartini._insert_flux` and converts it to
+        Jy/arcsec^2.
 
         Parameters
         ----------
@@ -1050,7 +1051,81 @@ class _BaseMartini:
         self._prepare_insertion()
         ncpu = resolve_ncpu(ncpu)
         quiet = self.quiet if quiet is None else quiet
+        if self._numba_enabled:
+            if progressbar:
+                warn(
+                    "'numba'-accelerated 'martini' does not support progress bar (but it "
+                    "will be pretty fast anyway!).",
+                    RuntimeWarning,
+                )
+            progressbar = False
+        elif progressbar is None:
+            progressbar = not quiet
 
+        log = self._logger
+        with log.step(
+            f"Inserting source in {self._target_name}...",
+            f"Source inserted in {self._target_name}",
+            quiet=quiet,
+        ):
+            self._insert_flux(
+                skip_validation=skip_validation,
+                progressbar=progressbar,
+                ncpu=ncpu,
+                mem_lim_GB=mem_lim_GB,
+                quiet=quiet,
+            )
+            with log.step(
+                "Converting cube to Jy/arcsec^2...", "Converted cube", quiet=quiet
+            ):
+                self._datacube._array = _to_unit_in_place(
+                    self._datacube._array,
+                    U.Jy / U.arcsec**2,
+                    equivalencies=[self._datacube.arcsec2_to_pix],
+                )
+        if not quiet and not _no_summary:
+            self._log_insertion_summary()
+        return
+
+    def _insert_flux(
+        self,
+        *,
+        skip_validation: bool,
+        progressbar: bool,
+        ncpu: int,
+        mem_lim_GB: float,
+        quiet: bool,
+    ) -> None:
+        """
+        Fill the (emptied and padded) cube with flux from the source, in Jy/pix^2.
+
+        Called by :meth:`~martini.martini._BaseMartini._insert_source_in_cube` once the
+        source is placed in the cube (see
+        :meth:`~martini.martini._BaseMartini._prepare_insertion`), which then converts
+        the cube to Jy/arcsec^2. Subclasses with another insertion scheme override this.
+
+        With numba, kernel weights are evaluated on the fly in compiled code while
+        inserting the weighted spectra into the cube (the weights are never stored).
+        Without numba, weights are evaluated with numpy and stored, then used to insert
+        spectra.
+
+        Parameters
+        ----------
+        skip_validation : bool
+            If ``True``, skip the validation of the SPH kernel approximation.
+
+        progressbar : bool
+            Whether to show a progress bar (always ``False`` with :mod:`numba`).
+
+        ncpu : int
+            Number of threads to use (already resolved, i.e. not ``-1``).
+
+        mem_lim_GB : float
+            The (soft) memory limit, in GB.
+
+        quiet : bool
+            If ``True``, suppress output to stdout.
+        """
         weight_and_insert = self._numba_enabled
         kernel_arrays = None
         if weight_and_insert:
@@ -1062,171 +1137,140 @@ class _BaseMartini:
                     "'numba' is available. See the kernels in `martini.sph_kernels` for "
                     "examples."
                 )
-        if progressbar and weight_and_insert:
+        log = self._logger
+        self.sph_kernel._confirm_validation(noraise=skip_validation, quiet=quiet)
+
+        clipped_sm_ranges = np.clip(
+            self.sph_kernel.sm_ranges.to_value(U.pix), np.sqrt(2) / 2, np.inf
+        )
+        with log.step(
+            "Counting particle-pixel overlaps...", "Counted overlaps", quiet=quiet
+        ) as step:
+            px_hits = self._count_px_hits(clipped_sm_ranges, ncpu)
+            step.end = f"Counted {np.sum(px_hits)} particle-pixel overlaps"
+        source_intervals = self.spectral_model._source_channel_intervals(
+            self.source, self._datacube
+        )
+        first, count = (
+            source_intervals
+            if source_intervals is not None
+            else self.spectral_model._channel_intervals(
+                None, self._datacube.velocity_channel_edges, self.source.npart
+            )
+        )
+        mem_estimate, segment_overhead_mem_estimate = self._insertion_mem_estimate(
+            px_hits, clipped_sm_ranges, weight_and_insert, count
+        )
+        single_batch_peak_mem_estimate = (
+            np.sum(mem_estimate)
+            + segment_overhead_mem_estimate
+            + self.baseline_mem_estimate
+        )
+        if single_batch_peak_mem_estimate > mem_lim_GB:
             warn(
-                "'numba'-accelerated 'martini' does not support progress bar (but it "
-                "will be pretty fast anyway!).",
+                f"Requested memory limit ({mem_lim_GB}GB) is insufficient to process "
+                "all particles at once (estimated memory required: "
+                f"{single_batch_peak_mem_estimate:.1f}GB). Processing in batches "
+                "instead, this could take longer. Increase `mem_lim_GB` when calling "
+                "`insert_source_in_cube` if possible.",
                 RuntimeWarning,
             )
-        if weight_and_insert:
-            progressbar = False
-        elif progressbar is None:
-            progressbar = not quiet
-
-        log = self._logger
-        with log.step(
-            f"Inserting source in {self._target_name}...",
-            f"Source inserted in {self._target_name}",
-            quiet=quiet,
-        ):
-            self.sph_kernel._confirm_validation(noraise=skip_validation, quiet=quiet)
-
-            clipped_sm_ranges = np.clip(
-                self.sph_kernel.sm_ranges.to_value(U.pix), np.sqrt(2) / 2, np.inf
+            segment_mem_allowance = (
+                mem_lim_GB - self.baseline_mem_estimate - segment_overhead_mem_estimate
             )
-            with log.step(
-                "Counting particle-pixel overlaps...", "Counted overlaps", quiet=quiet
-            ) as step:
-                px_hits = self._count_px_hits(clipped_sm_ranges, ncpu)
-                step.end = f"Counted {np.sum(px_hits)} particle-pixel overlaps"
-            source_intervals = self.spectral_model._source_channel_intervals(
-                self.source, self._datacube
-            )
-            first, count = (
-                source_intervals
-                if source_intervals is not None
-                else self.spectral_model._channel_intervals(
-                    None, self._datacube.velocity_channel_edges, self.source.npart
+            try:
+                segments = _plan_segments(mem_estimate, segment_mem_allowance)
+            except ValueError as e:
+                raise RuntimeError(
+                    f"Requested memory limit ({mem_lim_GB}GB) minus the estimated "
+                    f"baseline memory ({self.baseline_mem_estimate}GB, e.g. to store"
+                    " particle data) leaves insufficient memory for "
+                    "`insert_source_in_cube`, even when particles are processed in "
+                    "batches. Increase `mem_lim_GB` when calling "
+                    "`insert_source_in_cube`."
+                ) from e
+        else:
+            segments = [slice(None)]
+        for i, segment in enumerate(segments, 1):
+            group: contextlib.AbstractContextManager = (
+                log.step(
+                    f"Processing particle group {i} of {len(segments)}...",
+                    f"Processed particle group {i} of {len(segments)}",
+                    quiet=quiet,
                 )
+                if len(segments) > 1
+                else contextlib.nullcontext()
             )
-            mem_estimate, segment_overhead_mem_estimate = self._insertion_mem_estimate(
-                px_hits, clipped_sm_ranges, weight_and_insert, count
-            )
-            single_batch_peak_mem_estimate = (
-                np.sum(mem_estimate)
-                + segment_overhead_mem_estimate
-                + self.baseline_mem_estimate
-            )
-            if single_batch_peak_mem_estimate > mem_lim_GB:
-                warn(
-                    f"Requested memory limit ({mem_lim_GB}GB) is insufficient to process "
-                    "all particles at once (estimated memory required: "
-                    f"{single_batch_peak_mem_estimate:.1f}GB). Processing in batches "
-                    "instead, this could take longer. Increase `mem_lim_GB` when calling "
-                    "`insert_source_in_cube` if possible.",
-                    RuntimeWarning,
-                )
-                segment_mem_allowance = (
-                    mem_lim_GB
-                    - self.baseline_mem_estimate
-                    - segment_overhead_mem_estimate
-                )
-                try:
-                    segments = _plan_segments(mem_estimate, segment_mem_allowance)
-                except ValueError as e:
-                    raise RuntimeError(
-                        f"Requested memory limit ({mem_lim_GB}GB) minus the estimated "
-                        f"baseline memory ({self.baseline_mem_estimate}GB, e.g. to store"
-                        " particle data) leaves insufficient memory for "
-                        "`insert_source_in_cube`, even when particles are processed in "
-                        "batches. Increase `mem_lim_GB` when calling "
-                        "`insert_source_in_cube`."
-                    ) from e
-            else:
-                segments = [slice(None)]
-            for i, segment in enumerate(segments, 1):
-                group: contextlib.AbstractContextManager = (
-                    log.step(
-                        f"Processing particle group {i} of {len(segments)}...",
-                        f"Processed particle group {i} of {len(segments)}",
-                        quiet=quiet,
+            with group:
+                with log.step(
+                    "Indexing particle-pixel overlaps...",
+                    "Indexed particle-pixel overlaps",
+                    quiet=quiet,
+                ) as step:
+                    gs = self._find_px_hits(
+                        segment,
+                        clipped_sm_ranges,
+                        ncpu,
+                        return_distances=not weight_and_insert,
                     )
-                    if len(segments) > 1
-                    else contextlib.nullcontext()
-                )
-                with group:
+                    step.annotation = f"on {ncpu} cores"
+                if not weight_and_insert:
                     with log.step(
-                        "Indexing particle-pixel overlaps...",
-                        "Indexed particle-pixel overlaps",
+                        "Evaluating kernel weights...",
+                        "Evaluated kernel weights",
                         quiet=quiet,
-                    ) as step:
-                        gs = self._find_px_hits(
-                            segment,
-                            clipped_sm_ranges,
-                            ncpu,
-                            return_distances=not weight_and_insert,
+                    ):
+                        segment_start = 0 if segment.start is None else segment.start
+                        assert gs.distances is not None
+                        weights = self.sph_kernel._px_weight(
+                            U.Quantity(gs.distances.T, U.pix, copy=False),
+                            mask=segment_start + gs.intersections,
                         )
-                        step.annotation = f"on {ncpu} cores"
-                    if not weight_and_insert:
-                        with log.step(
-                            "Evaluating kernel weights...",
-                            "Evaluated kernel weights",
-                            quiet=quiet,
-                        ):
-                            segment_start = (
-                                0 if segment.start is None else segment.start
-                            )
-                            assert gs.distances is not None
-                            weights = self.sph_kernel._px_weight(
-                                U.Quantity(gs.distances.T, U.pix, copy=False),
-                                mask=segment_start + gs.intersections,
-                            )
-                    with log.step(
-                        "Evaluating pixel spectra...",
-                        "Evaluated pixel spectra",
-                        quiet=quiet,
-                    ) as step:
-                        spectra = self.spectral_model._eval_spectra(
-                            self.source,
-                            self._datacube,
+                with log.step(
+                    "Evaluating pixel spectra...",
+                    "Evaluated pixel spectra",
+                    quiet=quiet,
+                ) as step:
+                    spectra = self.spectral_model._eval_spectra(
+                        self.source,
+                        self._datacube,
+                        ncpu=ncpu,
+                        mask=segment,
+                        channel_intervals=(first[segment], count[segment]),
+                    )
+                    step.annotation = f"on {ncpu} cores"
+                with log.step(
+                    "Evaluating kernel weights and reducing pixel spectra into cube..."
+                    if weight_and_insert
+                    else "Reducing pixel spectra into cube...",
+                    "Reduced pixel spectra into cube",
+                    quiet=quiet,
+                ) as step:
+                    if weight_and_insert:
+                        assert kernel_arrays is not None
+                        assert (
+                            self._datacube.current_units
+                            == spectra.values.unit * U.pix**-2
+                        )
+                        self._insert_weighted_spectra(
+                            spectra, gs, segment, kernel_arrays, ncpu
+                        )
+                        insert_used_ncpu = ncpu
+                    else:
+                        assert (
+                            self._datacube.current_units
+                            == spectra.values.unit * weights.unit
+                        )
+                        insert_used_ncpu = self._weighted_sum_and_insert_in_cube(
+                            spectra,
+                            weights.value,
+                            gs.cell_indices,
+                            gs.strides,
+                            gs.intersections,
                             ncpu=ncpu,
-                            mask=segment,
-                            channel_intervals=(first[segment], count[segment]),
+                            progressbar=progressbar,
                         )
-                        step.annotation = f"on {ncpu} cores"
-                    with log.step(
-                        "Evaluating kernel weights and reducing pixel spectra into "
-                        "cube..."
-                        if weight_and_insert
-                        else "Reducing pixel spectra into cube...",
-                        "Reduced pixel spectra into cube",
-                        quiet=quiet,
-                    ) as step:
-                        if weight_and_insert:
-                            assert kernel_arrays is not None
-                            assert (
-                                self._datacube.current_units
-                                == spectra.values.unit * U.pix**-2
-                            )
-                            self._insert_weighted_spectra(
-                                spectra, gs, segment, kernel_arrays, ncpu
-                            )
-                            insert_used_ncpu = ncpu
-                        else:
-                            assert (
-                                self._datacube.current_units
-                                == spectra.values.unit * weights.unit
-                            )
-                            insert_used_ncpu = self._weighted_sum_and_insert_in_cube(
-                                spectra,
-                                weights.value,
-                                gs.cell_indices,
-                                gs.strides,
-                                gs.intersections,
-                                ncpu=ncpu,
-                                progressbar=progressbar,
-                            )
-                        step.annotation = f"on {insert_used_ncpu} cores"
-            with log.step(
-                "Converting cube to Jy/arcsec^2...", "Converted cube", quiet=quiet
-            ):
-                self._datacube._array = _to_unit_in_place(
-                    self._datacube._array,
-                    U.Jy / U.arcsec**2,
-                    equivalencies=[self._datacube.arcsec2_to_pix],
-                )
-        if not quiet and not _no_summary:
-            self._log_insertion_summary()
+                    step.annotation = f"on {insert_used_ncpu} cores"
         return
 
     def _log_insertion_summary(self) -> None:
