@@ -812,6 +812,30 @@ class TestMartini:
         with pytest.raises(OSError, match="already exists"):
             m_init.write_beam_fits(tmp_path / "beam.fits", overwrite=False)
 
+    def test_write_hdf5_closes_file_on_error(self, m_init, tmp_path, h5py, monkeypatch):
+        """Check that the hdf5 file is closed if writing fails."""
+
+        def fail(*args, **kwargs):
+            """
+            Fail to write.
+
+            Parameters
+            ----------
+            *args : tuple
+                Ignored.
+
+            **kwargs : dict
+                Ignored.
+            """
+            raise RuntimeError("failed to write")
+
+        monkeypatch.setattr("martini.martini._write_idia", fail)
+        with pytest.raises(RuntimeError, match="failed to write"):
+            m_init.write_hdf5(tmp_path / "cube.hdf5")
+        # an open file could not be truncated:
+        with h5py.File(tmp_path / "cube.hdf5", "w"):
+            pass
+
     @pytest.mark.parametrize("compact", (True, False))
     def test_write_hdf5_compact(self, m_init, tmp_path, compact, h5py):
         """Check that the precomputed data for CARTA are written only if not compact."""

@@ -228,3 +228,29 @@ class TestIDIAWriter:
             assert np.array_equal(
                 f[f"0/PermutedData/{name}"][()], swizzled, equal_nan=True
             )
+
+    def test_unsupported_value(self, h5py, tmp_path):
+        """Check that header values without an IDIA type are rejected."""
+        header = fits.Header()
+        header.append(("CPLX", 1 + 2j))
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            with pytest.raises(TypeError, match="Cannot store FITS header value"):
+                _write_idia(f, header, np.zeros((2, 3)))
+
+    def test_nonfinite_plane(self, h5py, tmp_path, nonfinite_cube):
+        """Check the statistics of an image plane without finite values."""
+        data = nonfinite_cube
+        data[..., 0, :, :] = np.nan
+        plane_size = data.shape[-1] * data.shape[-2]
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), data, precompute=True)
+            xy = f["0/Statistics/XY"]
+            first = (0,) * (data.ndim - 2)  # the first image plane
+            assert np.isnan(xy["MIN"][first])
+            assert np.isnan(xy["MAX"][first])
+            assert xy["SUM"][first] == 0
+            assert xy["SUM_SQ"][first] == 0
+            assert xy["NAN_COUNT"][first] == plane_size
+            assert not xy["HISTOGRAM"][first].any()
+            # the cube still has finite values:
+            assert np.all(np.isfinite(f["0/Statistics/XYZ/MIN"][()]))
