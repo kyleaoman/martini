@@ -8,10 +8,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 from pytest import FixtureRequest
 from astropy import units as U
 from astropy import wcs
-from astropy.coordinates import ICRS
+from astropy.coordinates import ICRS, SkyCoord
 
 from martini.martini import Martini, GlobalProfile, _BaseMartini
 from martini.datacube import DataCube, HIfreq
@@ -110,11 +111,13 @@ _SINGLE_PARTICLE = dict(
     xyz_g=np.ones((1, 3)) * 1.0e-3 * U.kpc,
     vxyz_g=np.zeros((1, 3)) * U.km * U.s**-1,
     hsm_g=np.ones(1) * U.kpc,
-    distance=3 * U.Mpc,
-    ra=0 * U.deg,
-    dec=0 * U.deg,
-    vpeculiar=0 * U.km / U.s,
-    coordinate_frame=ICRS(),
+    position=SkyCoord(
+        0 * U.deg,
+        0 * U.deg,
+        distance=3 * U.Mpc,
+        radial_velocity=0 * U.km / U.s,
+        frame=ICRS(),
+    ),
 )
 
 # no particles, otherwise like the single particle source (same distance, position, etc.):
@@ -136,10 +139,7 @@ _MANY_PARTICLES = dict(
     xyz_g=(np.random.rand(300).reshape((100, 3)) - 0.5) * 10 * U.kpc,
     vxyz_g=(np.random.rand(300).reshape((100, 3)) - 0.5) * 40 * U.km * U.s**-1,
     hsm_g=np.ones(100) * U.kpc,
-    distance=3 * U.Mpc,
-    ra=0 * U.deg,
-    dec=0 * U.deg,
-    vpeculiar=0 * U.km / U.s,
+    position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
 )
 
 # 4 particles of 10^4 Msun and 10^4 K, offset by (1, 1, 1) pc from the source centroid,
@@ -154,10 +154,7 @@ _ADAPTIVE_KERNEL_TEST_PARTICLES = dict(
     xyz_g=np.ones((4, 3)) * 1.0e-3 * U.kpc,
     vxyz_g=np.zeros((4, 3)) * U.km * U.s**-1,
     hsm_g=np.array([3.0, 1.0, 0.55, 0.1]) * U.kpc,
-    distance=3 * U.Mpc,
-    ra=0 * U.deg,
-    dec=0 * U.deg,
-    vpeculiar=0 * U.km / U.s,
+    position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
 )
 
 # 4 particles of 10^4 Msun with smoothing lengths of 1 kpc in an asymmetric cross (arms of
@@ -169,10 +166,7 @@ _CROSS = dict(
     xyz_g=np.array([[0, 1, 0], [0, 0, 2], [0, -3, 0], [0, 0, -4]]) * U.kpc,
     vxyz_g=np.array([[0, 0, 1], [0, -1, 0], [0, 0, -1], [0, 1, 0]]) * U.km * U.s**-1,
     hsm_g=np.ones(4) * U.kpc,
-    distance=3 * U.Mpc,
-    ra=0 * U.deg,
-    dec=0 * U.deg,
-    vpeculiar=0 * U.km / U.s,
+    position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
 )
 
 
@@ -294,9 +288,7 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
         T_g=np.ones(n) * 1.0e4 * U.K,
         hsm_g=np.ones(n) * 0.3 * U.kpc,
         mHI_g=mHI_g,
-        distance=3 * U.Mpc,
-        ra=0 * U.deg,
-        dec=0 * U.deg,
+        position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
     )
     datacube = DataCube(
         n_px_ra=32,
@@ -305,8 +297,7 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
         px_size=10 * U.arcsec,
         channel_width=4 * U.km / U.s,
         spectral_centre=source.vsys,
-        ra=0 * U.deg,
-        dec=0 * U.deg,
+        position=SkyCoord(0 * U.deg, 0 * U.deg),
     )
     m = _BaseMartini(
         source=source,
@@ -479,7 +470,7 @@ def _default_datacube(
 
     **datacube_kwargs : dict
         Arguments of the :class:`~martini.datacube.DataCube` replacing the defaults (e.g.
-        ``px_size`` or ``dec``).
+        ``px_size`` or ``position``).
 
     Returns
     -------
@@ -542,7 +533,7 @@ def _default_martini(
 
     **datacube_kwargs : dict
         Arguments of the :class:`~martini.datacube.DataCube` replacing the defaults (e.g.
-        ``px_size`` or ``dec``).
+        ``px_size`` or ``position``).
 
     Returns
     -------
@@ -881,6 +872,31 @@ def adaptive_kernel_test_datacube() -> Generator[DataCube, None, None]:
 
 
 @pytest.fixture(scope="function")
+def placed_source() -> Generator[SPHSource, None, None]:
+    """
+    Create a source placed with a 3D peculiar velocity, and rotated.
+
+    Yields
+    ------
+    ~martini.sources.sph_source.SPHSource
+        The :class:`~martini.sources.sph_source.SPHSource` instance.
+    """
+    particles = {k: v for k, v in _MANY_PARTICLES.items() if k != "position"}
+    yield SPHSource(
+        **particles,
+        position=SkyCoord(
+            30 * U.deg,
+            -20 * U.deg,
+            distance=5 * U.Mpc,
+            pm_ra_cosdec=0.01 * U.mas / U.yr,
+            pm_dec=-0.005 * U.mas / U.yr,
+            radial_velocity=80 * U.km / U.s,
+        ),
+        rotation=Rotation.from_euler("xyz", [10, 20, 30], degrees=True),
+    )
+
+
+@pytest.fixture(scope="function")
 def s() -> Generator[SPHSource, None, None]:
     """
     Create a :class:`~martini.sources.sph_source.SPHSource` from 1000 particles.
@@ -925,7 +941,9 @@ def s() -> Generator[SPHSource, None, None]:
         "T_g": T_g,
         "hsm_g": hsm_g,
     }
-    s = SPHSource(**particles, distance=3 * U.Mpc)
+    s = SPHSource(
+        **particles, position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc)
+    )
 
     yield s
 
@@ -1065,7 +1083,11 @@ def empty_source(
     """
     # 500 km/s puts the particle well outside the 64 km/s bandwidth of the cube made by
     # _default_martini (and the spectrum of _default_global_profile):
-    pruned_away = single_particle_source(vpeculiar=500 * U.km / U.s)
+    pruned_away = single_particle_source(
+        position=SkyCoord(
+            0 * U.deg, 0 * U.deg, distance=3 * U.Mpc, radial_velocity=500 * U.km / U.s
+        )
+    )
     yield {
         "no_particles": (no_particle_source, False),
         "pruned_away": (pruned_away, False),
@@ -1243,10 +1265,12 @@ def combined_source() -> Generator[CombinedSource, None, None]:
             ]
         ),
         hsm_g=np.ones(n) * 0.3 * U.kpc,
-        distance=10 * U.Mpc,
-        ra=49.95 * U.deg,
-        dec=29.95 * U.deg,
-        vpeculiar=30 * U.km / U.s,
+        position=SkyCoord(
+            49.95 * U.deg,
+            29.95 * U.deg,
+            distance=10 * U.Mpc,
+            radial_velocity=30 * U.km / U.s,
+        ),
     )
     source2 = SPHSource(
         T_g=2 * np.ones(n) * 1.0e4 * U.K,
@@ -1266,10 +1290,12 @@ def combined_source() -> Generator[CombinedSource, None, None]:
             ]
         ),
         hsm_g=np.ones(n) * 0.3 * U.kpc,
-        distance=12 * U.Mpc,
-        ra=50.05 * U.deg,
-        dec=30.05 * U.deg,
-        vpeculiar=-50 * U.km / U.s,
+        position=SkyCoord(
+            50.05 * U.deg,
+            30.05 * U.deg,
+            distance=12 * U.Mpc,
+            radial_velocity=-50 * U.km / U.s,
+        ),
     )
     yield CombinedSource([source1, source2])
 

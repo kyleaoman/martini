@@ -1,9 +1,24 @@
 """Tests of miscellaneous utilities."""
 
+import warnings
 import pytest
 import numpy as np
 from astropy import units as U
-from martini._util import _to_unit_in_place
+from astropy.coordinates import (
+    SkyCoord,
+    ICRS,
+    FK5,
+    Galactic,
+    Galactocentric,
+    Supergalactic,
+    UnitSphericalRepresentation,
+)
+from martini._util import (
+    _to_unit_in_place,
+    deprecated_args,
+    _position_from_deprecated_args,
+    _validate_position,
+)
 
 
 class TestToUnitInPlace:
@@ -43,3 +58,151 @@ class TestToUnitInPlace:
         result = _to_unit_in_place(q, U.K, U.temperature())
         assert not np.shares_memory(result, q)
         assert U.allclose(result, [273.15, 283.15] * U.K)
+
+
+class TestDeprecatedArgs:
+    """Test the decorator handling deprecated (renamed or combined) arguments."""
+
+    @staticmethod
+    @deprecated_args(
+        {"x": "xy", "y": "xy", "old": "new"}, combine={"xy": lambda **kw: kw}
+    )
+    def f(xy=None, new=None):
+        """
+        Return the arguments received, for testing.
+
+        Parameters
+        ----------
+        xy : object, optional
+            Argument combined from ``x`` and ``y``.
+
+        new : object, optional
+            Argument renamed from ``old``.
+
+        Returns
+        -------
+        tuple
+            The arguments.
+        """
+        return xy, new
+
+    def test_rename(self):
+        """Check that an old argument is renamed with a warning."""
+        with pytest.warns(DeprecationWarning, match="'old' is deprecated. Use 'new'"):
+            assert self.f(old=1) == (None, 1)
+
+    def test_combine(self):
+        """Check that old arguments are combined into a new one, with warnings."""
+        with pytest.warns(DeprecationWarning) as record:
+            assert self.f(x=1, y=2) == ({"x": 1, "y": 2}, None)
+        assert {str(w.message) for w in record} == {
+            "Keyword argument 'x' is deprecated. Use 'xy' instead.",
+            "Keyword argument 'y' is deprecated. Use 'xy' instead.",
+        }
+
+    def test_new_args_pass(self):
+        """Check that new arguments pass through without warnings."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            assert self.f(xy=3, new=4) == (3, 4)
+
+    def test_mixed_raises(self):
+        """Check that a new argument cannot be mixed with old ones combined into it."""
+        with pytest.warns(DeprecationWarning):
+            with pytest.raises(TypeError, match="'xy' cannot be combined"):
+                self.f(xy=3, x=1)
+
+
+class TestPositionHelpers:
+    """Test the helpers to handle positions given as SkyCoord."""
+
+    def test_position_from_deprecated_args(self):
+        """Check that deprecated arguments are combined into the expected position."""
+        position = _position_from_deprecated_args(
+            ra=10 * U.deg,
+            dec=20 * U.deg,
+            distance=3 * U.Mpc,
+            vpeculiar=50 * U.km / U.s,
+            coordinate_frame=FK5(),
+        )
+        assert isinstance(position.frame, FK5)
+        assert U.isclose(position.ra, 10 * U.deg)
+        assert U.isclose(position.dec, 20 * U.deg)
+        assert U.isclose(position.distance, 3 * U.Mpc)
+        assert U.isclose(position.radial_velocity, 50 * U.km / U.s)
+        default = _position_from_deprecated_args()
+        assert isinstance(default.frame, ICRS)
+        assert isinstance(default.data, UnitSphericalRepresentation)
+
+    def test_vpeculiar_needs_distance(self):
+        """Check that a peculiar velocity without a distance is rejected."""
+        with pytest.raises(ValueError, match="requires a distance"):
+            _position_from_deprecated_args(vpeculiar=50 * U.km / U.s)
+
+    def test_radec_frame_kept(self):
+        """Check that positions in RA and Dec frames are kept as given."""
+        position = SkyCoord(10 * U.deg, 20 * U.deg, frame=FK5(equinox="J1975"))
+        assert _validate_position(position) is position
+
+    @pytest.mark.parametrize(
+        "position",
+        (
+            SkyCoord(l=30 * U.deg, b=10 * U.deg, frame=Galactic()),
+            SkyCoord(
+                sgl=30 * U.deg,
+                sgb=10 * U.deg,
+                distance=3 * U.Mpc,
+                frame=Supergalactic(),
+            ),
+            SkyCoord(x=1 * U.Mpc, y=2 * U.Mpc, z=0.5 * U.Mpc, frame=Galactocentric()),
+        ),
+    )
+    def test_other_frames_to_icrs(self, position):
+        """Check that positions in other frames are transformed to ICRS."""
+        radec = _validate_position(position)
+        assert isinstance(radec.frame, ICRS)
+        # transforming back recovers the original position:
+        roundtrip = radec.transform_to(position.frame)
+        assert U.allclose(
+            roundtrip.cartesian.xyz,
+            position.cartesian.xyz,
+            rtol=1e-9,
+            atol=1e-12 * position.cartesian.xyz.unit,
+        )
+
+    def test_not_skycoord(self):
+        """Check that a position must be a SkyCoord."""
+        with pytest.raises(TypeError, match="must be an astropy.coordinates.SkyCoord"):
+            _validate_position(ICRS(10 * U.deg, 20 * U.deg))
+
+    def test_not_scalar(self):
+        """Check that a position must be scalar."""
+        with pytest.raises(ValueError, match="must be a scalar"):
+            _validate_position(SkyCoord([10, 20] * U.deg, [20, 30] * U.deg))
+
+    def test_source_needs_distance(self):
+        """Check that the position of a source must include a distance."""
+        position = SkyCoord(10 * U.deg, 20 * U.deg)
+        assert _validate_position(position) is position
+        with pytest.raises(ValueError, match="must include a distance"):
+            _validate_position(position, source=True)
+
+    def test_source_velocity(self):
+        """Check that the velocity of a source needs a radial velocity."""
+        moving = SkyCoord(
+            10 * U.deg,
+            20 * U.deg,
+            distance=3 * U.Mpc,
+            radial_velocity=10 * U.km / U.s,
+        )
+        assert _validate_position(moving, source=True) is moving
+        proper_motion_only = SkyCoord(
+            10 * U.deg,
+            20 * U.deg,
+            distance=3 * U.Mpc,
+            pm_ra_cosdec=1 * U.mas / U.yr,
+            pm_dec=1 * U.mas / U.yr,
+        )
+        assert _validate_position(proper_motion_only) is proper_motion_only
+        with pytest.raises(ValueError, match="must include a radial velocity"):
+            _validate_position(proper_motion_only, source=True)

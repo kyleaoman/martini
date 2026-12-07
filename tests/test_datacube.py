@@ -4,7 +4,7 @@ import pytest
 import os
 import numpy as np
 from astropy import wcs
-from astropy.coordinates import FK5
+from astropy.coordinates import FK5, ICRS, Galactic, Longitude, SkyCoord
 from astropy import units as U
 from martini import DataCube
 from martini.datacube import HIfreq
@@ -18,7 +18,7 @@ from martini.spectral_models import GaussianSpectrum
 # non-default init options that must survive a copy or reload:
 _INIT_OPTIONS = dict(
     stokes_axis=True,
-    coordinate_frame=FK5(equinox="J1975"),
+    position=SkyCoord(0 * U.deg, 0 * U.deg, frame=FK5(equinox="J1975")),
     specsys="galactocentric",
     cube_dtype=np.float32,
 )
@@ -524,6 +524,106 @@ class TestDataCube:
             )
 
 
+class TestDataCubePosition:
+    """Test positioning a data cube on the sky."""
+
+    _SIZE = dict(
+        n_px_ra=16,
+        n_px_dec=16,
+        n_channels=16,
+        px_size=15 * U.arcsec,
+        channel_width=4 * U.km / U.s,
+    )
+
+    def test_default_position(self):
+        """Check that the default position is RA and Dec of 0 degrees in ICRS."""
+        dc = DataCube(**self._SIZE)
+        assert isinstance(dc.position.frame, ICRS)
+        assert U.isclose(dc.ra, 0 * U.deg)
+        assert U.isclose(dc.dec, 0 * U.deg)
+        assert isinstance(dc.coordinate_frame, ICRS)
+        assert not dc.coordinate_frame.has_data
+
+    @pytest.mark.parametrize(
+        "old_kwargs",
+        (
+            dict(ra=10 * U.deg),
+            dict(dec=20 * U.deg),
+            dict(ra=10 * U.deg, dec=20 * U.deg, coordinate_frame=FK5(equinox="J1975")),
+            dict(coordinate_frame=None),
+        ),
+    )
+    def test_deprecated_args(self, old_kwargs):
+        """Check that the old position arguments are deprecated but still work."""
+        frame = old_kwargs.get("coordinate_frame")
+        expected = DataCube(
+            **self._SIZE,
+            position=SkyCoord(
+                old_kwargs.get("ra", 0 * U.deg),
+                old_kwargs.get("dec", 0 * U.deg),
+                frame=ICRS() if frame is None else frame,
+            ),
+        )
+        with pytest.warns(DeprecationWarning, match="Use 'position' instead"):
+            dc = DataCube(**self._SIZE, **old_kwargs)
+        assert U.isclose(dc.ra, expected.ra)
+        assert U.isclose(dc.dec, expected.dec)
+        assert dc.coordinate_frame.is_equivalent_frame(expected.coordinate_frame)
+        check_wcs_match(dc.wcs, expected.wcs)
+
+    def test_mixed_args_rejected(self):
+        """Check that the position cannot be combined with the old arguments."""
+        with pytest.warns(DeprecationWarning):
+            with pytest.raises(TypeError, match="'position' cannot be combined"):
+                DataCube(
+                    **self._SIZE,
+                    position=SkyCoord(10 * U.deg, 20 * U.deg),
+                    dec=20 * U.deg,
+                )
+
+    def test_source_position(self, single_particle_source):
+        """Check that the position of a source (with distance, velocity) can be used."""
+        source = single_particle_source(
+            position=SkyCoord(
+                10 * U.deg,
+                20 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=50 * U.km / U.s,
+            )
+        )
+        dc = DataCube(**self._SIZE, position=source.position)
+        assert U.isclose(dc.ra, 10 * U.deg)
+        assert U.isclose(dc.dec, 20 * U.deg)
+        assert np.allclose(dc.wcs.wcs.crval[:2], [10, 20])
+
+    def test_galactic_position(self):
+        """Check that a position in Galactic coordinates is transformed to ICRS."""
+        position = SkyCoord(l=30 * U.deg, b=10 * U.deg, frame=Galactic())
+        dc = DataCube(**self._SIZE, position=position)
+        icrs = position.transform_to(ICRS())
+        assert isinstance(dc.position.frame, ICRS)
+        assert U.isclose(dc.ra, icrs.ra)
+        assert U.isclose(dc.dec, icrs.dec)
+        assert dc.wcs.wcs.ctype[0].startswith("RA--")
+        assert dc.wcs.wcs.ctype[1].startswith("DEC-")
+        # the pixel at the cube centre is at the requested position:
+        centre = dc.wcs.celestial.pixel_to_world(
+            (dc.n_px_ra - 1) / 2, (dc.n_px_dec - 1) / 2
+        )
+        assert U.isclose(centre.separation(position), 0 * U.deg, atol=1e-6 * U.arcsec)
+
+    def test_read_only_attributes(self):
+        """Check that the position-derived attributes cannot be set."""
+        dc = DataCube(**self._SIZE)
+        for attr, value in (
+            ("ra", 1 * U.deg),
+            ("dec", 1 * U.deg),
+            ("coordinate_frame", FK5()),
+        ):
+            with pytest.raises(AttributeError):
+                setattr(dc, attr, value)
+
+
 class TestDataCubeFromWCS:
     """Test constructing a data cube from an existing WCS instance."""
 
@@ -565,6 +665,20 @@ class TestDataCubeFromWCS:
             )
         with pytest.raises(ValueError, match="RA and Dec axes do not match"):
             DataCube.from_wcs(dc_random.wcs)
+
+    def test_non_radec_wcs_rejected(self, dc_random):
+        """Check that a WCS without RA and Dec axes (e.g. Galactic) is rejected."""
+        input_wcs = dc_random.wcs.deepcopy()
+        input_wcs.wcs.ctype = [
+            "GLON-SIN",
+            "GLAT-SIN",
+            *list(input_wcs.wcs.ctype)[2:],
+        ]
+        input_wcs.wcs.radesys = ""
+        input_wcs.wcs.equinox = np.nan
+        input_wcs.wcs.set()
+        with pytest.raises(ValueError, match="requires an input WCS with RA and Dec"):
+            DataCube.from_wcs(input_wcs)
 
     def test_restfrq_missing(self, dc_random):
         """Check that we warn if the WCS doesn't specify a RESTFRQ."""
@@ -660,7 +774,10 @@ class TestDataCubeFromWCS:
             if i == hdr_wcs.wcs.lng:
                 assert U.isclose(dc.px_size, -spacing * U.Unit(unit, format="fits"))
                 assert dc.n_px_ra == len_ax
-                assert U.isclose(dc.ra, centre_coord * U.Unit(unit, format="fits"))
+                assert U.isclose(
+                    dc.ra,
+                    Longitude(centre_coord * U.Unit(unit, format="fits")),
+                )
             elif i == hdr_wcs.wcs.lat:
                 assert U.isclose(dc.px_size, spacing * U.Unit(unit, format="fits"))
                 assert dc.n_px_dec == len_ax
@@ -705,10 +822,8 @@ class TestDataCubeLocking:
             ("px_size", 1 * U.arcsec),
             ("channel_width", 1 * U.km / U.s),
             ("spectral_centre", 1 * U.km / U.s),
-            ("ra", 1 * U.deg),
-            ("dec", 1 * U.deg),
+            ("position", SkyCoord(1 * U.deg, 1 * U.deg)),
             ("stokes_axis", True),
-            ("coordinate_frame", FK5()),
             ("specsys", "galactocentric"),
             ("cube_dtype", np.float32),
         ),

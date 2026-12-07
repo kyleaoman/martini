@@ -7,15 +7,17 @@ Enables working with any SPH or similar simulation as input.
 from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 from astropy.coordinates import (
     BaseRADecFrame,
+    ICRS,
+    UnitSphericalRepresentation,
+    UnitSphericalDifferential,
+    UnitSphericalCosLatDifferential,
     CartesianRepresentation,
     CartesianDifferential,
-    SphericalRepresentation,
     SkyCoord,
     SpectralCoord,
-    ICRS,
 )
 import astropy.units as U
 from ._L_align import L_align
@@ -25,7 +27,13 @@ from ._extra_cartesian_transforms import (
     affine_transform,
     affine_transform_d,
 )
-from .._util import HIfreq
+from .._util import (
+    HIfreq,
+    deprecated_args,
+    _position_from_deprecated_args,
+    _SOURCE_POSITION_ARGS,
+    _validate_position,
+)
 from .._locking import (
     _ParticleCarrier,
     _ParticleField,
@@ -164,6 +172,70 @@ def _datacube_coordinates(
     return specsys_velocities, pixcoords, los_distance_pixcoords
 
 
+def _place_source_in_sky(
+    coordinates: CartesianRepresentation, position: SkyCoord, inverse: bool = False
+) -> CartesianRepresentation:
+    """
+    Move particle coordinates from a source frame to the position of the source.
+
+    In the source frame, the source is centred at the origin with the line of sight
+    along the ``x`` axis. The particles are rotated so that the ``x`` axis points to the
+    RA and Dec of the ``position``, then offset by its distance and peculiar velocity
+    (if it has a velocity). The Hubble flow is not included. The inverse moves particle
+    coordinates at the position of the source back to the source frame.
+
+    Parameters
+    ----------
+    coordinates : ~astropy.coordinates.CartesianRepresentation
+        The particle coordinates, with velocities as differentials: in the source frame,
+        or (if ``inverse``) at the position of the source.
+
+    position : ~astropy.coordinates.SkyCoord
+        The position of the source, in an RA and Dec frame.
+
+    inverse : bool, optional
+        If ``True``, do the inverse transformation.
+
+    Returns
+    -------
+    ~astropy.coordinates.CartesianRepresentation
+        The transformed coordinates (a copy), with velocities as differentials.
+    """
+    rotations = (
+        Rotation.from_euler("y", -position.dec.to_value(U.rad)).as_matrix(),
+        Rotation.from_euler("z", position.ra.to_value(U.rad)).as_matrix(),
+    )
+    offset = position.cartesian.xyz.reshape(3, 1)
+    velocity = (
+        position.velocity.d_xyz
+        if "s" in position.data.differentials
+        else np.zeros(3) * U.km / U.s
+    ).reshape(3, 1)
+    if inverse:
+        coordinates = CartesianRepresentation(
+            coordinates.get_xyz() - offset,
+            differentials={
+                "s": CartesianDifferential(
+                    coordinates.differentials["s"].get_d_xyz() - velocity
+                )
+            },
+        )
+        for rotation in reversed(rotations):
+            coordinates = coordinates.transform(rotation.T)
+        return coordinates
+    # rotations return new representations, the given coordinates are unchanged:
+    for rotation in rotations:
+        coordinates = coordinates.transform(rotation)
+    return CartesianRepresentation(
+        coordinates.get_xyz() + offset,
+        differentials={
+            "s": CartesianDifferential(
+                coordinates.differentials["s"].get_d_xyz() + velocity
+            )
+        },
+    )
+
+
 _origin = CartesianRepresentation(
     np.zeros((3, 1)) * U.kpc,
     differentials={"s": CartesianDifferential(np.zeros((3, 1)) * U.km / U.s)},
@@ -185,13 +257,21 @@ class SPHSource(_ParticleCarrier):
 
     Parameters
     ----------
-    distance : ~astropy.units.Quantity
-        :class:`~astropy.units.Quantity`, with dimensions of length.
-        Source distance, also used to set the velocity offset via Hubble's law.
-
-    vpeculiar : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of velocity.
-        Source peculiar velocity along the direction to the source centre.
+    position : ~astropy.coordinates.SkyCoord
+        Position of the source centroid, including its distance (also used to set the
+        velocity offset via Hubble's law) and optionally its peculiar velocity (a
+        radial velocity, optionally with proper motions). Positions given in a frame
+        other than an RA and Dec frame (e.g. :class:`~astropy.coordinates.Galactic` or
+        :class:`~astropy.coordinates.Galactocentric`) are transformed to
+        :class:`~astropy.coordinates.ICRS`. The (possibly transformed) frame is that
+        assumed in converting particle coordinates to RA and Dec, and for transforming
+        coordinates and velocities to the data cube frame, so it needs to have a
+        well-defined velocity as well as spatial origin. Recommended frames are
+        :class:`~astropy.coordinates.GCRS`, :class:`~astropy.coordinates.ICRS`,
+        :class:`~astropy.coordinates.HCRS`, :class:`~astropy.coordinates.LSRK`,
+        :class:`~astropy.coordinates.LSRD` or :class:`~astropy.coordinates.LSR`. For
+        example: ``SkyCoord(ra=10 * U.deg, dec=20 * U.deg, distance=3 * U.Mpc,
+        radial_velocity=100 * U.km / U.s, frame="icrs")``.
 
     rotation : ~scipy.spatial.transform.Rotation, optional
         A rotation to apply to the source particles, specified using the
@@ -214,14 +294,6 @@ class SPHSource(_ParticleCarrier):
         measured East of North. The angles should be specified using syntax like:
         ``L_coords=L_coords(incl=0 * U.deg, pa=270 * U.deg, az_rot=0 * U.deg)``. These
         example values are the defaults. Cannot be used at the same time as ``rotation``.
-
-    ra : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of angle.
-        Right ascension for the source centroid.
-
-    dec : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of angle.
-        Declination for the source centroid.
 
     h : float, optional
         Dimensionless hubble constant,
@@ -262,16 +334,6 @@ class SPHSource(_ParticleCarrier):
         Usually prefer to omit this as it can be determined automatically, but is
         ambiguous for sources with exactly 3 particles.
 
-    coordinate_frame : ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
-        Optional. The coordinate frame assumed in converting particle coordinates to RA
-        and Dec, and for transforming coordinates and velocities to the data cube frame.
-        The frame needs to have a well-defined velocity as well as spatial origin.
-        Recommended frames are :class:`~astropy.coordinates.GCRS`,
-        :class:`~astropy.coordinates.ICRS`, :class:`~astropy.coordinates.HCRS`,
-        :class:`~astropy.coordinates.LSRK`, :class:`~astropy.coordinates.LSRD` or
-        :class:`~astropy.coordinates.LSR`. The frame should be passed initialized, e.g.
-        ``ICRS()`` (not just ``ICRS``).
-
     Notes
     -----
     A source used by a :mod:`martini` object (for example
@@ -296,14 +358,10 @@ class SPHSource(_ParticleCarrier):
             "pixcoords",
             "los_distance_pixcoords",
             "specsys_velocities",
-            "ra",
-            "dec",
-            "distance",
-            "vpeculiar",
+            "position",
             "vhubble",
             "vsys",
             "h",
-            "coordinate_frame",
             "input_mass",
         )
     )
@@ -339,28 +397,23 @@ class SPHSource(_ParticleCarrier):
     _los_distance_pixcoords: U.Quantity[U.pix] | None
     _specsys_velocities: U.Quantity[U.km / U.s] | None
     h: float
-    ra: U.Quantity[U.deg]
-    dec: U.Quantity[U.deg]
-    distance: U.Quantity[U.Mpc]
-    vpeculiar: U.Quantity[U.km / U.s]
+    position: SkyCoord
     _coordinate_affine_transform: np.ndarray
     _velocity_affine_transform: np.ndarray
     vhubble: U.Quantity[U.km / U.s]
     vsys: U.Quantity[U.km / U.s]
-    sky_coordinates: ICRS
-    coordinate_frame: "BaseRADecFrame"
     input_mass: U.Quantity[U.Msun]
 
+    @deprecated_args(
+        _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
+    )
     @U.quantity_input
     def __init__(
         self,
         *,
-        distance: U.Quantity[U.Mpc],
-        vpeculiar: U.Quantity[U.km / U.s] = 0.0 * U.km / U.s,
+        position: SkyCoord | None = None,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
-        ra: U.Quantity[U.deg] = 0.0 * U.deg,
-        dec: U.Quantity[U.deg] = 0.0 * U.deg,
         h: float = 0.7,
         T_g: U.Quantity[U.K] | None = None,
         mHI_g: U.Quantity[U.Msun],
@@ -368,7 +421,6 @@ class SPHSource(_ParticleCarrier):
         vxyz_g: U.Quantity[U.km / U.s],
         hsm_g: U.Quantity[U.kpc] | None = None,
         coordinate_axis: int | None = None,
-        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         self._owner = None
         self._n_active = None
@@ -392,6 +444,13 @@ class SPHSource(_ParticleCarrier):
                 "martini.sources.sph_source.html#martini.sources.sph_source.SPHSource "
                 "for further details."
             )
+
+        if position is None:
+            raise TypeError(
+                f"{self.__class__.__name__} requires a position, e.g. "
+                "position=SkyCoord(ra=0 * U.deg, dec=0 * U.deg, distance=3 * U.Mpc)."
+            )
+        position = _validate_position(position, source=True)
 
         if coordinate_axis is None:
             if (xyz_g.shape[0] == 3) and (xyz_g.shape[1] != 3):
@@ -420,7 +479,7 @@ class SPHSource(_ParticleCarrier):
         if coordinate_axis == 0:
             xyz_g = xyz_g.T
             vxyz_g = vxyz_g.T
-        self.coordinate_frame = coordinate_frame
+        self.position = position
         self.h = h
         self.T_g = T_g
         self.mHI_g = mHI_g
@@ -438,10 +497,6 @@ class SPHSource(_ParticleCarrier):
                 EmptySourceWarning,
             )
 
-        self.ra = ra
-        self.dec = dec
-        self.distance = distance
-        self.vpeculiar = vpeculiar
         self.vhubble = (self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1) * self.distance
         self.vsys = self.vhubble + self.vpeculiar
         self._coordinate_affine_transform = np.eye(4)
@@ -454,6 +509,214 @@ class SPHSource(_ParticleCarrier):
         self.specsys_velocities = None
         return
 
+    @classmethod
+    @U.quantity_input
+    def from_coordinates_in_frame(
+        cls,
+        coordinates: SkyCoord,
+        *,
+        position: SkyCoord,
+        mHI_g: U.Quantity[U.Msun],
+        T_g: U.Quantity[U.K] | None = None,
+        hsm_g: U.Quantity[U.kpc] | None = None,
+        h: float = 0.7,
+    ) -> Self:
+        r"""
+        Create a source from particles with known celestial coordinates.
+
+        The particles are already in place relative to the observer: they are already
+        placed at their distances, in their desired orientation and with their
+        peculiar velocities. This could occur for example in a simulation with
+        constrained initial conditions where the simulation frame is aligned with
+        :class:`~astropy.coordinates.Galactocentric`,
+        :class:`~astropy.coordinates.SuperGalactic` or another known frame. Any frame
+        that :mod:`astropy` can transform to :class:`~astropy.coordinates.ICRS` can be
+        used, with any representation (e.g. Cartesian ``x``, ``y``, ``z`` and ``v_x``,
+        ``v_y``, ``v_z``, or spherical coordinates with proper motions and radial
+        velocities).
+
+        Parameters
+        ----------
+        coordinates : ~astropy.coordinates.SkyCoord
+            Positions and velocities of the particles, including distances and complete
+            velocities (proper motions without radial velocities are not enough). The
+            velocities are peculiar velocities: the Hubble flow is added by
+            :mod:`martini`.
+
+        position : ~astropy.coordinates.SkyCoord
+            Reference position of the source (e.g. from a halo catalogue), including its
+            distance and optionally its peculiar velocity, usually in the same frame as
+            the ``coordinates`` (but any frame can be used). It sets the centre of the
+            source on the sky, its distance and its systemic velocity. It does not
+            influence the particle positions.
+
+        mHI_g : ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass.
+            Particle HI mass.
+
+        T_g : ~astropy.units.Quantity, optional
+            :class:`~astropy.units.Quantity`, with dimensions of temperature.
+            Particle temperature.
+
+        hsm_g : ~astropy.units.Quantity, optional
+            :class:`~astropy.units.Quantity`, with dimensions of length.
+            Particle SPH smoothing lengths, defined as the FWHM of the smoothing kernel
+            (see :class:`~martini.sources.sph_source.SPHSource`).
+
+        h : float, optional
+            Dimensionless hubble constant,
+            :math:`H_0 = h (100\,\mathrm{km}\,\mathrm{s}^{-1}\,\mathrm{Mpc}^{-1})`.
+
+        Returns
+        -------
+        ~martini.sources.sph_source.SPHSource
+            The source.
+
+        Notes
+        -----
+        Coordinates in a frame other than an RA and Dec frame (e.g.
+        :class:`~astropy.coordinates.Galactocentric`) are transformed to
+        :class:`~astropy.coordinates.ICRS`, including their velocities (so
+        :class:`~astropy.coordinates.Galactocentric` velocities then include the motion
+        of the Sun). Coordinates in an RA and Dec frame keep their frame. The
+        ``position`` is transformed to the same frame. The Hubble flow velocity is
+        then added to each particle along the line of sight from the origin of that
+        frame (the observer), as for any other :mod:`martini` source.
+
+        The particles are stored as offsets from the ``position``, as for a source
+        created with :class:`~martini.sources.sph_source.SPHSource`, so they can be
+        rotated (about the ``position``), translated and boosted afterwards like any
+        source.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            import astropy.units as U
+            from astropy.coordinates import SkyCoord, Galactocentric
+            from martini.sources import SPHSource
+
+            coordinates = SkyCoord(
+                x=x, y=y, z=z, v_x=vx, v_y=vy, v_z=vz, frame=Galactocentric()
+            )
+            position = SkyCoord(
+                x=x0, y=y0, z=z0, v_x=vx0, v_y=vy0, v_z=vz0, frame=Galactocentric()
+            )
+            source = SPHSource.from_coordinates_in_frame(
+                coordinates, position=position, mHI_g=mHI_g, T_g=T_g, hsm_g=hsm_g
+            )
+        """
+        if not isinstance(coordinates, SkyCoord) or coordinates.isscalar:
+            raise TypeError("coordinates must be a non-scalar SkyCoord.")
+        if isinstance(coordinates.data, UnitSphericalRepresentation):
+            raise ValueError("The coordinates must include distances.")
+        # (an empty SkyCoord has no velocities, see astropy issue #20968)
+        if coordinates.size > 0:
+            differential = coordinates.data.differentials.get("s")
+            if differential is None:
+                raise ValueError("The coordinates must include velocities.")
+            if isinstance(
+                differential,
+                (UnitSphericalDifferential, UnitSphericalCosLatDifferential),
+            ):
+                raise ValueError(
+                    "The velocities of the coordinates must include radial velocities "
+                    "(proper motions alone are not enough)."
+                )
+        frame = (
+            coordinates.frame.replicate_without_data()
+            if isinstance(coordinates.frame, BaseRADecFrame)
+            else ICRS()
+        )
+        position = _validate_position(position, source=True).transform_to(frame)
+        coordinates = coordinates.transform_to(frame)
+        # move the particles back to the source frame (undo the placement):
+        xyz = coordinates.cartesian.xyz.reshape(3, -1)
+        vxyz = (
+            coordinates.velocity.d_xyz.reshape(3, -1)
+            if coordinates.size > 0
+            else np.zeros((3, 0)) * U.km / U.s
+        )
+        offsets = _place_source_in_sky(
+            CartesianRepresentation(
+                xyz, differentials={"s": CartesianDifferential(vxyz)}
+            ),
+            position,
+            inverse=True,
+        )
+        return cls(
+            position=position,
+            xyz_g=offsets.get_xyz().T.to(U.kpc),
+            vxyz_g=offsets.differentials["s"].get_d_xyz().T.to(U.km / U.s),
+            coordinate_axis=1,
+            mHI_g=mHI_g,
+            T_g=T_g,
+            hsm_g=hsm_g,
+            h=h,
+        )
+
+    @property
+    def ra(self) -> U.Quantity[U.deg]:
+        """
+        Right ascension of the source centroid.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        return U.Quantity(self.position.ra).to(U.deg)
+
+    @property
+    def dec(self) -> U.Quantity[U.deg]:
+        """
+        Declination of the source centroid.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        return U.Quantity(self.position.dec).to(U.deg)
+
+    @property
+    def distance(self) -> U.Quantity[U.Mpc]:
+        """
+        Distance to the source centroid.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of length.
+        """
+        return U.Quantity(self.position.distance).to(U.Mpc)
+
+    @property
+    def vpeculiar(self) -> U.Quantity[U.km / U.s]:
+        """
+        Peculiar velocity of the source centroid along the line of sight.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of velocity.
+        """
+        if "s" not in self.position.data.differentials:
+            return 0.0 * U.km / U.s
+        return U.Quantity(self.position.radial_velocity).to(U.km / U.s)
+
+    @property
+    def coordinate_frame(self) -> BaseRADecFrame:
+        """
+        Coordinate frame of the source position.
+
+        Returns
+        -------
+        ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
+            The frame (without data).
+        """
+        return self.position.frame.replicate_without_data()
+
     def _coordinates_at_source(
         self, index: slice | np.ndarray = slice(None)
     ) -> CartesianRepresentation:
@@ -462,8 +725,10 @@ class SPHSource(_ParticleCarrier):
 
         The particles are rotated so that the line of sight (``x``) axis points to the
         ``ra`` and ``dec`` of the source, then offset by its ``distance`` and peculiar
-        velocity, and given the Hubble flow velocity at their position. The
-        transformation is done with a copy of the particles.
+        velocity (both from its ``position``, see
+        :func:`~martini.sources.sph_source._place_source_in_sky`), and given the Hubble
+        flow velocity at their position. The transformation is done with a copy of the
+        particles.
 
         Parameters
         ----------
@@ -476,28 +741,11 @@ class SPHSource(_ParticleCarrier):
             The coordinates of the particles at the source location, with velocities
             as differentials, in the observer frame.
         """
-        distance_unit_vector = (
-            SphericalRepresentation(self.ra, self.dec, 1)
-            .represent_as(CartesianRepresentation)
-            .xyz
-        )
-        coordinates = self._coordinates_g[index]
-        # rotations return new representations, the source's coordinates are unchanged:
-        coordinates = coordinates.transform(
-            Rotation.from_euler("y", -self.dec.to_value(U.rad)).as_matrix()
-        )
-        coordinates = coordinates.transform(
-            Rotation.from_euler("z", self.ra.to_value(U.rad)).as_matrix()
-        )
-        xyz = coordinates.get_xyz() + (distance_unit_vector * self.distance).reshape(
-            3, 1
-        )
+        placed = _place_source_in_sky(self._coordinates_g[index], self.position)
+        xyz = placed.get_xyz()
         # \vec{v_H} = (100 h km/s/Mpc * D) * r^, but D * r^ is just \vec{r}:
         vhubble_vectors = (self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1) * xyz
-        d_xyz = (
-            coordinates.differentials["s"].get_d_xyz()
-            + (distance_unit_vector * self.vpeculiar).reshape(3, 1)
-        ) + vhubble_vectors
+        d_xyz = placed.differentials["s"].get_d_xyz() + vhubble_vectors
         return CartesianRepresentation(
             xyz, differentials={"s": CartesianDifferential(d_xyz)}
         )
@@ -519,7 +767,7 @@ class SPHSource(_ParticleCarrier):
         # Realize the frame explicitly: ``SkyCoord(representation, frame=...)`` drops the
         # velocity differentials of an empty (zero particle) representation.
         # https://github.com/astropy/astropy/issues/20968
-        frame = self.coordinate_frame if self.coordinate_frame is not None else ICRS()
+        frame = self.coordinate_frame
         return SkyCoord(
             frame.realize_frame(
                 self._coordinates_at_source(index).represent_as(
@@ -1108,9 +1356,7 @@ class SPHSource(_ParticleCarrier):
         # the centre) there's no extent to enclose, so fall back to fixed limits.
         if lim is None:
             lim = np.max(
-                SkyCoord(self.ra, self.dec, frame=self.coordinate_frame)
-                .separation(skycoords)
-                .to_value(U.deg),
+                self.position.separation(skycoords).to_value(U.deg),
                 initial=0,
             ) or (1 * U.arcmin).to_value(U.deg)
         else:

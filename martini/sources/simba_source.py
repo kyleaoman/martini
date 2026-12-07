@@ -7,11 +7,16 @@ Facilitates working with Simba simulations as input.
 import numpy as np
 from scipy.spatial.transform import Rotation
 from .sph_source import SPHSource
+from .._util import (
+    deprecated_args,
+    _position_from_deprecated_args,
+    _SOURCE_POSITION_ARGS,
+)
 from ..sph_kernels import _CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
 from os.path import join
 from astropy import units as U, constants as C
-from astropy.coordinates import BaseRADecFrame, ICRS
+from astropy.coordinates import SkyCoord
 
 
 class SimbaSource(SPHSource):
@@ -45,13 +50,21 @@ class SimbaSource(SPHSource):
         will also slow down execution and impair the automatic routine used
         to find a disc plane.
 
-    distance : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of length.
-        Source distance, also used to set the velocity offset via Hubble's law.
-
-    vpeculiar : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of velocity.
-        Source peculiar velocity along the direction to the source centre.
+    position : ~astropy.coordinates.SkyCoord
+        Position of the source centroid, including its distance (also used to set the
+        velocity offset via Hubble's law) and optionally its peculiar velocity (a
+        radial velocity, optionally with proper motions). Positions given in a frame
+        other than an RA and Dec frame (e.g. :class:`~astropy.coordinates.Galactic` or
+        :class:`~astropy.coordinates.Galactocentric`) are transformed to
+        :class:`~astropy.coordinates.ICRS`. The (possibly transformed) frame is that
+        assumed in converting particle coordinates to RA and Dec, and for transforming
+        coordinates and velocities to the data cube frame, so it needs to have a
+        well-defined velocity as well as spatial origin. Recommended frames are
+        :class:`~astropy.coordinates.GCRS`, :class:`~astropy.coordinates.ICRS`,
+        :class:`~astropy.coordinates.HCRS`, :class:`~astropy.coordinates.LSRK`,
+        :class:`~astropy.coordinates.LSRD` or :class:`~astropy.coordinates.LSR`. For
+        example: ``SkyCoord(ra=10 * U.deg, dec=20 * U.deg, distance=3 * U.Mpc,
+        radial_velocity=100 * U.km / U.s, frame="icrs")``.
 
     rotation : ~scipy.spatial.transform.Rotation, optional
         A rotation to apply to the source particles, specified using the
@@ -75,25 +88,11 @@ class SimbaSource(SPHSource):
         ``L_coords=L_coords(incl=0 * U.deg, pa=270 * U.deg, az_rot=0 * U.deg)``. These
         example values are the defaults. Cannot be used at the same time as ``rotation``.
 
-    ra : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of angle.
-        Right ascension for the source centroid.
-
-    dec : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of angle.
-        Declination for the source centroid.
-
-    coordinate_frame : ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame, \
-    optional
-        The coordinate frame assumed in converting particle coordinates to RA and Dec, and
-        for transforming coordinates and velocities to the data cube frame. The frame
-        needs to have a well-defined velocity as well as spatial origin. Recommended
-        frames are :class:`~astropy.coordinates.GCRS`, :class:`~astropy.coordinates.ICRS`,
-        :class:`~astropy.coordinates.HCRS`, :class:`~astropy.coordinates.LSRK`,
-        :class:`~astropy.coordinates.LSRD` or :class:`~astropy.coordinates.LSR`. The frame
-        should be passed initialized, e.g. ``ICRS()`` (not just ``ICRS``).
     """
 
+    @deprecated_args(
+        _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
+    )
     @U.quantity_input
     def __init__(
         self,
@@ -104,13 +103,9 @@ class SimbaSource(SPHSource):
         groupID: int,
         *,
         aperture: U.Quantity[U.kpc] = 50.0 * U.kpc,
-        distance: U.Quantity[U.Mpc] = 3.0 * U.Mpc,
-        vpeculiar: U.Quantity[U.km / U.s] = 0 * U.km / U.s,
+        position: SkyCoord | None = None,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
-        ra: U.Quantity[U.deg] = 0.0 * U.deg,
-        dec: U.Quantity[U.deg] = 0.0 * U.deg,
-        coordinate_frame: BaseRADecFrame | None = ICRS(),
     ) -> None:
         if snapPath is None:
             raise ValueError("Provide snapPath argument to SimbaSource.")
@@ -202,14 +197,10 @@ class SimbaSource(SPHSource):
             particles[k] = v[mask]
 
         super().__init__(
-            distance=distance,
-            vpeculiar=vpeculiar,
+            position=position,
             rotation=rotation,
             L_coords=L_coords,
-            ra=ra,
-            dec=dec,
             h=h,
-            coordinate_frame=coordinate_frame,
             **particles,
         )
         return

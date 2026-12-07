@@ -12,6 +12,7 @@ from astropy.coordinates import (
     SpectralCoord,
     CartesianRepresentation,
     UnitSphericalRepresentation,
+    BaseRADecFrame,
 )
 from martini.sources.sph_source import (
     SPHSource,
@@ -52,7 +53,8 @@ class CombinedSource(SPHSource):
     .. code-block:: python
 
         from astropy import units as U
-        from martini.souces import SPHSource, CombinedSource
+        from astropy.coordinates import SkyCoord
+        from martini.sources import SPHSource, CombinedSource
         from scipy.spatial.transform import Rotation
 
         n = 1000
@@ -61,11 +63,13 @@ class CombinedSource(SPHSource):
         t = np.random.rand(n) * 2 * np.pi * U.rad
 
         source1 = SPHSource(
-            distance=10 * U.Mpc,
-            vpeculiar=30 * U.km / U.s,
+            position=SkyCoord(
+                ra=49.95 * U.deg,
+                dec=29.95 * U.deg,
+                distance=10 * U.Mpc,
+                radial_velocity=30 * U.km / U.s,
+            ),
             rotation=Rotation.from_euler("y", (30 * U.deg).to_value(U.rad)),
-            ra=49.95 * U.deg,
-            dec=29.95 * U.deg,
             T_g=np.ones(n) * U.K,
             mHI_g=np.ones(n) * 1e7 * U.Msun,
             xyz_g=U.Quantity(
@@ -85,11 +89,13 @@ class CombinedSource(SPHSource):
             hsm_g=np.ones(n) * 0.3 * U.kpc,
         )
         source2 = SPHSource(
-            distance=12 * U.Mpc,
-            vpeculiar=-50 * U.km / U.s,
+            position=SkyCoord(
+                ra=50.05 * U.deg,
+                dec=30.05 * U.deg,
+                distance=12 * U.Mpc,
+                radial_velocity=-50 * U.km / U.s,
+            ),
             rotation=Rotation.from_euler("z", (60 * U.deg).to_value(U.rad)),
-            ra=50.05 * U.deg,
-            dec=30.05 * U.deg,
             T_g=np.ones(n) * U.K,
             mHI_g=np.ones(n) * 1e7 * U.Msun,
             xyz_g=U.Quantity(
@@ -116,8 +122,7 @@ class CombinedSource(SPHSource):
             px_size=5 * U.arcsec,
             channel_width=3 * U.km / U.s,
             spectral_centre=760 * U.km / U.s,
-            ra=50 * U.deg,
-            dec=30 * U.deg,
+            position=SkyCoord(ra=50 * U.deg, dec=30 * U.deg),
         )
         beam = GaussianBeam(
             bmaj=15 * U.arcsec,
@@ -153,6 +158,7 @@ class CombinedSource(SPHSource):
     _ra: U.Quantity[U.deg] | None
     _dec: U.Quantity[U.deg] | None
     _vsys: U.Quantity[U.km / U.s] | None
+    _coordinate_frame: BaseRADecFrame
     _has_storage: bool
     _particle_index: np.ndarray | None
 
@@ -178,7 +184,7 @@ class CombinedSource(SPHSource):
                 )
         if len(sources) == 0:
             raise ValueError("List of `sources` must contain at least one item.")
-        self.coordinate_frame = sources[0].coordinate_frame
+        self._coordinate_frame = sources[0].coordinate_frame
         for source in sources:
             if source.coordinate_frame != self.coordinate_frame:
                 raise ValueError("All sources must have the same `coordinate_frame`.")
@@ -433,6 +439,40 @@ class CombinedSource(SPHSource):
                 weights=self._source_weights(),
             )
         return self._vsys
+
+    @property
+    def coordinate_frame(self) -> BaseRADecFrame:
+        """
+        Coordinate frame of the combined sources (they all have the same).
+
+        Returns
+        -------
+        ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
+            The frame (without data).
+        """
+        return self._coordinate_frame
+
+    @property
+    def position(self) -> SkyCoord:
+        """
+        The approximate position of the source.
+
+        A :class:`~martini.sources.combined_source.CombinedSource` has no well-defined
+        position. This property combines the estimated
+        :attr:`~martini.sources.combined_source.CombinedSource.ra`,
+        :attr:`~martini.sources.combined_source.CombinedSource.dec` and
+        :attr:`~martini.sources.combined_source.CombinedSource.distance` (without a
+        velocity). This has no influence on the output produced by :mod:`martini`, but
+        can be used to position a :class:`~martini.datacube.DataCube`.
+
+        Returns
+        -------
+        ~astropy.coordinates.SkyCoord
+            The approximate position of the combined sources.
+        """
+        return SkyCoord(
+            self.ra, self.dec, distance=self.distance, frame=self.coordinate_frame
+        )
 
     def _init_sky_position(self) -> None:
         """

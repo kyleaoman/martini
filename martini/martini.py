@@ -1668,10 +1668,8 @@ class Martini(_BaseMartini):
         # ---------------------------------
 
         source = SPHSource(
-            distance=3.0 * U.Mpc,
-            rotation={"L_coords": (60.0 * U.deg, 0.0 * U.deg)},
-            ra=0.0 * U.deg,
-            dec=0.0 * U.deg,
+            position=SkyCoord(ra=0.0 * U.deg, dec=0.0 * U.deg, distance=3.0 * U.Mpc),
+            L_coords=L_coords(incl=60.0 * U.deg, az_rot=0.0 * U.deg),
             h=0.7,
             T_g=T_g,
             mHI_g=mHI_g,
@@ -2460,10 +2458,8 @@ class GlobalProfile(_BaseMartini):
         # ---------------------------------
 
         source = SPHSource(
-            distance=3.0 * U.Mpc,
-            rotation={"L_coords": (60.0 * U.deg, 0.0 * U.deg)},
-            ra=0.0 * U.deg,
-            dec=0.0 * U.deg,
+            position=SkyCoord(ra=0.0 * U.deg, dec=0.0 * U.deg, distance=3.0 * U.Mpc),
+            L_coords=L_coords(incl=60.0 * U.deg, az_rot=0.0 * U.deg),
             h=0.7,
             T_g=T_g,
             mHI_g=mHI_g,
