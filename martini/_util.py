@@ -3,9 +3,17 @@
 from warnings import warn
 import contextlib
 import functools
-from typing import Generator, Mapping, Callable, ParamSpec, TypeVar, Protocol
+from typing import Any, Generator, Mapping, Callable, ParamSpec, TypeVar, Protocol
 import numpy as np
 import astropy.units as U
+from astropy.coordinates import (
+    SkyCoord,
+    ICRS,
+    BaseRADecFrame,
+    UnitSphericalRepresentation,
+    UnitSphericalDifferential,
+    UnitSphericalCosLatDifferential,
+)
 
 try:
     import numba
@@ -197,17 +205,28 @@ class _Decorator(Protocol):
         """
 
 
-def deprecated_args(kwarg_map: Mapping[str, str]) -> _Decorator:
+def deprecated_args(
+    kwarg_map: Mapping[str, str],
+    combine: Mapping[str, Callable[..., Any]] | None = None,
+) -> _Decorator:
     """
     Produce ``DeprecationWarning`` when an argument with a new name is used.
 
-    Intended for use as a decorator.
+    Intended for use as a decorator. Usually each old argument is renamed to its new
+    name. Several old arguments can instead be combined into one new argument: if the
+    new name is a key of ``combine``, the old arguments that map to it are passed (by
+    their old names) as keyword arguments to the corresponding callable, which returns
+    the value of the new argument.
 
     Parameters
     ----------
     kwarg_map : Mapping
         A dictionary containing the old argument names as keys and new argument names as
         corresponding values.
+
+    combine : Mapping, optional
+        A dictionary containing new argument names as keys and callables that combine
+        the old arguments into the new argument as values.
 
     Returns
     -------
@@ -221,12 +240,20 @@ def deprecated_args(kwarg_map: Mapping[str, str]) -> _Decorator:
         @deprecated_args({"old_arg": "new_arg"})
         def f(new_arg):
             return
+
+        @deprecated_args(
+            {"x": "xy", "y": "xy"}, combine={"xy": lambda x=0, y=0: (x, y)}
+        )
+        def g(xy):
+            return
     """
+    combine = {} if combine is None else combine
 
     def decorator(func: Callable[P, R]) -> Callable[P, R]:  # numpydoc ignore=GL08
         @functools.wraps(func)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:  # numpydoc ignore=GL08
             new_kwargs = {}
+            to_combine: dict[str, dict[str, Any]] = {}
             for k, v in kwargs.items():
                 if k in kwarg_map:
                     warn(
@@ -234,10 +261,135 @@ def deprecated_args(kwarg_map: Mapping[str, str]) -> _Decorator:
                         f" Use '{kwarg_map[k]}' instead.",
                         DeprecationWarning,
                     )
+                    if kwarg_map[k] in combine:
+                        to_combine.setdefault(kwarg_map[k], {})[k] = v
+                        continue
                 new_kwargs[kwarg_map.get(k, k)] = v
+            for new_name, old_kwargs in to_combine.items():
+                if new_name in kwargs:
+                    raise TypeError(
+                        f"Keyword argument '{new_name}' cannot be combined with the "
+                        f"deprecated {', '.join(repr(k) for k in old_kwargs)}."
+                    )
+                new_kwargs[new_name] = combine[new_name](**old_kwargs)
             # Keyword names are remapped, so new_kwargs cannot satisfy P.kwargs.
             return func(*args, **new_kwargs)  # type: ignore[arg-type]
 
         return wrapper
 
     return decorator
+
+
+def _position_from_deprecated_args(
+    ra: U.Quantity[U.deg] = 0.0 * U.deg,
+    dec: U.Quantity[U.deg] = 0.0 * U.deg,
+    distance: U.Quantity[U.Mpc] | None = None,
+    vpeculiar: U.Quantity[U.km / U.s] | None = None,
+    coordinate_frame: BaseRADecFrame | None = None,
+) -> SkyCoord:
+    """
+    Combine the deprecated ``ra``, ``dec``, etc. arguments into a ``position``.
+
+    Parameters
+    ----------
+    ra : ~astropy.units.Quantity, optional
+        :class:`~astropy.units.Quantity`, with dimensions of angle.
+        Right ascension.
+
+    dec : ~astropy.units.Quantity, optional
+        :class:`~astropy.units.Quantity`, with dimensions of angle.
+        Declination.
+
+    distance : ~astropy.units.Quantity, optional
+        :class:`~astropy.units.Quantity`, with dimensions of length.
+        Distance.
+
+    vpeculiar : ~astropy.units.Quantity, optional
+        :class:`~astropy.units.Quantity`, with dimensions of velocity.
+        Peculiar velocity along the line of sight.
+
+    coordinate_frame : ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
+        Optional. The coordinate frame (default: :class:`~astropy.coordinates.ICRS`).
+
+    Returns
+    -------
+    ~astropy.coordinates.SkyCoord
+        The position.
+    """
+    kwargs: dict[str, U.Quantity] = {}
+    if distance is not None:
+        kwargs["distance"] = distance
+    if vpeculiar is not None:
+        if distance is None:
+            raise ValueError("A peculiar velocity requires a distance.")
+        kwargs["radial_velocity"] = vpeculiar
+    frame = ICRS() if coordinate_frame is None else coordinate_frame
+    return SkyCoord(ra, dec, frame=frame, **kwargs)
+
+
+# deprecated arguments that are combined into a position:
+_SOURCE_POSITION_ARGS = {
+    k: "position" for k in ("ra", "dec", "distance", "vpeculiar", "coordinate_frame")
+}
+_DATACUBE_POSITION_ARGS = {k: "position" for k in ("ra", "dec", "coordinate_frame")}
+
+
+def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:
+    """
+    Check a position and get it in an RA and Dec frame.
+
+    Positions in an RA and Dec frame (such as :class:`~astropy.coordinates.ICRS` or
+    :class:`~astropy.coordinates.FK5`) are returned unchanged, any others (such as
+    :class:`~astropy.coordinates.Galactic` or
+    :class:`~astropy.coordinates.Galactocentric`) are transformed to
+    :class:`~astropy.coordinates.ICRS`.
+
+    Parameters
+    ----------
+    position : ~astropy.coordinates.SkyCoord
+        The position, which must be scalar.
+
+    source : bool, optional
+        If ``True``, the position is that of a source, so it must include a distance,
+        and any velocity must include a radial velocity (with or without proper
+        motions; proper motions alone are not enough). Otherwise (e.g. the position of
+        a data cube), any distance and velocity are not checked.
+
+    Returns
+    -------
+    ~astropy.coordinates.SkyCoord
+        The position in an RA and Dec frame.
+
+    Raises
+    ------
+    TypeError
+        If the position is not a :class:`~astropy.coordinates.SkyCoord`.
+
+    ValueError
+        If the position is not scalar, or it is the position of a source that lacks a
+        distance or whose velocity lacks a radial velocity.
+    """
+    if not isinstance(position, SkyCoord):
+        raise TypeError(
+            "position must be an astropy.coordinates.SkyCoord, got "
+            f"{type(position).__name__}."
+        )
+    if not position.isscalar:
+        raise ValueError("position must be a scalar SkyCoord.")
+    if source:
+        if isinstance(position.data, UnitSphericalRepresentation):
+            raise ValueError(
+                "The position of a source must include a distance, e.g. "
+                "position=SkyCoord(ra=0 * U.deg, dec=0 * U.deg, distance=3 * U.Mpc)."
+            )
+        if isinstance(
+            position.data.differentials.get("s"),
+            (UnitSphericalDifferential, UnitSphericalCosLatDifferential),
+        ):
+            raise ValueError(
+                "The velocity of the position of a source must include a radial "
+                "velocity (proper motions alone are not enough)."
+            )
+    if isinstance(position.frame, BaseRADecFrame):
+        return position
+    return position.transform_to(ICRS())

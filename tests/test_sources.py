@@ -3,6 +3,7 @@
 import gc
 import os
 import warnings
+import contextlib
 import pytest
 import numpy as np
 import h5py
@@ -12,6 +13,9 @@ from astropy import units as U
 from martini.datacube import DataCube, HIfreq
 from martini.sources import SPHSource, TNGSource, CombinedSource, EmptySourceWarning
 from martini.L_coords import L_coords
+from martini import Martini
+from martini.sph_kernels import CubicSplineKernel
+from martini.spectral_models import GaussianSpectrum
 from martini.sources._extra_cartesian_transforms import (
     translate,
     translate_d,
@@ -28,9 +32,17 @@ from astropy.coordinates import (
     ICRS,
     FK5,
     Angle,
+    Galactic,
+    Galactocentric,
+    Supergalactic,
 )
 from martini.__version__ import __version__
-from conftest import TNG_SERVER_ERRORS, _SINGLE_PARTICLE, _NO_PARTICLES
+from conftest import (
+    TNG_SERVER_ERRORS,
+    _SINGLE_PARTICLE,
+    _NO_PARTICLES,
+    _MANY_PARTICLES,
+)
 
 
 class TestSourceUtilities:
@@ -245,7 +257,10 @@ class TestSPHSource:
         row_coords = np.zeros((4, 3)) * U.kpc
         row_vels = np.zeros((4, 3)) * U.km / U.s
         s = SPHSource(
-            xyz_g=row_coords, vxyz_g=row_vels, mHI_g=mHI_g, distance=3 * U.Mpc
+            xyz_g=row_coords,
+            vxyz_g=row_vels,
+            mHI_g=mHI_g,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         assert s.coordinates_g.shape == (4,)
         assert s.coordinates_g.differentials["s"].shape == (4,)
@@ -253,7 +268,10 @@ class TestSPHSource:
         col_coords = np.zeros((3, 4)) * U.kpc
         col_vels = np.zeros((3, 4)) * U.km / U.s
         s = SPHSource(
-            xyz_g=col_coords, vxyz_g=col_vels, mHI_g=mHI_g, distance=3 * U.Mpc
+            xyz_g=col_coords,
+            vxyz_g=col_vels,
+            mHI_g=mHI_g,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         assert s.coordinates_g.shape == (4,)
         assert s.coordinates_g.differentials["s"].shape == (4,)
@@ -268,7 +286,7 @@ class TestSPHSource:
             vxyz_g=symm_vels,
             mHI_g=mHI_g,
             coordinate_axis=0,
-            distance=3 * U.Mpc,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         assert s.coordinates_g.shape == (3,)
         assert s.coordinates_g.differentials["s"].shape == (3,)
@@ -280,7 +298,7 @@ class TestSPHSource:
             vxyz_g=symm_vels,
             mHI_g=mHI_g,
             coordinate_axis=1,
-            distance=3 * U.Mpc,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         assert s.coordinates_g.shape == (3,)
         assert s.coordinates_g.shape == (3,)
@@ -289,16 +307,25 @@ class TestSPHSource:
         assert s.npart == 3
         with pytest.raises(RuntimeError, match="cannot guess coordinate_axis"):
             SPHSource(
-                xyz_g=symm_coords, vxyz_g=symm_vels, mHI_g=mHI_g, distance=3 * U.Mpc
+                xyz_g=symm_coords,
+                vxyz_g=symm_vels,
+                mHI_g=mHI_g,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
             )
         with pytest.raises(ValueError, match="must have matching shapes"):
             SPHSource(
-                xyz_g=row_coords, vxyz_g=col_vels, mHI_g=mHI_g, distance=3 * U.Mpc
+                xyz_g=row_coords,
+                vxyz_g=col_vels,
+                mHI_g=mHI_g,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
             )
         wrong_coords = np.array([[1, 2, 3, 4], [5, 6, 7, 8]]) * U.kpc
         with pytest.raises(RuntimeError, match="incorrect coordinate shape"):
             SPHSource(
-                xyz_g=wrong_coords, vxyz_g=col_vels, mHI_g=mHI_g, distance=3 * U.Mpc
+                xyz_g=wrong_coords,
+                vxyz_g=col_vels,
+                mHI_g=mHI_g,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
             )
 
     @pytest.mark.parametrize("ra", (0 * U.deg, 30 * U.deg, -30 * U.deg))
@@ -312,9 +339,7 @@ class TestSPHSource:
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
             mHI_g=mHI_g,
-            ra=ra,
-            dec=dec,
-            distance=0 * U.Mpc,  # avoid translation
+            position=SkyCoord(ra, dec, distance=0 * U.Mpc),  # avoid translation
             h=0.0,  # avoid Hubble flow boosts
         )
         placed = s._coordinates_at_source()
@@ -350,10 +375,7 @@ class TestSPHSource:
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
             mHI_g=mHI_g,
-            ra=ra,
-            dec=dec,
-            distance=distance,
-            vpeculiar=vpeculiar,
+            position=SkyCoord(ra, dec, distance=distance, radial_velocity=vpeculiar),
         )
         placed = s._coordinates_at_source()
         R_y = np.array(
@@ -408,7 +430,7 @@ class TestSPHSource:
         # and 1 per 1 km / s interval in vlos
         # set h=0 so that velocity stays centred at 0
         source = SPHSource(
-            distance=distance,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             h=0.0,
             T_g=np.ones(6) * 1e4 * U.K,
             mHI_g=np.ones(6) * 1e4 * U.Msun,
@@ -457,7 +479,7 @@ class TestSPHSource:
         distance = (1 * U.kpc / 1 / U.arcsec).to(U.Mpc, U.dimensionless_angles())
         # line up particles at 1kpc intervals along the LoS centred on the source distance
         source = SPHSource(
-            distance=distance,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             T_g=np.ones(5) * 1e4 * U.K,
             mHI_g=np.ones(5) * 1e4 * U.Msun,
             xyz_g=U.Quantity(
@@ -497,7 +519,7 @@ class TestSPHSource:
         # particles at distances such that pixels are locally cubic:
         distances = distance * np.exp(np.arange(-2, 3) * px_size.to_value(U.rad))
         source = SPHSource(
-            distance=distance,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             T_g=np.ones(5) * 1e4 * U.K,
             mHI_g=np.ones(5) * 1e4 * U.Msun,
             xyz_g=U.Quantity(
@@ -538,7 +560,10 @@ class TestSPHSource:
         vxyz_g = np.zeros((1, 3)) * U.km / U.s
         mHI_g = np.zeros(1) * U.Msun
         s = SPHSource(
-            xyz_g=xyz_g, vxyz_g=vxyz_g, ra=ra, dec=dec, mHI_g=mHI_g, distance=3 * U.Mpc
+            xyz_g=xyz_g,
+            vxyz_g=vxyz_g,
+            mHI_g=mHI_g,
+            position=SkyCoord(ra, dec, distance=3 * U.Mpc),
         )
         s._init_skycoords()
         assert U.isclose(s.skycoords.ra[0], Angle(ra).wrap_at(360 * U.deg))
@@ -656,12 +681,14 @@ class TestSPHSource:
 
     @pytest.mark.parametrize("has_particle", (True, False))
     def test_no_coordinate_frame(self, has_particle, dc_zeros):
-        """Check that sky coordinates default to ICRS without a coordinate frame."""
-        if has_particle:
-            source = SPHSource(**{**_SINGLE_PARTICLE, "coordinate_frame": None})
-        else:
-            with pytest.warns(EmptySourceWarning):
-                source = SPHSource(**{**_NO_PARTICLES, "coordinate_frame": None})
+        """Check that the deprecated ``coordinate_frame=None`` defaults to ICRS."""
+        particles = _SINGLE_PARTICLE if has_particle else _NO_PARTICLES
+        kwargs = {k: v for k, v in particles.items() if k != "position"}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(pytest.warns(DeprecationWarning, match="deprecated"))
+            if not has_particle:
+                stack.enter_context(pytest.warns(EmptySourceWarning))
+            source = SPHSource(**kwargs, distance=3 * U.Mpc, coordinate_frame=None)
         source._init_skycoords()
         assert isinstance(source.skycoords.frame, ICRS)
         assert source.skycoords.radial_velocity.shape == (source.npart,)
@@ -772,7 +799,7 @@ class TestSPHSource:
                 xyz_g=np.ones((3, 1)) * U.kpc,
                 vxyz_g=np.ones((3, 1)) * U.km / U.s,
                 mHI_g=np.ones(1) * U.Msun,
-                distance=3 * U.Mpc,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
                 rotation={"rotmat": np.eye(3)},
             )
 
@@ -823,11 +850,7 @@ class TestSPHSource:
             xyz_g=s.coordinates_g.get_xyz(),
             vxyz_g=s.coordinates_g.differentials["s"].get_d_xyz(),
             hsm_g=s.hsm_g,
-            distance=s.distance,
-            ra=s.ra,
-            dec=s.dec,
-            vpeculiar=s.vpeculiar,
-            coordinate_frame=s.coordinate_frame,
+            position=s.position,
         )
         # make sure we start from a matching state
         assert np.allclose(s._coordinate_affine_transform, np.eye(4))
@@ -884,6 +907,456 @@ class TestSPHSource:
             " match",
         ):
             s.load_affine_transformations(testfile)
+
+
+class TestSourcePosition:
+    """Test positioning a source with a SkyCoord."""
+
+    @staticmethod
+    def _particles(particles=_SINGLE_PARTICLE):
+        """
+        Get the particle arguments of a source, without its position.
+
+        Parameters
+        ----------
+        particles : dict, optional
+            Arguments for :class:`~martini.sources.sph_source.SPHSource`.
+
+        Returns
+        -------
+        dict
+            The arguments without ``position``.
+        """
+        return {k: v for k, v in particles.items() if k != "position"}
+
+    @pytest.mark.parametrize(
+        "old_kwargs",
+        (
+            dict(distance=5 * U.Mpc),
+            dict(distance=5 * U.Mpc, ra=10 * U.deg),
+            dict(distance=5 * U.Mpc, dec=20 * U.deg),
+            dict(distance=5 * U.Mpc, vpeculiar=50 * U.km / U.s),
+            dict(distance=5 * U.Mpc, coordinate_frame=FK5(equinox="J1975")),
+            dict(
+                distance=5 * U.Mpc,
+                ra=10 * U.deg,
+                dec=20 * U.deg,
+                vpeculiar=-50 * U.km / U.s,
+                coordinate_frame=FK5(),
+            ),
+        ),
+    )
+    def test_deprecated_args(self, old_kwargs):
+        """Check that the old position arguments are deprecated but still work."""
+        position_kwargs = dict(distance=old_kwargs["distance"])
+        if "vpeculiar" in old_kwargs:
+            position_kwargs["radial_velocity"] = old_kwargs["vpeculiar"]
+        expected = SPHSource(
+            **self._particles(),
+            position=SkyCoord(
+                old_kwargs.get("ra", 0 * U.deg),
+                old_kwargs.get("dec", 0 * U.deg),
+                frame=old_kwargs.get("coordinate_frame", ICRS()),
+                **position_kwargs,
+            ),
+        )
+        with pytest.warns(DeprecationWarning, match="Use 'position' instead"):
+            source = SPHSource(**self._particles(), **old_kwargs)
+        for attr in ("ra", "dec", "distance", "vpeculiar", "vhubble", "vsys"):
+            assert U.isclose(getattr(source, attr), getattr(expected, attr))
+        assert source.coordinate_frame.is_equivalent_frame(expected.coordinate_frame)
+        source._init_skycoords()
+        expected._init_skycoords()
+        assert U.allclose(
+            source.skycoords.cartesian.xyz, expected.skycoords.cartesian.xyz
+        )
+        assert U.allclose(
+            source.skycoords.velocity.d_xyz, expected.skycoords.velocity.d_xyz
+        )
+
+    def test_mixed_args_rejected(self):
+        """Check that the position cannot be combined with the old arguments."""
+        with pytest.warns(DeprecationWarning):
+            with pytest.raises(TypeError, match="'position' cannot be combined"):
+                SPHSource(**_SINGLE_PARTICLE, ra=10 * U.deg)
+
+    def test_position_required(self):
+        """Check that a source needs a position."""
+        with pytest.raises(TypeError, match="requires a position"):
+            SPHSource(**self._particles())
+
+    def test_distance_required(self):
+        """Check that the position of a source needs a distance."""
+        with pytest.raises(ValueError, match="must include a distance"):
+            SPHSource(**self._particles(), position=SkyCoord(10 * U.deg, 20 * U.deg))
+        with pytest.warns(DeprecationWarning):
+            with pytest.raises(ValueError, match="must include a distance"):
+                SPHSource(**self._particles(), ra=10 * U.deg)
+
+    def test_incomplete_velocity_rejected(self):
+        """Check that proper motions without a radial velocity are rejected."""
+        with pytest.raises(ValueError, match="must include a radial velocity"):
+            SPHSource(
+                **self._particles(),
+                position=SkyCoord(
+                    10 * U.deg,
+                    20 * U.deg,
+                    distance=3 * U.Mpc,
+                    pm_ra_cosdec=1 * U.mas / U.yr,
+                    pm_dec=1 * U.mas / U.yr,
+                ),
+            )
+
+    def test_radec_frame_kept(self):
+        """Check that a position in an RA and Dec frame keeps its frame."""
+        position = SkyCoord(
+            10 * U.deg, 20 * U.deg, distance=3 * U.Mpc, frame=FK5(equinox="J1975")
+        )
+        source = SPHSource(**self._particles(), position=position)
+        assert source.position is position
+        assert source.coordinate_frame.is_equivalent_frame(FK5(equinox="J1975"))
+
+    @pytest.mark.parametrize(
+        "position",
+        (
+            SkyCoord(l=30 * U.deg, b=10 * U.deg, distance=3 * U.Mpc, frame=Galactic()),
+            SkyCoord(
+                sgl=30 * U.deg,
+                sgb=10 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=50 * U.km / U.s,
+                frame=Supergalactic(),
+            ),
+            SkyCoord(
+                x=1 * U.Mpc,
+                y=2 * U.Mpc,
+                z=0.5 * U.Mpc,
+                v_x=100 * U.km / U.s,
+                v_y=-50 * U.km / U.s,
+                v_z=20 * U.km / U.s,
+                frame=Galactocentric(),
+            ),
+        ),
+    )
+    def test_other_frames(self, position):
+        """Check that positions in other frames are used transformed to ICRS."""
+        source = SPHSource(**self._particles(), position=position)
+        icrs = position.transform_to(ICRS())
+        assert isinstance(source.position.frame, ICRS)
+        assert isinstance(source.coordinate_frame, ICRS)
+        expected = SPHSource(**self._particles(), position=icrs)
+        source._init_skycoords()
+        expected._init_skycoords()
+        assert U.allclose(
+            source.skycoords.cartesian.xyz, expected.skycoords.cartesian.xyz
+        )
+        assert U.allclose(
+            source.spectralcoords.radial_velocity,
+            expected.spectralcoords.radial_velocity,
+        )
+        # the particle (near the centre of the source) is near the requested position:
+        assert U.allclose(
+            source.skycoords.cartesian.xyz.squeeze(),
+            icrs.cartesian.xyz,
+            rtol=0,
+            atol=0.01 * U.kpc,
+        )
+        if "s" in position.data.differentials:
+            assert U.isclose(source.vpeculiar, icrs.radial_velocity)
+            assert U.isclose(source.vsys, source.vhubble + icrs.radial_velocity)
+
+    def test_transverse_velocity(self):
+        """Check that peculiar velocity applies to particles but doesn't change vsys."""
+        radial = SkyCoord(
+            10 * U.deg,
+            20 * U.deg,
+            distance=3 * U.Mpc,
+            radial_velocity=50 * U.km / U.s,
+        )
+        moving = SkyCoord(
+            10 * U.deg,
+            20 * U.deg,
+            distance=3 * U.Mpc,
+            radial_velocity=50 * U.km / U.s,
+            pm_ra_cosdec=0.01 * U.mas / U.yr,
+            pm_dec=-0.01 * U.mas / U.yr,
+        )
+        source = SPHSource(**self._particles(_MANY_PARTICLES), position=moving)
+        reference = SPHSource(**self._particles(_MANY_PARTICLES), position=radial)
+        assert U.isclose(source.vsys, reference.vsys)
+        assert U.isclose(source.vpeculiar, 50 * U.km / U.s)
+        # the particles move with the transverse velocity of the source centroid:
+        transverse = moving.velocity.d_xyz - radial.velocity.d_xyz
+        assert U.allclose(
+            source._coordinates_at_source().differentials["s"].d_xyz
+            - reference._coordinates_at_source().differentials["s"].d_xyz,
+            transverse.reshape(3, 1),
+        )
+        assert U.allclose(
+            source._coordinates_at_source().xyz,
+            reference._coordinates_at_source().xyz,
+        )
+
+    def test_read_only_attributes(self):
+        """Check that the position-derived attributes cannot be set."""
+        source = SPHSource(**_SINGLE_PARTICLE)
+        for attr, value in (
+            ("ra", 1 * U.deg),
+            ("dec", 1 * U.deg),
+            ("distance", 1 * U.Mpc),
+            ("vpeculiar", 1 * U.km / U.s),
+            ("coordinate_frame", FK5()),
+        ):
+            with pytest.raises(AttributeError):
+                setattr(source, attr, value)
+
+    def test_combined_source_position(self, combined_source):
+        """Check the estimated position of a combined source."""
+        position = combined_source.position
+        assert U.isclose(position.ra, combined_source.ra)
+        assert U.isclose(position.dec, combined_source.dec)
+        assert U.isclose(position.distance, combined_source.distance)
+        assert position.frame.is_equivalent_frame(combined_source.coordinate_frame)
+
+
+class TestFromCoordinatesInFrame:
+    """Test creating sources from particles with coordinates in a known frame."""
+
+    @staticmethod
+    def _peculiar_coordinates(source, frame):
+        """
+        Get the placed particles of a source without the Hubble flow, in a frame.
+
+        Parameters
+        ----------
+        source : ~martini.sources.sph_source.SPHSource
+            The source.
+
+        frame : ~astropy.coordinates.BaseCoordinateFrame
+            The frame to transform to.
+
+        Returns
+        -------
+        ~astropy.coordinates.SkyCoord
+            The particle coordinates with peculiar velocities.
+        """
+        skycoords = source._sky_coordinates()
+        xyz = skycoords.cartesian.xyz
+        hubble = source.h * 100 * U.km / U.s / U.Mpc * xyz
+        return SkyCoord(
+            source.coordinate_frame.realize_frame(
+                CartesianRepresentation(
+                    xyz,
+                    differentials={
+                        "s": CartesianDifferential(skycoords.velocity.d_xyz - hubble)
+                    },
+                )
+            )
+        ).transform_to(frame)
+
+    @staticmethod
+    def _check_same_particles(source, expected):
+        """
+        Check that two sources place their particles identically.
+
+        Parameters
+        ----------
+        source : ~martini.sources.sph_source.SPHSource
+            The source to check.
+
+        expected : ~martini.sources.sph_source.SPHSource
+            The reference source.
+        """
+        source._init_skycoords()
+        expected._init_skycoords()
+        assert U.allclose(
+            source.skycoords.cartesian.xyz,
+            expected.skycoords.cartesian.xyz,
+            rtol=0,
+            atol=1e-6 * U.pc,
+        )
+        assert U.allclose(
+            source.skycoords.velocity.d_xyz,
+            expected.skycoords.velocity.d_xyz,
+            rtol=0,
+            atol=1e-9 * U.km / U.s,
+        )
+        assert U.allclose(
+            source.spectralcoords.radial_velocity,
+            expected.spectralcoords.radial_velocity,
+            rtol=0,
+            atol=1e-9 * U.km / U.s,
+        )
+
+    def test_galactocentric_round_trip(self, placed_source):
+        """Check that particles in Galactocentric coordinates are placed as given."""
+        expected = placed_source
+        coordinates = self._peculiar_coordinates(expected, Galactocentric())
+        assert coordinates.representation_type is CartesianRepresentation
+        source = SPHSource.from_coordinates_in_frame(
+            coordinates,
+            position=expected.position.transform_to(Galactocentric()),
+            mHI_g=expected.mHI_g,
+            T_g=expected.T_g,
+            hsm_g=expected.hsm_g,
+        )
+        assert isinstance(source.position.frame, ICRS)
+        for attr in ("ra", "dec", "distance", "vpeculiar", "vsys"):
+            assert U.isclose(getattr(source, attr), getattr(expected, attr))
+        self._check_same_particles(source, expected)
+
+    def test_same_cube(self, placed_source):
+        """Check that the round trip source gives the same mock observation."""
+        expected = placed_source
+        source = SPHSource.from_coordinates_in_frame(
+            self._peculiar_coordinates(expected, Galactocentric()),
+            position=expected.position.transform_to(Galactocentric()),
+            mHI_g=expected.mHI_g,
+            T_g=expected.T_g,
+            hsm_g=expected.hsm_g,
+        )
+        cubes = []
+        for s in (expected, source):
+            with Martini(
+                source=s,
+                datacube=DataCube(
+                    n_px_ra=16,
+                    n_px_dec=16,
+                    n_channels=16,
+                    px_size=1 * U.arcsec,
+                    channel_width=10 * U.km / U.s,
+                    spectral_centre=expected.vsys,
+                    position=expected.position,
+                ),
+                sph_kernel=CubicSplineKernel(),
+                spectral_model=GaussianSpectrum(sigma=7 * U.km / U.s),
+                quiet=True,
+            ) as m:
+                m.insert_source_in_cube(skip_validation=True)
+                cubes.append(m.datacube._array.copy())
+        assert cubes[0].sum() > 0
+        assert U.allclose(cubes[0], cubes[1], rtol=0, atol=1e-10 * cubes[0].max())
+
+    def test_radec_frame_kept(self, placed_source):
+        """Check that particles in an RA and Dec frame keep their frame."""
+        expected = placed_source
+        frame = FK5(equinox="J1975")
+        source = SPHSource.from_coordinates_in_frame(
+            self._peculiar_coordinates(expected, frame),
+            position=expected.position.transform_to(frame),
+            mHI_g=expected.mHI_g,
+        )
+        assert source.coordinate_frame.is_equivalent_frame(frame)
+
+    def test_position_in_other_frame(self, placed_source):
+        """Check that the position can be given in a frame other than the particles."""
+        expected = placed_source
+        coordinates = self._peculiar_coordinates(expected, Galactocentric())
+        source = SPHSource.from_coordinates_in_frame(
+            coordinates,
+            position=expected.position.transform_to(Galactic()),
+            mHI_g=expected.mHI_g,
+        )
+        for attr in ("ra", "dec", "distance", "vsys"):
+            assert U.isclose(getattr(source, attr), getattr(expected, attr))
+        self._check_same_particles(source, expected)
+
+    def test_position_without_velocity(self, placed_source):
+        """Check that without a velocity, the position does not move the particles."""
+        expected = placed_source
+        source = SPHSource.from_coordinates_in_frame(
+            self._peculiar_coordinates(expected, Galactocentric()),
+            position=SkyCoord(
+                expected.ra, expected.dec, distance=expected.distance
+            ).transform_to(Galactocentric()),
+            mHI_g=expected.mHI_g,
+        )
+        assert U.isclose(source.vpeculiar, 0 * U.km / U.s, atol=1e-9 * U.km / U.s)
+        assert U.isclose(source.vsys, source.vhubble, atol=1e-9 * U.km / U.s)
+        self._check_same_particles(source, expected)
+
+    @pytest.mark.parametrize(
+        "coordinates, match",
+        (
+            (
+                SkyCoord(
+                    x=[1, 2] * U.kpc,
+                    y=[1, 2] * U.kpc,
+                    z=[1, 2] * U.kpc,
+                    representation_type="cartesian",
+                ),
+                "must include velocities",
+            ),
+            (
+                SkyCoord(
+                    ra=[1, 2] * U.deg,
+                    dec=[1, 2] * U.deg,
+                    distance=[3, 3] * U.Mpc,
+                    pm_ra_cosdec=[1, 1] * U.mas / U.yr,
+                    pm_dec=[1, 1] * U.mas / U.yr,
+                ),
+                "must include radial velocities",
+            ),
+            (
+                SkyCoord(ra=[1, 2] * U.deg, dec=[1, 2] * U.deg),
+                "must include distances",
+            ),
+        ),
+    )
+    def test_incomplete_coordinates_rejected(self, coordinates, match):
+        """Check that particle coordinates must be fully specified."""
+        with pytest.raises(ValueError, match=match):
+            SPHSource.from_coordinates_in_frame(
+                coordinates,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                mHI_g=np.ones(2) * U.Msun,
+            )
+
+    def test_scalar_coordinates_rejected(self):
+        """Check that particle coordinates must not be scalar."""
+        with pytest.raises(TypeError, match="non-scalar SkyCoord"):
+            SPHSource.from_coordinates_in_frame(
+                SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                mHI_g=np.ones(1) * U.Msun,
+            )
+
+    def test_position_needs_distance(self, placed_source):
+        """Check that the reference position must include a distance."""
+        expected = placed_source
+        with pytest.raises(ValueError, match="must include a distance"):
+            SPHSource.from_coordinates_in_frame(
+                self._peculiar_coordinates(expected, ICRS()),
+                position=SkyCoord(0 * U.deg, 0 * U.deg),
+                mHI_g=expected.mHI_g,
+            )
+
+    def test_position_required(self, placed_source):
+        """Check that the reference position is required."""
+        expected = placed_source
+        with pytest.raises(TypeError, match="position"):
+            SPHSource.from_coordinates_in_frame(
+                self._peculiar_coordinates(expected, ICRS()), mHI_g=expected.mHI_g
+            )
+
+    def test_empty(self):
+        """Check that coordinates without particles give an empty source."""
+        empty = SkyCoord(
+            x=[] * U.kpc,
+            y=[] * U.kpc,
+            z=[] * U.kpc,
+            v_x=[] * U.km / U.s,
+            v_y=[] * U.km / U.s,
+            v_z=[] * U.km / U.s,
+            frame=Galactocentric(),
+        )
+        with pytest.warns(EmptySourceWarning):
+            source = SPHSource.from_coordinates_in_frame(
+                empty,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                mHI_g=np.zeros(0) * U.Msun,
+            )
+        assert source.npart == 0
 
 
 @pytest.mark.parametrize(
@@ -1089,9 +1562,13 @@ class TestTNGSource:
             subhalo_id,
             api_key="not used with a local cutout",
             cutout_dir=str(tmp_path),
-            distance=4 * U.Mpc,
-            vpeculiar=50 * U.km / U.s,
-            coordinate_frame=FK5(),
+            position=SkyCoord(
+                0 * U.deg,
+                0 * U.deg,
+                distance=4 * U.Mpc,
+                radial_velocity=50 * U.km / U.s,
+                frame=FK5(),
+            ),
         )
         assert source.npart == n
         assert isinstance(source.coordinate_frame, FK5)
@@ -1178,10 +1655,8 @@ class TestTNGSource:
                     subhalo_id,
                     api_key=api_key,
                     cutout_dir=cutout_dir,
-                    distance=4 * U.Mpc,
+                    position=SkyCoord(0.0 * U.deg, 0.0 * U.deg, distance=4 * U.Mpc),
                     rotation=Rotation.identity(),
-                    ra=0.0 * U.deg,
-                    dec=0.0 * U.deg,
                 )
                 halo_id = np.load(
                     os.path.join(
@@ -1378,8 +1853,16 @@ class TestCombinedSource:
         with pytest.raises(ValueError, match="All sources must have the same"):
             CombinedSource(
                 sources=[
-                    single_particle_source(coordinate_frame=ICRS()),
-                    single_particle_source(coordinate_frame=FK5()),
+                    single_particle_source(
+                        position=SkyCoord(
+                            0 * U.deg, 0 * U.deg, distance=3 * U.Mpc, frame=ICRS()
+                        )
+                    ),
+                    single_particle_source(
+                        position=SkyCoord(
+                            0 * U.deg, 0 * U.deg, distance=3 * U.Mpc, frame=FK5()
+                        )
+                    ),
                 ]
             )
 
@@ -1840,8 +2323,12 @@ class TestCombinedSource:
         """Check that the ra of sources either side of ra = 0 averages to ~0, not 180."""
         combined_source = CombinedSource(
             [
-                single_particle_source(ra=359.9 * U.deg),
-                single_particle_source(ra=0.1 * U.deg),
+                single_particle_source(
+                    position=SkyCoord(359.9 * U.deg, 0 * U.deg, distance=3 * U.Mpc)
+                ),
+                single_particle_source(
+                    position=SkyCoord(0.1 * U.deg, 0 * U.deg, distance=3 * U.Mpc)
+                ),
             ]
         )
         assert U.isclose(
@@ -2018,9 +2505,9 @@ class TestSourceLocking:
             lambda src: setattr(src, "mHI_g", src.mHI_g),
             lambda src: setattr(src, "coordinates_g", src.coordinates_g),
             lambda src: setattr(src, "pixcoords", None),
-            lambda src: setattr(src, "ra", 1 * U.deg),
-            lambda src: setattr(src, "distance", 1 * U.Mpc),
-            lambda src: setattr(src, "vpeculiar", 1 * U.km / U.s),
+            lambda src: setattr(
+                src, "position", SkyCoord(1 * U.deg, 1 * U.deg, distance=1 * U.Mpc)
+            ),
         ),
     )
     def test_locked_source_rejects_changes(self, s, change):

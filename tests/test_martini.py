@@ -34,7 +34,7 @@ from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from astropy import units as U
 from astropy.io import fits
 from astropy import wcs
-from astropy.coordinates import FK5, ICRS, SkyCoord
+from astropy.coordinates import FK5, SkyCoord
 from scipy.signal import fftconvolve
 from scipy.spatial.transform import Rotation
 
@@ -275,8 +275,7 @@ def check_known_positions(make, cross_source):
         vxyz_g=U.Quantity([vx, np.zeros(n), np.zeros(n)], U.km / U.s).T,
         hsm_g=np.ones(n) * 1.0e-3 * U.kpc,
         mHI_g=np.ones(n) * 1.0e8 * U.Msun,
-        ra=10 * U.deg,
-        dec=20 * U.deg,
+        position=SkyCoord(10 * U.deg, 20 * U.deg, distance=3 * U.Mpc),
     )
     # the arms reach 1-4kpc (about 70-275arcsec) from the centre:
     datacube = DataCube(
@@ -286,8 +285,7 @@ def check_known_positions(make, cross_source):
         px_size=12 * U.arcsec,
         channel_width=8 * U.km / U.s,
         spectral_centre=source.vsys,
-        ra=source.ra,
-        dec=source.dec,
+        position=source.position,
     )
     m = make(
         source=source,
@@ -301,7 +299,7 @@ def check_known_positions(make, cross_source):
     # the known positions and velocities of the particles:
     m.source._init_skycoords()
     particles = m.source.skycoords
-    centre = SkyCoord(source.ra, source.dec)
+    centre = source.position
     cube = m.datacube._array.value.reshape(m.datacube._array.shape[:3])
     channel_velocities = (
         m.datacube.wcs.spectral.pixel_to_world(np.arange(cube.shape[2]))
@@ -459,8 +457,7 @@ def check_xy_independence(make, cross_source):
             px_size=40 * U.arcsec,  # the arms reach up to 4kpc, about 7px
             channel_width=8 * U.km / U.s,
             spectral_centre=source.vsys,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
+            position=SkyCoord(0 * U.deg, 0 * U.deg),
         )
         beam = SizedGaussianBeam(
             (7, 4) if rotate else (4, 7),
@@ -515,8 +512,7 @@ def check_beam_position_angle_on_sky(make, single_particle_source, bpa):
     source = single_particle_source(
         hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
         mHI_g=np.ones(1) * 1.0e8 * U.Msun,
-        ra=10 * U.deg,
-        dec=20 * U.deg,
+        position=SkyCoord(10 * U.deg, 20 * U.deg, distance=3 * U.Mpc),
     )
     datacube = DataCube(
         n_px_ra=80,
@@ -525,8 +521,7 @@ def check_beam_position_angle_on_sky(make, single_particle_source, bpa):
         px_size=1 * U.arcsec,
         channel_width=4 * U.km / U.s,
         spectral_centre=source.vsys,
-        ra=source.ra,
-        dec=source.dec,
+        position=source.position,
     )
     m = make(
         source=source,
@@ -539,7 +534,7 @@ def check_beam_position_angle_on_sky(make, single_particle_source, bpa):
     m.insert_source_in_cube(skip_validation=True)
     m.convolve_beam()
     mom0 = np.clip(m.datacube._array.sum(axis=2).value, 0, None)
-    east, north = _on_sky_offsets(m.datacube, SkyCoord(source.ra, source.dec))
+    east, north = _on_sky_offsets(m.datacube, source.position)
     # orientation of the major axis from the second moments of the image
     cov = np.cov(
         np.vstack((east.to_value(U.arcsec), north.to_value(U.arcsec))),
@@ -572,8 +567,7 @@ def check_asymmetric_beam_orientation_on_sky(make, single_particle_source):
     source = single_particle_source(
         hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
         mHI_g=np.ones(1) * 1.0e8 * U.Msun,
-        ra=10 * U.deg,
-        dec=20 * U.deg,
+        position=SkyCoord(10 * U.deg, 20 * U.deg, distance=3 * U.Mpc),
     )
     datacube = DataCube(
         n_px_ra=40,
@@ -582,8 +576,7 @@ def check_asymmetric_beam_orientation_on_sky(make, single_particle_source):
         px_size=1 * U.arcsec,
         channel_width=4 * U.km / U.s,
         spectral_centre=source.vsys,
-        ra=source.ra,
-        dec=source.dec,
+        position=source.position,
     )
     m = make(
         source=source,
@@ -596,9 +589,7 @@ def check_asymmetric_beam_orientation_on_sky(make, single_particle_source):
     m.insert_source_in_cube(skip_validation=True)
     m.convolve_beam()
     mom0 = np.clip(m.datacube._array.sum(axis=2).value, 0, None)
-    east, north = _on_sky_offsets(
-        m.datacube, SkyCoord(source.ra, source.dec), weights=mom0
-    )
+    east, north = _on_sky_offsets(m.datacube, source.position, weights=mom0)
     # the point source is deposited in the nearest pixel, allow for that offset
     assert np.abs(east - OffsetBeam.offset_east) < 1 * U.arcsec
     assert np.abs(north - OffsetBeam.offset_north) < 1 * U.arcsec
@@ -628,8 +619,7 @@ def _tiny_datacube(source):
         spectral_centre=source.vsys,
         px_size=1 * U.arcsec,
         channel_width=1 * U.km / U.s,
-        ra=0 * U.deg,
-        dec=0 * U.deg,
+        position=SkyCoord(0 * U.deg, 0 * U.deg),
     )
 
 
@@ -913,7 +903,7 @@ class TestMartini:
         # line of sight (x = 0 so that the Hubble flow doesn't contribute)
         distance = (1 * U.kpc / 1 / U.arcsec).to(U.Mpc, U.dimensionless_angles())
         source = many_particle_source(
-            distance=distance,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             xyz_g=np.column_stack((np.zeros(ra_off.size), ra_off, dec_off)) * U.kpc,
             vxyz_g=np.column_stack((v_off, np.zeros((v_off.size, 2)))) * U.km / U.s,
             mHI_g=mass_off * 1.0e4 * U.Msun,
@@ -974,7 +964,7 @@ class TestMartini:
         # (approximately) 1px along the line of sight
         distance = (1 * U.kpc / 1 / U.arcsec).to(U.Mpc, U.dimensionless_angles())
         source = single_particle_source(
-            distance=distance,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             xyz_g=U.Quantity([[los_off.to_value(U.kpc), 0, 0]], U.kpc),
         )
         datacube = _tiny_datacube(source)
@@ -1022,7 +1012,7 @@ class TestMartini:
         # (approximately) 1px along the line of sight
         distance = (1 * U.kpc / 1 / U.arcsec).to(U.Mpc, U.dimensionless_angles())
         source = single_particle_source(
-            distance=distance,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             xyz_g=U.Quantity([[z_px - 2.5, 0, 0]], U.kpc),
             hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
         )
@@ -1112,8 +1102,7 @@ class TestMartini:
             px_size=10 * U.arcsec,
             channel_width=4 * U.km / U.s,
             spectral_centre=source.vsys,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
+            position=SkyCoord(0 * U.deg, 0 * U.deg),
         )
         m = _BaseMartini(
             source=source,
@@ -1145,7 +1134,7 @@ class TestMartini:
         source = single_particle_source(
             xyz_g=U.Quantity([[0, -(x_px - 1.5) * px_kpc, -0.25 * px_kpc]], U.kpc),
             hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-            distance=distance,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
         )
         datacube = DataCube(
             n_px_ra=4,
@@ -1154,8 +1143,7 @@ class TestMartini:
             px_size=px_size,
             channel_width=4 * U.km / U.s,
             spectral_centre=source.vsys,
-            ra=0 * U.deg,
-            dec=0 * U.deg,
+            position=SkyCoord(0 * U.deg, 0 * U.deg),
         )
         m = _BaseMartini(
             source=source,
@@ -1209,7 +1197,7 @@ class TestMartini:
             T_g=(1.0e4 + np.arange(n)) * U.K,  # label particles to identify survivors
             hsm_g=np.ones(n) * U.kpc,
             mHI_g=np.ones(n) * 1.0e6 * U.Msun,
-            distance=3 * U.Mpc,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         datacube = DataCube(
             n_px_ra=4,
@@ -1258,9 +1246,7 @@ class TestMartini:
             T_g=U.Quantity([1e4, 1e4], U.K),
             hsm_g=U.Quantity([0.1, 0.1], U.kpc),
             mHI_g=U.Quantity([1e6, 1e6], U.Msun),
-            ra=0 * U.deg,
-            dec=0 * U.deg,
-            distance=10 * U.Mpc,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=10 * U.Mpc),
         )
         datacube = DataCube(
             n_px_ra=2,
@@ -1269,8 +1255,7 @@ class TestMartini:
             channel_width=1 * U.km / U.s,
             px_size=10 * U.arcsec,
             spectral_centre=source.vsys,
-            ra=source.ra + 180 * U.deg,
-            dec=source.dec,
+            position=SkyCoord(source.ra + 180 * U.deg, source.dec),
         )
         source._init_skycoords()
         source._init_pixcoords(datacube)
@@ -1431,12 +1416,16 @@ class TestMartini:
             px_size=15 * U.arcsec,
             channel_width=10 * U.km / U.s,  # wide, to cover the specsys velocity offset
             spectral_centre=3 * 70 * U.km / U.s,
-            coordinate_frame=FK5(equinox="J1975"),
+            position=SkyCoord(0 * U.deg, 0 * U.deg, frame=FK5(equinox="J1975")),
             specsys="galactocentric",
             cube_dtype=np.float32,
         )
         m = Martini(
-            source=single_particle_source(coordinate_frame=FK5(equinox="J1975")),
+            source=single_particle_source(
+                position=SkyCoord(
+                    0 * U.deg, 0 * U.deg, distance=3 * U.Mpc, frame=FK5(equinox="J1975")
+                )
+            ),
             datacube=datacube,
             beam=GaussianBeam(),
             noise=None,
@@ -1506,7 +1495,11 @@ class TestMartini:
         matplotlib.use("Agg")
 
         m = _default_martini(
-            noise=True, dec=dec, source=single_particle_source(dec=dec)
+            noise=True,
+            position=SkyCoord(0 * U.deg, dec),
+            source=single_particle_source(
+                position=SkyCoord(0 * U.deg, dec, distance=3 * U.Mpc)
+            ),
         )
         assert np.abs(m.datacube.dec) - 90 * U.deg < 5 * U.deg
         with (
@@ -1525,9 +1518,7 @@ class TestMartini:
             channel_width=4 * U.km / U.s,
             px_size=10 * U.arcsec,
             spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-            coordinate_frame=ICRS(),
+            position=source.position,
         )
 
         def centre_pixels_slice(m):
@@ -1576,9 +1567,7 @@ class TestMartini:
             channel_width=4 * U.km / U.s,
             px_size=10 * U.arcsec,
             spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-            coordinate_frame=FK5(equinox="J1950"),
+            position=SkyCoord(source.ra, source.dec, frame=FK5(equinox="J1950")),
         )
         pruned = Martini(
             source=source,
@@ -1607,9 +1596,7 @@ class TestMartini:
             channel_width=4 * U.km / U.s,
             px_size=10 * U.arcsec,
             spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-            coordinate_frame=ICRS(),
+            position=source.position,
             specsys="icrs",
         )
 
@@ -1654,9 +1641,7 @@ class TestMartini:
             channel_width=1 * U.km / U.s,
             px_size=10 * U.arcsec,
             spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-            coordinate_frame=ICRS(),
+            position=source.position,
             specsys="galactocentric",
         )
         assert datacube_galactocentric.wcs.wcs.specsys == "galactocentric"
@@ -1691,9 +1676,7 @@ class TestMartini:
             channel_width=2 * U.km / U.s,
             px_size=10 * U.arcsec,
             spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-            coordinate_frame=ICRS(),
+            position=source.position,
             specsys="galactocentric",
         )
         m = Martini(
@@ -1850,7 +1833,14 @@ class TestEmptySource:
                 [
                     no_particle_source,
                     single_particle_source(),
-                    single_particle_source(vpeculiar=500 * U.km / U.s),
+                    single_particle_source(
+                        position=SkyCoord(
+                            0 * U.deg,
+                            0 * U.deg,
+                            distance=3 * U.Mpc,
+                            radial_velocity=500 * U.km / U.s,
+                        )
+                    ),
                 ]
             ),
         )
@@ -1933,7 +1923,14 @@ class TestEmptySource:
         with warnings.catch_warnings():
             warnings.simplefilter("error", EmptySourceWarning)
             m = _BaseMartini(
-                source=single_particle_source(vpeculiar=500 * U.km / U.s),
+                source=single_particle_source(
+                    position=SkyCoord(
+                        0 * U.deg,
+                        0 * U.deg,
+                        distance=3 * U.Mpc,
+                        radial_velocity=500 * U.km / U.s,
+                    )
+                ),
                 datacube=_tiny_datacube(no_particle_source),
                 sph_kernel=_CubicSplineKernel(),
                 spectral_model=GaussianSpectrum(),
@@ -2220,7 +2217,9 @@ class TestGlobalProfile:
         """
         # single_particle_source has a mass of 1E4Msun, temperature of 1E4K
         # we test both ra=0deg and ra=180deg to make sure all particles included
-        source = single_particle_source(ra=ra)
+        source = single_particle_source(
+            position=SkyCoord(ra, 0 * U.deg, distance=3 * U.Mpc)
+        )
         if combined_source:
             source = CombinedSource([source, source])
         m = GlobalProfile(
@@ -2298,7 +2297,7 @@ class TestGlobalProfile:
         # set distance so that 1kpc = 1arcsec
         distance = (1 * U.kpc / 1 / U.arcsec).to(U.Mpc, U.dimensionless_angles())
         source = single_particle_source(
-            distance=distance, ra=ra_off, dec=dec_off, vpeculiar=v_off
+            position=SkyCoord(ra_off, dec_off, distance=distance, radial_velocity=v_off)
         )
         spectral_model = GaussianSpectrum(sigma=1 * U.km / U.s)
         kwargs = {
@@ -2437,9 +2436,7 @@ class TestMartiniWithDataCubeFromWCS:
             / (70 * U.km / U.s / U.Mpc)
         ).to(U.Mpc)
         source = single_particle_source(
-            ra=datacube.ra,
-            dec=datacube.dec,
-            distance=distance,
+            position=SkyCoord(datacube.ra, datacube.dec, distance=distance),
             hsm_g=(3 * datacube.px_size * distance).to(
                 U.kpc, equivalencies=U.dimensionless_angles()
             ),

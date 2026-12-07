@@ -8,10 +8,16 @@ import numpy as np
 import astropy.units as U
 from astropy import wcs
 from astropy.wcs.wcs import WCS
-from astropy.coordinates import BaseRADecFrame, ICRS, SpectralCoord
+from astropy.coordinates import BaseRADecFrame, ICRS, SkyCoord, SpectralCoord
 import warnings
 from astropy.coordinates import frame_transform_graph
-from ._util import HIfreq, deprecated_args
+from ._util import (
+    HIfreq,
+    deprecated_args,
+    _position_from_deprecated_args,
+    _DATACUBE_POSITION_ARGS,
+    _validate_position,
+)
 from ._locking import _Lockable
 
 
@@ -76,25 +82,21 @@ class DataCube(_Lockable):
         Velocity (or frequency) of the centre along the spectral axis. Defaults to
         0 km/s, normally set this to the systemic velocity of the source.
 
-    ra : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity`, with dimensions of angle.
-        Right ascension of the cube centroid. Defaults to 0 degrees.
-
-    dec : ~astropy.units.Quantity, optional
-        :class:`~astropy.units.Quantity` with dimensions of angle.
-        Declination of the cube centroid. Defaults to 0 degrees.
+    position : ~astropy.coordinates.SkyCoord, optional
+        Position of the cube centroid on the sky. Defaults to RA and Dec of 0 degrees in
+        the :class:`~astropy.coordinates.ICRS` frame. Any distance or velocity of the
+        position is ignored, so the position of a source can be used directly (e.g.
+        ``position=source.position``). The frame of the position is that of the World
+        Coordinate System (WCS) associated with the data cube. Positions given in a
+        frame other than an RA and Dec frame (e.g.
+        :class:`~astropy.coordinates.Galactic`) are transformed to
+        :class:`~astropy.coordinates.ICRS`. Recommended frames are
+        :class:`~astropy.coordinates.GCRS`, :class:`~astropy.coordinates.ICRS`,
+        :class:`~astropy.coordinates.HCRS`, :class:`~astropy.coordinates.LSRK`,
+        :class:`~astropy.coordinates.LSRD` or :class:`~astropy.coordinates.LSR`.
 
     stokes_axis : bool, optional
         Whether the datacube should be initialized with a Stokes' axis.
-
-    coordinate_frame : ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame, \
-    optional
-        The coordinate frame of the World Coordinate System (WCS) associated with
-        the data cube. Recommended frames are :class:`~astropy.coordinates.GCRS`,
-        :class:`~astropy.coordinates.ICRS`, :class:`~astropy.coordinates.HCRS`,
-        :class:`~astropy.coordinates.LSRK`, :class:`~astropy.coordinates.LSRD` or
-        :class:`~astropy.coordinates.LSR`. The frame should be passed initialized, e.g.
-        ``ICRS()`` (not just ``ICRS``).
 
     specsys : str, optional
         The spectral reference frame (standard of rest) of the World Coordinate System
@@ -136,10 +138,8 @@ class DataCube(_Lockable):
             "px_size",
             "channel_width",
             "spectral_centre",
-            "ra",
-            "dec",
+            "position",
             "stokes_axis",
-            "coordinate_frame",
             "specsys",
             "cube_dtype",
         )
@@ -153,8 +153,7 @@ class DataCube(_Lockable):
     ]
     channel_width: U.Quantity[U.km / U.s] | U.Quantity[U.Hz]
     spectral_centre: U.Quantity[U.km / U.s]
-    ra: U.Quantity[U.deg]
-    dec: U.Quantity[U.deg]
+    position: SkyCoord
     _pad_ra: int
     _pad_dec: int
     _cube_data: (
@@ -167,14 +166,16 @@ class DataCube(_Lockable):
     n_px_dec: int
     n_channels: int
     stokes_axis: bool
-    coordinate_frame: "BaseRADecFrame"
     specsys: str
     cube_dtype: type
     _freq_channel_mode: bool
     _channel_edges: U.Quantity[U.Hz] | U.Quantity[U.m / U.s] | None
     _channel_mids: U.Quantity[U.Hz] | U.Quantity[U.m / U.s] | None
 
-    @deprecated_args({"n_px_x": "n_px_ra", "n_px_y": "n_px_dec"})
+    @deprecated_args(
+        {"n_px_x": "n_px_ra", "n_px_y": "n_px_dec", **_DATACUBE_POSITION_ARGS},
+        combine={"position": _position_from_deprecated_args},
+    )
     @U.quantity_input
     def __init__(
         self,
@@ -187,15 +188,15 @@ class DataCube(_Lockable):
         spectral_centre: U.Quantity[U.km / U.s] | U.Quantity[U.Hz] = 0.0
         * U.km
         * U.s**-1,
-        ra: U.Quantity[U.deg] = 0.0 * U.deg,
-        dec: U.Quantity[U.deg] = 0.0 * U.deg,
+        position: SkyCoord | None = None,
         stokes_axis: bool = False,
-        coordinate_frame: BaseRADecFrame | None = ICRS(),
         specsys: str = "icrs",
         cube_dtype: type = np.float64,
     ) -> None:
         self.stokes_axis = stokes_axis
-        self.coordinate_frame = coordinate_frame
+        if position is None:
+            position = SkyCoord(0.0 * U.deg, 0.0 * U.deg, frame=ICRS())
+        self.position = _validate_position(position)
         self.specsys = _validate_specsys(specsys)
         self._cube_data = None
         self.cube_dtype = cube_dtype
@@ -215,8 +216,6 @@ class DataCube(_Lockable):
             doppler_convention="radio",
             doppler_rest=HIfreq,
         ).to(channel_width.unit)
-        self.ra = ra
-        self.dec = dec
         self._pad_ra = 0
         self._pad_dec = 0
         self._channel_edges = None
@@ -224,6 +223,42 @@ class DataCube(_Lockable):
         self._wcs = None
 
         return
+
+    @property
+    def ra(self) -> U.Quantity[U.deg]:
+        """
+        Right ascension of the cube centroid.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        return U.Quantity(self.position.ra).to(U.deg)
+
+    @property
+    def dec(self) -> U.Quantity[U.deg]:
+        """
+        Declination of the cube centroid.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+        """
+        return U.Quantity(self.position.dec).to(U.deg)
+
+    @property
+    def coordinate_frame(self) -> BaseRADecFrame:
+        """
+        Coordinate frame of the World Coordinate System (WCS) of the data cube.
+
+        Returns
+        -------
+        ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
+            The frame (without data) of the cube position.
+        """
+        return self.position.frame.replicate_without_data()
 
     @property
     def datacube_shape(self) -> list[int]:
@@ -365,10 +400,8 @@ class DataCube(_Lockable):
             "px_size": None,
             "channel_width": None,
             "spectral_centre": None,
-            "ra": None,
-            "dec": None,
+            "position": None,
             "stokes_axis": None,
-            "coordinate_frame": None,
             "specsys": None,
         }
         for axis_type in input_wcs.get_axis_types():
@@ -390,14 +423,22 @@ class DataCube(_Lockable):
         unit_spec = U.Unit(input_wcs.world_axis_units[ax_spec], format="fits")
         ra_px_size = np.abs(input_wcs.wcs.cdelt[ax_ra]) * unit_ra
         init_args["n_px_ra"] = input_wcs.pixel_shape[ax_ra]
-        init_args["ra"] = centre_coords[ax_ra] * unit_ra
         dec_px_size = input_wcs.wcs.cdelt[ax_dec] * unit_dec
         init_args["n_px_dec"] = input_wcs.pixel_shape[ax_dec]
-        init_args["dec"] = centre_coords[ax_dec] * unit_dec
         init_args["channel_width"] = np.abs(input_wcs.wcs.cdelt[ax_spec]) * unit_spec
         init_args["n_channels"] = input_wcs.pixel_shape[ax_spec]
         init_args["spectral_centre"] = centre_coords[ax_spec] * unit_spec
-        init_args["coordinate_frame"] = wcs.utils.wcs_to_celestial_frame(input_wcs)
+        celestial_frame = wcs.utils.wcs_to_celestial_frame(input_wcs)
+        if not isinstance(celestial_frame, BaseRADecFrame):
+            raise ValueError(
+                "Martini requires an input WCS with RA and Dec axes, but its celestial "
+                f"frame is {type(celestial_frame).__name__}."
+            )
+        init_args["position"] = SkyCoord(
+            centre_coords[ax_ra] * unit_ra,
+            centre_coords[ax_dec] * unit_dec,
+            frame=celestial_frame,
+        )
         if specsys is not None:
             _validate_specsys(specsys)
             init_args["specsys"] = specsys
@@ -919,10 +960,8 @@ class DataCube(_Lockable):
             px_size=self.px_size,
             channel_width=self.channel_width,
             spectral_centre=self.spectral_centre,
-            ra=self.ra,
-            dec=self.dec,
+            position=self.position,
             stokes_axis=self.stokes_axis,
-            coordinate_frame=self.coordinate_frame,
             specsys=self.specsys,
             cube_dtype=self.cube_dtype,
         )
@@ -1055,10 +1094,10 @@ class DataCube(_Lockable):
                 px_size=px_size,
                 channel_width=channel_width,
                 spectral_centre=spectral_centre,
-                ra=ra,
-                dec=dec,
+                position=SkyCoord(
+                    ra, dec, frame=wcs.utils.wcs_to_celestial_frame(saved_wcs)
+                ),
                 stokes_axis=stokes_axis,
-                coordinate_frame=wcs.utils.wcs_to_celestial_frame(saved_wcs),
                 specsys=specsys,
                 cube_dtype=cube_dtype,
             )
@@ -1128,10 +1167,7 @@ class _GlobalProfileDataCube(DataCube):
             px_size=1 * U.deg,  # must be >0, ignored for insertion, needed for units
             channel_width=channel_width,
             spectral_centre=spectral_centre,
-            ra=0.0 * U.deg,
-            dec=0.0 * U.deg,
             stokes_axis=False,
-            coordinate_frame=ICRS(),
             specsys=specsys,
             cube_dtype=cube_dtype,
         )
