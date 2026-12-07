@@ -13,7 +13,7 @@ from martini.sph_kernels import (
     _GaussianKernel,
 )
 import astropy.units as U
-from astropy.coordinates import ICRS
+from astropy.coordinates import SkyCoord
 from astropy import constants as C
 from martini.mochi.mochi import AdaptiveCellGrid, CellGrid
 from martini.mochi.cell_grid import _distinct_nbytes
@@ -1027,8 +1027,7 @@ class TestAdaptiveCellGrid:
             n_channels=4,
             px_size=0.5 * U.deg,
             channel_width=4 * U.km / U.s,
-            ra=0 * U.deg,
-            dec=60 * U.deg,
+            position=SkyCoord(0 * U.deg, 60 * U.deg),
         )
         source = many_particle_source()
         grid = CellGrid(source, datacube, self.los_region, (self.n_px_los, 16, 16))
@@ -2521,9 +2520,7 @@ class TestMochi:
             channel_width=2 * U.km / U.s,
             px_size=15 * U.arcsec,
             spectral_centre=source.vsys,
-            ra=source.ra,
-            dec=source.dec,
-            coordinate_frame=ICRS(),
+            position=source.position,
             specsys="galactocentric",
         )
         m = self._make_mochi(source, datacube, spectral_model=spectral_model)
@@ -2634,7 +2631,7 @@ class TestMochi:
             T_g=(1.0e4 + np.arange(n)) * U.K,  # label particles to identify survivors
             hsm_g=np.ones(n) * 0.1 * U.kpc,
             mHI_g=mHI_g,
-            distance=3 * U.Mpc,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         m = Mochi(
             radiative_transfer=OpticallyThinRadiativeTransfer(),
@@ -2756,7 +2753,7 @@ class TestMochi:
             source=single_particle_source(
                 xyz_g=np.zeros((1, 3)) * U.kpc,
                 hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-                distance=distance,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             ),
             datacube=DataCube(**datacube_kwargs),
             beam=GaussianBeam(),
@@ -2802,7 +2799,7 @@ class TestMochi:
                 T_g=(1.0e4 + np.arange(n)) * U.K,  # label particles to identify them
                 hsm_g=np.ones(n) * 1.0e-3 * U.kpc,
                 mHI_g=np.ones(n) * 1.0e4 * U.Msun,
-                distance=distance,
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             ),
             datacube=DataCube(**datacube_kwargs),
             beam=GaussianBeam(),
@@ -2863,7 +2860,7 @@ class TestMochi:
                     * U.K,  # label particles to identify them
                     hsm_g=np.ones(n) * hsm * U.kpc,
                     mHI_g=np.ones(n) * 1.0e4 * U.Msun,
-                    distance=distance,
+                    position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
                     coordinate_axis=1,
                 ),
                 datacube=DataCube(
