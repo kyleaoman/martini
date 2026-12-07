@@ -15,9 +15,7 @@ from scipy.signal import fftconvolve
 import numpy as np
 import astropy.units as U
 from astropy.io import fits
-from astropy.time import Time
 from astropy.coordinates import Angle
-from astropy import __version__ as astropy_version
 from .__version__ import __version__ as martini_version
 import warnings
 from warnings import warn
@@ -48,6 +46,13 @@ from martini._util import (
     _plan_segments,
 )
 from martini._logging import _ProgressLogger
+from martini._writers import (
+    _cube_fits_header,
+    _beam_fits_header,
+    _cube_fits_data,
+    _beam_fits_data,
+    _write_idia,
+)
 from typing import TYPE_CHECKING, Callable, Concatenate, ParamSpec, Self, TypeVar
 
 if NUMBA_AVAILABLE:
@@ -1950,78 +1955,10 @@ class Martini(_BaseMartini):
             )
             step.end = f"Wrote FITS file {filename}"
 
-            wcs_header = self._datacube.wcs.to_header()
-            wcs_header.rename_keyword("WCSAXES", "NAXIS")
-
-            header = fits.Header()
-            header.append(("SIMPLE", "T"))
-            header.append(("BITPIX", 16))
-            header.append(("NAXIS", wcs_header["NAXIS"]))
-            header.append(("NAXIS1", self._datacube.n_px_ra))
-            header.append(("NAXIS2", self._datacube.n_px_dec))
-            header.append(("NAXIS3", self._datacube.n_channels))
-            if self._datacube.stokes_axis:
-                header.append(("NAXIS4", 1))
-            header.append(("EXTEND", "T"))
-            header.append(("CDELT1", wcs_header["CDELT1"]))
-            header.append(("CRPIX1", wcs_header["CRPIX1"]))
-            header.append(("CRVAL1", wcs_header["CRVAL1"]))
-            header.append(("CTYPE1", wcs_header["CTYPE1"]))
-            header.append(("CUNIT1", wcs_header["CUNIT1"]))
-            header.append(("CDELT2", wcs_header["CDELT2"]))
-            header.append(("CRPIX2", wcs_header["CRPIX2"]))
-            header.append(("CRVAL2", wcs_header["CRVAL2"]))
-            header.append(("CTYPE2", wcs_header["CTYPE2"]))
-            header.append(("CUNIT2", wcs_header["CUNIT2"]))
-            header.append(("CDELT3", wcs_header["CDELT3"]))
-            header.append(("CRPIX3", wcs_header["CRPIX3"]))
-            header.append(("CRVAL3", wcs_header["CRVAL3"]))
-            header.append(("CTYPE3", wcs_header["CTYPE3"]))
-            header.append(("CUNIT3", wcs_header["CUNIT3"]))
-            if self._datacube.stokes_axis:
-                header.append(("CDELT4", wcs_header["CDELT4"]))
-                header.append(("CRPIX4", wcs_header["CRPIX4"]))
-                header.append(("CRVAL4", wcs_header["CRVAL4"]))
-                header.append(("CTYPE4", wcs_header["CTYPE4"]))
-                header.append(("CUNIT4", "PAR"))
-            header.append(("EPOCH", 2000))
-            header.append(("INSTRUME", "MARTINI", martini_version))
-            header.append(("BSCALE", 1.0))
-            header.append(("BZERO", 0.0))
-            datacube_array_units = self._datacube.current_units
-            header.append(
-                (
-                    "DATAMAX",
-                    np.max(self._datacube._array.to_value(datacube_array_units)),
-                )
-            )
-            header.append(
-                (
-                    "DATAMIN",
-                    np.min(self._datacube._array.to_value(datacube_array_units)),
-                )
-            )
-            header.append(("ORIGIN", "astropy v" + astropy_version))
-            # long names break fits format, don't let the user set this
-            if len(obj_name) > 16:
-                warn("obj_name longer than 16 characters, truncating", RuntimeWarning)
-                obj_name = obj_name[:16]
-            header.append(("OBJECT", obj_name))
-            if self.beam is not None:
-                header.append(("BPA", self.beam.bpa.to_value(U.deg)))
-            header.append(("OBSERVER", "K. Oman"))
-            header.append(("BUNIT", datacube_array_units.to_string("fits")))
-            header.append(("DATE-OBS", Time.now().to_value("fits")))
-            header.append(("MJD-OBS", Time.now().to_value("mjd")))
-            if self.beam is not None:
-                header.append(("BMAJ", self.beam.bmaj.to_value(U.deg)))
-                header.append(("BMIN", self.beam.bmin.to_value(U.deg)))
-            header.append(("BTYPE", "Intensity"))
-            header.append(("SPECSYS", wcs_header["SPECSYS"]))
-            header.append(("RESTFRQ", wcs_header["RESTFRQ"]))
+            header = _cube_fits_header(self._datacube, self.beam, obj_name)
 
             # flip axes to write
-            data = self._datacube._array.to_value(datacube_array_units).T
+            data = _cube_fits_data(self._datacube)
             out_dtype = np.dtype(dtype) if dtype is not None else data.dtype
             if out_dtype.name not in _FITS_BITPIX:
                 # let astropy handle conversion
@@ -2082,65 +2019,14 @@ class Martini(_BaseMartini):
                 raise ValueError(
                     "Martini.write_beam_fits: Called with beam set to 'None'."
                 )
-            assert self.beam.kernel is not None
-
+            filename = str(filename)
             filename = filename if filename[-5:] == ".fits" else filename + ".fits"
             step.end = f"Wrote FITS file {filename}"
-
-            wcs_header = self._datacube.wcs.to_header()
-
-            beam_kernel_units = self.beam.kernel.unit
-            header = fits.Header()
-            header.append(("SIMPLE", "T"))
-            header.append(("BITPIX", 16))
-            header.append(("NAXIS", 3))
-            header.append(("NAXIS1", self.beam.kernel.shape[0]))
-            header.append(("NAXIS2", self.beam.kernel.shape[1]))
-            header.append(("NAXIS3", 1))
-            header.append(("EXTEND", "T"))
-            header.append(("BSCALE", 1.0))
-            header.append(("BZERO", 0.0))
-            # this is 1/arcsec^2, is this right?
-            header.append(("BUNIT", beam_kernel_units.to_string("fits")))
-            header.append(("CRPIX1", self.beam.kernel.shape[0] // 2 + 1))
-            header.append(("CDELT1", wcs_header["CDELT1"]))
-            header.append(("CRVAL1", wcs_header["CRVAL1"]))
-            header.append(("CTYPE1", wcs_header["CTYPE1"]))
-            header.append(("CUNIT1", wcs_header["CUNIT1"]))
-            header.append(("CRPIX2", self.beam.kernel.shape[1] // 2 + 1))
-            header.append(("CDELT2", wcs_header["CDELT2"]))
-            header.append(("CRVAL2", wcs_header["CRVAL2"]))
-            header.append(("CTYPE2", wcs_header["CTYPE2"]))
-            header.append(("CUNIT2", wcs_header["CUNIT2"]))
-            header.append(("CRPIX3", 1))
-            header.append(("CDELT3", wcs_header["CDELT3"]))
-            header.append(("CRVAL3", wcs_header["CRVAL3"]))
-            header.append(("CTYPE3", wcs_header["CTYPE3"]))
-            header.append(("CUNIT3", wcs_header["CUNIT3"]))
-            header.append(("SPECSYS", wcs_header["SPECSYS"]))
-            header.append(("BMAJ", self.beam.bmaj.to_value(U.deg)))
-            header.append(("BMIN", self.beam.bmin.to_value(U.deg)))
-            header.append(("BPA", self.beam.bpa.to_value(U.deg)))
-            header.append(("BTYPE", "beam    "))
-            header.append(("EPOCH", 2000))
-            header.append(("OBSERVER", "K. Oman"))
-            # long names break fits format
-            header.append(("OBJECT", "MOCKBEAM"))
-            header.append(("INSTRUME", "MARTINI", martini_version))
-            header.append(
-                ("DATAMAX", np.max(self.beam.kernel.to_value(beam_kernel_units)))
-            )
-            header.append(
-                ("DATAMIN", np.min(self.beam.kernel.to_value(beam_kernel_units)))
-            )
-            header.append(("ORIGIN", "astropy v" + astropy_version))
-
-            # flip axes to write
             hdu = fits.PrimaryHDU(
-                header=header,
-                data=self.beam.kernel.to_value(beam_kernel_units)[..., np.newaxis].T,
+                header=_beam_fits_header(self._datacube, self.beam),
+                data=_beam_fits_data(self.beam),
             )
-            hdu.writeto(filename, overwrite=True)
+            hdu.writeto(filename, overwrite=overwrite)
 
             return
 
@@ -2150,10 +2036,19 @@ class Martini(_BaseMartini):
         filename: str,
         overwrite: bool = True,
         memmap: bool = False,
-        compact: bool = False,
+        compact: bool = True,
+        obj_name: str = "MOCK",
     ) -> "h5py.File | None":
         """
-        Output the data cube and beam to a HDF5-format file.
+        Output the data cube to a HDF5-format file that can be opened with CARTA.
+
+        The file follows the IDIA schema used by the `CARTA <https://cartavis.org/>`_
+        image viewer (as written by its FITS converter
+        `fits2idia <https://github.com/CARTAvis/fits2idia>`_): the data cube is the
+        dataset ``0/DATA`` (single precision), with axes in the order of FITS data, e.g.
+        (channel, Dec, RA) or (Stokes, channel, Dec, RA). The FITS header cards of the
+        data cube (as written by :meth:`~martini.martini.Martini.write_fits`, without
+        comments) are attributes of the group ``0``.
 
         Requires the :mod:`h5py` package.
 
@@ -2171,9 +2066,19 @@ class Martini(_BaseMartini):
             of writing file to disk.
 
         compact : bool, optional
-            If ``True``, omit pixel coordinate arrays to save disk space. In this
-            case pixel coordinates can still be reconstructed from FITS-style
-            keywords stored in the FluxCube attributes.
+            If ``False``, also write the statistics (``0/Statistics``), mipmaps
+            (``0/MipMaps``) and the data cube with reversed axes (``0/SwizzledData``)
+            that ``fits2idia`` writes, for CARTA to use instead of computing them (this
+            makes the file more than twice as large). By default only the data cube and
+            its header are written.
+
+        obj_name : str, optional
+            Name to write in the ``OBJECT`` FITS header field (max 16 characters).
+
+        Returns
+        -------
+        ~h5py.File or None
+            The open file if ``memmap``, otherwise ``None``.
         """
         with (
             self._logger.step(
@@ -2185,173 +2090,31 @@ class Martini(_BaseMartini):
         ):
             import h5py
 
+            filename = str(filename)
             filename = filename if filename[-5:] == ".hdf5" else filename + ".hdf5"
             step.end = f"Wrote HDF5 file {filename}"
 
-            wcs_header = self._datacube.wcs.to_header()
+            data = _cube_fits_data(self._datacube)
+            # the header of the data cube as written to a single precision FITS file:
+            header = fits.PrimaryHDU(
+                header=_cube_fits_header(self._datacube, self.beam, obj_name),
+                data=data,
+            ).header.copy()
+            header["BITPIX"] = _FITS_BITPIX["float32"]
 
             mode = "w" if overwrite else "x"
             driver = "core" if memmap else None
             h5_kwargs = {"backing_store": False} if memmap else {}
             f = h5py.File(filename, mode, driver=driver, **h5_kwargs)
-            datacube_array_units = self._datacube.current_units
-            f["FluxCube"] = self._datacube._array.to_value(
-                datacube_array_units
-            ).squeeze()
-            c = f["FluxCube"]
-            origin = 0  # index from 0 like numpy, not from 1
-            if not compact:
-                # voxel centre coordinates:
-                xgrid, ygrid, vgrid = np.meshgrid(
-                    np.arange(self._datacube.datacube_shape[0]),
-                    np.arange(self._datacube.datacube_shape[1]),
-                    np.arange(self._datacube.datacube_shape[2]),
-                    indexing="ij",
-                )
-                cgrid = (
-                    np.vstack(
-                        (
-                            xgrid.flatten(),
-                            ygrid.flatten(),
-                            vgrid.flatten(),
-                            np.zeros(vgrid.shape).flatten(),
-                        )
-                    ).T
-                    if self._datacube.stokes_axis
-                    else np.vstack(
-                        (
-                            xgrid.flatten(),
-                            ygrid.flatten(),
-                            vgrid.flatten(),
-                        )
-                    ).T
-                )
-                wgrid = self._datacube.wcs.all_pix2world(cgrid, origin)
-                grid_shape = self._datacube.datacube_shape[:3]
-                ragrid = wgrid[:, 0].reshape(grid_shape)
-                decgrid = wgrid[:, 1].reshape(grid_shape)
-                chgrid = wgrid[:, 2].reshape(grid_shape)
-                f["RA"] = ragrid
-                f["RA"].attrs["Unit"] = wcs_header["CUNIT1"]
-                f["Dec"] = decgrid
-                f["Dec"].attrs["Unit"] = wcs_header["CUNIT2"]
-                f["channel_mids"] = chgrid
-                f["channel_mids"].attrs["Unit"] = wcs_header["CUNIT3"]
-                # voxel vertex coordinates (for e.g. pyplot.pcolormesh):
-                xgrid_vertices, ygrid_vertices, vgrid_vertices = np.meshgrid(
-                    np.arange(self._datacube.datacube_shape[0] + 1) - 0.5,
-                    np.arange(self._datacube.datacube_shape[1] + 1) - 0.5,
-                    np.arange(self._datacube.datacube_shape[2] + 1) - 0.5,
-                    indexing="ij",
-                )
-                cgrid_vertices = (
-                    np.vstack(
-                        (
-                            xgrid_vertices.flatten(),
-                            ygrid_vertices.flatten(),
-                            vgrid_vertices.flatten(),
-                            np.zeros(vgrid_vertices.shape).flatten(),
-                        )
-                    ).T
-                    if self._datacube.stokes_axis
-                    else np.vstack(
-                        (
-                            xgrid_vertices.flatten(),
-                            ygrid_vertices.flatten(),
-                            vgrid_vertices.flatten(),
-                        )
-                    ).T
-                )
-                wgrid_vertices = self._datacube.wcs.all_pix2world(
-                    cgrid_vertices, origin
-                )
-                vertices_grid_shape = [
-                    shape_i + 1 for shape_i in self._datacube.datacube_shape[:3]
-                ]
-                ragrid_vertices = wgrid_vertices[:, 0].reshape(vertices_grid_shape)
-                decgrid_vertices = wgrid_vertices[:, 1].reshape(vertices_grid_shape)
-                chgrid_vertices = wgrid_vertices[:, 2].reshape(vertices_grid_shape)
-                f["RA_vertices"] = ragrid_vertices
-                f["RA_vertices"].attrs["Unit"] = wcs_header["CUNIT1"]
-                f["Dec_vertices"] = decgrid_vertices
-                f["Dec_vertices"].attrs["Unit"] = wcs_header["CUNIT2"]
-                f["channel_vertices"] = chgrid_vertices
-                f["channel_vertices"].attrs["Unit"] = wcs_header["CUNIT3"]
-                # channels:
-                for dataset_name in (
-                    "velocity_channel_mids",
-                    "velocity_channel_edges",
-                    "frequency_channel_mids",
-                    "frequency_channel_edges",
-                ):
-                    f[dataset_name] = getattr(self._datacube, dataset_name)
-                    f[dataset_name].attrs["Unit"] = str(
-                        getattr(self._datacube, dataset_name).unit
-                    )
-            c.attrs["AxisOrder"] = "(RA,Dec,Channels)"
-            c.attrs["FluxCubeUnit"] = str(self._datacube.current_units)
-            c.attrs["deltaRA_in_RAUnit"] = wcs_header["CDELT1"]
-            c.attrs["RA0_in_px"] = wcs_header["CRPIX1"] - 1
-            c.attrs["RA0_in_RAUnit"] = wcs_header["CRVAL1"]
-            c.attrs["RAUnit"] = wcs_header["CUNIT1"]
-            c.attrs["RAProjType"] = wcs_header["CTYPE1"]
-            c.attrs["deltaDec_in_DecUnit"] = wcs_header["CDELT2"]
-            c.attrs["Dec0_in_px"] = wcs_header["CRPIX2"] - 1
-            c.attrs["Dec0_in_DecUnit"] = wcs_header["CRVAL2"]
-            c.attrs["DecUnit"] = wcs_header["CUNIT2"]
-            c.attrs["DecProjType"] = wcs_header["CTYPE2"]
-            c.attrs["deltaV_in_VUnit"] = wcs_header["CDELT3"]
-            c.attrs["V0_in_px"] = wcs_header["CRPIX3"] - 1
-            c.attrs["V0_in_VUnit"] = wcs_header["CRVAL3"]
-            c.attrs["VUnit"] = wcs_header["CUNIT3"]
-            c.attrs["VProjType"] = wcs_header["CTYPE3"]
-            c.attrs["SpecSys"] = wcs_header["SPECSYS"]
-            if self.beam is not None:
-                c.attrs["BeamPA"] = self.beam.bpa.to_value(U.deg)
-                c.attrs["BeamMajor_in_deg"] = self.beam.bmaj.to_value(U.deg)
-                c.attrs["BeamMinor_in_deg"] = self.beam.bmin.to_value(U.deg)
-            c.attrs["DateCreated"] = str(Time.now())
-            c.attrs["MartiniVersion"] = martini_version
-            c.attrs["AstropyVersion"] = astropy_version
-            if self.beam is not None:
-                if self.beam.kernel is None:
-                    raise ValueError(
-                        "Martini.write_hdf5: Called with beam present but beam kernel"
-                        " uninitialized."
-                    )
-                beam_kernel_units = self.beam.kernel.unit
-                f["Beam"] = self.beam.kernel.to_value(beam_kernel_units)[
-                    ..., np.newaxis
-                ]
-                b = f["Beam"]
-                b.attrs["BeamUnit"] = self.beam.kernel.unit.to_string("fits")
-                b.attrs["deltaRA_in_RAUnit"] = wcs_header["CDELT1"]
-                b.attrs["RA0_in_px"] = self.beam.kernel.shape[0] // 2
-                b.attrs["RA0_in_RAUnit"] = wcs_header["CRVAL1"]
-                b.attrs["RAUnit"] = wcs_header["CUNIT1"]
-                b.attrs["RAProjType"] = wcs_header["CTYPE1"]
-                b.attrs["deltaDec_in_DecUnit"] = wcs_header["CDELT2"]
-                b.attrs["Dec0_in_px"] = self.beam.kernel.shape[1] // 2
-                b.attrs["Dec0_in_DecUnit"] = wcs_header["CRVAL2"]
-                b.attrs["DecUnit"] = wcs_header["CUNIT2"]
-                b.attrs["DecProjType"] = wcs_header["CTYPE2"]
-                b.attrs["deltaV_in_VUnit"] = wcs_header["CDELT3"]
-                b.attrs["V0_in_px"] = 0
-                b.attrs["V0_in_VUnit"] = wcs_header["CRVAL3"]
-                b.attrs["VUnit"] = wcs_header["CUNIT3"]
-                b.attrs["VProjType"] = wcs_header["CTYPE3"]
-                b.attrs["BeamPA"] = self.beam.bpa.to_value(U.deg)
-                b.attrs["BeamMajor_in_deg"] = self.beam.bmaj.to_value(U.deg)
-                b.attrs["BeamMinor_in_deg"] = self.beam.bmin.to_value(U.deg)
-                b.attrs["DateCreated"] = str(Time.now())
-                b.attrs["MartiniVersion"] = martini_version
-                b.attrs["AstropyVersion"] = astropy_version
-
+            try:
+                _write_idia(f, header, data, precompute=not compact)
+            except BaseException:
+                f.close()
+                raise
             if memmap:
                 return f
-            else:
-                f.close()
-                return None
+            f.close()
+            return None
 
 
 class GlobalProfile(_BaseMartini):

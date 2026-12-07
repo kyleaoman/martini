@@ -6,7 +6,6 @@ import warnings
 import contextlib
 import pytest
 import numpy as np
-import h5py
 from requests.exceptions import HTTPError
 from scipy.spatial.transform import Rotation
 from astropy import units as U
@@ -1522,7 +1521,7 @@ class TestSimbaSource:
 class TestTNGSource:
     """Test the functionality of the TNG-specific source module."""
 
-    def test_local_cutout(self, tmp_path):
+    def test_local_cutout(self, tmp_path, h5py):
         """
         Check a TNGSource made from a local cutout (no download needed).
 
@@ -1628,7 +1627,7 @@ class TestTNGSource:
                     os.remove(file_to_cleanup)
 
     @pytest.mark.slow
-    def test_TNGSource_with_minisnap(self, tmp_path_factory):
+    def test_TNGSource_with_minisnap(self, tmp_path_factory, h5py):
         """Test that we can initialize a TNGSource from a mini snapshot."""
         import os
         from martini.sources.tng_source import cutout_file

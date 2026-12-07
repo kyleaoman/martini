@@ -293,8 +293,10 @@ All done!
 Your mock observation is now complete! You probably want to write the output to a file -
 use :meth:`~martini.martini.Martini.write_fits` or
 :meth:`~martini.martini.Martini.write_hdf5` according to your preferred output format. If
-you want to save a beam image you can use :meth:`~martini.martini.Martini.write_beam_fits`
-(the beam image is included automatically in hdf5-format output).
+you want to save a beam image you can use
+:meth:`~martini.martini.Martini.write_beam_fits`. The hdf5-format output can be opened
+with the `CARTA <https://cartavis.org/>`_ image viewer, see
+:doc:`HDF5 output </hdf5_output_tips/index>`.
 
 Extra utilities
 +++++++++++++++

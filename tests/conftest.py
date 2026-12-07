@@ -4,6 +4,7 @@ import contextlib
 import functools
 import os
 from collections.abc import Callable, Generator
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,6 +13,7 @@ from scipy.spatial.transform import Rotation
 from pytest import FixtureRequest
 from astropy import units as U
 from astropy import wcs
+from astropy.io import fits
 from astropy.coordinates import ICRS, SkyCoord
 
 from martini.martini import Martini, GlobalProfile, _BaseMartini
@@ -768,6 +770,30 @@ def dc_random(request: FixtureRequest) -> Generator[DataCube, None, None]:
     yield _random_datacube(stokes_axis=stokes_axis, freq_channels=freq_channels)
 
 
+@pytest.fixture(scope="function")
+def nonfinite_cube(dc_random: DataCube) -> Generator[np.ndarray, None, None]:
+    """
+    Provide the data of a random data cube with some non-finite values.
+
+    Parameters
+    ----------
+    dc_random : ~martini.datacube.DataCube
+        The random data cube (the ``dc_random`` fixture).
+
+    Yields
+    ------
+    ~numpy.ndarray
+        The data (float64), in the axis order of FITS data, with 10% NaN values and one
+        infinite value.
+    """
+    data = dc_random._array.value.T.copy()
+    rng = np.random.default_rng(0)
+    flat = data.reshape(-1)
+    flat[rng.choice(flat.size, size=flat.size // 10, replace=False)] = np.nan
+    flat[0] = np.inf
+    yield data
+
+
 @pytest.fixture(
     scope="function",
     params=[
@@ -1318,3 +1344,82 @@ def frequency_channels() -> Generator[
         The function, see :func:`_frequency_channels`.
     """
     yield _frequency_channels
+
+
+def _idia_to_hdulist(filename: str) -> fits.HDUList:
+    """
+    Read an HDF5 file in the IDIA schema (used by CARTA) into a FITS HDU list.
+
+    Written independently of :mod:`martini._writers` (from the IDIA schema, as written by
+    ``fits2idia`` and read by CARTA) to check that writing IDIA files is reversible: the
+    attributes of the group ``0`` are the FITS header cards (in order, after the schema
+    attributes) and the dataset ``0/DATA`` is the image.
+
+    Parameters
+    ----------
+    filename : str
+        The IDIA file.
+
+    Returns
+    -------
+    ~astropy.io.fits.HDUList
+        The HDU list, with the image as the primary HDU.
+    """
+    import h5py
+
+    schema_keys = ("SCHEMA_VERSION", "HDF5_CONVERTER", "HDF5_CONVERTER_VERSION")
+    with h5py.File(filename, "r") as f:
+        group = f["0"]
+        assert list(group.attrs.keys())[:3] == list(schema_keys)
+        header = fits.Header()
+        for key, value in group.attrs.items():
+            if key in schema_keys:
+                continue
+            if isinstance(value, bytes):
+                value = value.decode("ascii")
+            elif isinstance(value, np.uint8):  # FITS logical
+                value = bool(value)
+            elif isinstance(value, np.generic):
+                value = value.item()
+            header.append((key, value))
+        data = group["DATA"][()]
+    return fits.HDUList([fits.PrimaryHDU(data=data, header=header)])
+
+
+@pytest.fixture(scope="session")
+def h5py() -> Generator[ModuleType, None, None]:
+    """
+    Provide the :mod:`h5py` module, an optional dependency.
+
+    Skips the test if :mod:`h5py` is not available.
+
+    Yields
+    ------
+    module
+        The :mod:`h5py` module.
+    """
+    yield pytest.importorskip(
+        "h5py", reason="h5py (optional dependency) not available."
+    )
+
+
+@pytest.fixture(scope="session")
+def idia_to_hdulist(
+    h5py: ModuleType,
+) -> Generator[Callable[[str], fits.HDUList], None, None]:
+    """
+    Provide a function reading an IDIA (HDF5) file into a FITS HDU list.
+
+    Skips the test if :mod:`h5py` is not available.
+
+    Parameters
+    ----------
+    h5py : module
+        The :mod:`h5py` module (the ``h5py`` fixture).
+
+    Yields
+    ------
+    ~collections.abc.Callable
+        The function, see :func:`_idia_to_hdulist`.
+    """
+    yield _idia_to_hdulist

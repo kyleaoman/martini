@@ -322,9 +322,8 @@ class TestDataCube:
         check_wcs_match(changed.wcs, unchanged.wcs)
 
     @pytest.mark.parametrize("with_pad", (False, True))
-    def test_save_and_load_state(self, dc_random, with_pad, tmp_path_factory):
+    def test_save_and_load_state(self, dc_random, with_pad, tmp_path_factory, h5py):
         """Check that we can recover a datacube from a save file."""
-        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
         if with_pad:
             dc_random.add_pad((3, 3))
         filename = str(tmp_path_factory.mktemp("savestate") / "savestate.hdf5")
@@ -359,9 +358,8 @@ class TestDataCube:
         check_wcs_match(dc_random.wcs, loaded.wcs)
         _check_init_options_match(dc_random, loaded)
 
-    def test_save_and_load_state_preserves_init_options(self, tmp_path):
+    def test_save_and_load_state_preserves_init_options(self, tmp_path, h5py):
         """Check that a reloaded datacube keeps its frame, specsys and dtype."""
-        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
         dc = _random_datacube(**_INIT_OPTIONS)
         dc.add_pad((3, 3))
         filename = str(tmp_path / "savestate.hdf5")
