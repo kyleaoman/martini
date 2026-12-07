@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 from pytest import FixtureRequest
 from astropy import units as U
 from astropy import wcs
@@ -868,6 +869,31 @@ def adaptive_kernel_test_datacube() -> Generator[DataCube, None, None]:
     )
     dc._allocate_cube()
     yield dc
+
+
+@pytest.fixture(scope="function")
+def placed_source() -> Generator[SPHSource, None, None]:
+    """
+    Create a source placed with a 3D peculiar velocity, and rotated.
+
+    Yields
+    ------
+    ~martini.sources.sph_source.SPHSource
+        The :class:`~martini.sources.sph_source.SPHSource` instance.
+    """
+    particles = {k: v for k, v in _MANY_PARTICLES.items() if k != "position"}
+    yield SPHSource(
+        **particles,
+        position=SkyCoord(
+            30 * U.deg,
+            -20 * U.deg,
+            distance=5 * U.Mpc,
+            pm_ra_cosdec=0.01 * U.mas / U.yr,
+            pm_dec=-0.005 * U.mas / U.yr,
+            radial_velocity=80 * U.km / U.s,
+        ),
+        rotation=Rotation.from_euler("xyz", [10, 20, 30], degrees=True),
+    )
 
 
 @pytest.fixture(scope="function")

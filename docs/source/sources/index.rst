@@ -271,6 +271,47 @@ relative to the RA and Dec axes of the frame used to place it.
 .. _Other frames: https://docs.astropy.org/en/stable/
                   coordinates/#module-astropy.coordinates.builtin_frames
 
+Particles already in a sky frame
+++++++++++++++++++++++++++++++++
+
+In some simulations the (probably Cartesian) coordinates of the particles are already tied
+to a known reference frame, such as :class:`~astropy.coordinates.Galactocentric` or
+:class:`~astropy.coordinates.Supergalactic`. Such particles can be used to create a source
+with :meth:`~martini.sources.sph_source.SPHSource.from_coordinates_in_frame`,
+given their coordinates as an :class:`~astropy.coordinates.SkyCoord` (in any sufficiently
+specified frame and representation) and a reference ``position`` for the source (for
+example from a halo catalogue, usually in the same frame). For example if the simulation
+stores Galactocentric coordinates of e.g. a Milky Way satellite galaxy in a Cartesian
+representation as ``(x, y, z)`` and ``(vx, vy, vz)``, and the halo catalogue records a
+position for the source ``(x0, y0, z0)`` and ``(vx0, vy0, vz0)``, then the source can be
+set up like this:
+
+.. code-block:: python
+
+    import astropy.units as U
+    from astropy.coordinates import SkyCoord, Galactocentric
+    from martini.sources import SPHSource
+
+    coordinates = SkyCoord(
+        x=x, y=y, z=z, v_x=vx, v_y=vy, v_z=vz, frame=Galactocentric()
+    )
+    position = SkyCoord(
+        x=x0, y=y0, z=z0, v_x=vx0, v_y=vy0, v_z=vz0, frame=Galactocentric()
+    )
+    source = SPHSource.from_coordinates_in_frame(
+        coordinates, position=position, mHI_g=mHI_g, T_g=T_g, hsm_g=hsm_g
+    )
+
+Internally, the particles are transformed to the :class:`~astropy.coordinates.ICRS` frame
+(unless they are already in a frame with RA and Dec), including their velocities, so that
+for example :class:`~astropy.coordinates.Galactocentric` velocities then include the
+motion of the Sun. The velocities should be peculiar velocities: as for any source,
+:mod:`martini` adds the Hubble flow to each particle along its line of sight. The
+``position`` does not move the particles, it sets the reference centre of the source on
+the sky, its distance and its systemic velocity (``vsys``). This simply facilitates
+centering a :class:`~martini.datacube.DataCube` on the source with
+``DataCube(..., position=source.position, spectral_centre=source.vsys)``, for instance.
+
 Manipulating a source before making a mock
 ------------------------------------------
 
