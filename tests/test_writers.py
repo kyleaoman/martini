@@ -1,0 +1,230 @@
+"""Tests of the helpers writing output files."""
+
+import pytest
+import numpy as np
+from astropy.io import fits
+from martini._writers import _write_idia, _idia_mipmap_levels
+
+
+class TestIDIAWriter:
+    """Test writing images to IDIA (HDF5) files."""
+
+    def test_attributes(self, h5py, tmp_path, idia_to_hdulist):
+        """Check the types and order of the header attributes, and dropped cards."""
+        header = fits.Header()
+        header.append(("SIMPLE", True))
+        header.append(("BITPIX", -32))
+        header.append(("NAXIS", 2))
+        header.append(("NAXIS1", 3))
+        header.append(("NAXIS2", 2))
+        header.append(("FLAG", False, "a boolean"))
+        header.append(("COUNT", 7, "an integer"))
+        header.append(("VALUE", 1.5e-3, "a float"))
+        header.append(("NAME", "a string", "a string"))
+        header.append(("EMPTY", ""))
+        header.add_comment("A comment.")
+        header.add_history("A history.")
+        data = np.arange(6.0).reshape((2, 3))
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, header, data)
+        with h5py.File(tmp_path / "test.hdf5", "r") as f:
+            attrs = f["0"].attrs
+            assert list(attrs.keys()) == [
+                "SCHEMA_VERSION",
+                "HDF5_CONVERTER",
+                "HDF5_CONVERTER_VERSION",
+                "SIMPLE",
+                "BITPIX",
+                "NAXIS",
+                "NAXIS1",
+                "NAXIS2",
+                "FLAG",
+                "COUNT",
+                "VALUE",
+                "NAME",
+                "EMPTY",
+            ]
+            assert attrs["SCHEMA_VERSION"] == b"0.3"
+            assert attrs["HDF5_CONVERTER"] == b"martini"
+            for key, dtype in (
+                ("SIMPLE", np.uint8),  # read as a FITS logical by CARTA
+                ("FLAG", np.uint8),
+                ("COUNT", np.int64),
+                ("VALUE", np.float64),
+            ):
+                assert attrs[key].dtype == dtype
+            for key in ("NAME", "EMPTY", "SCHEMA_VERSION"):
+                # fixed-length (not variable-length) strings:
+                assert not attrs.get_id(key).get_type().is_variable_str()
+            assert f["0/DATA"].dtype == np.dtype("<f4")
+        with idia_to_hdulist(str(tmp_path / "test.hdf5")) as hdul:
+            result = hdul[0].header
+            for key in ("FLAG", "COUNT", "VALUE", "NAME", "EMPTY"):
+                assert result[key] == header[key]
+                assert type(result[key]) is type(header[key])
+            assert "COMMENT" not in result
+            assert "HISTORY" not in result
+            assert np.array_equal(hdul[0].data, data.astype(np.float32))
+
+    def test_transposed_data(self, h5py, tmp_path):
+        """Check that non-contiguous (transposed) data are written correctly."""
+        data = np.arange(24.0).reshape((2, 3, 4)).T
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), data)
+            assert np.array_equal(f["0/DATA"][()], data.astype(np.float32))
+
+    @pytest.mark.parametrize(
+        "shape, chunks",
+        (((2, 511, 600), None), ((2, 512, 600), (1, 512, 512))),
+    )
+    def test_chunks(self, h5py, tmp_path, shape, chunks):
+        """Check that image planes are chunked only if large enough."""
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), np.zeros(shape))
+            assert f["0/DATA"].chunks == chunks
+
+    def test_minimal(self, h5py, tmp_path):
+        """Check that only the data are written by default."""
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), np.zeros((3, 4, 5)))
+            assert list(f.keys()) == ["0"]
+            assert list(f["0"].keys()) == ["DATA"]
+
+    def test_statistics(self, h5py, tmp_path, nonfinite_cube):
+        """Check the precomputed statistics against numpy."""
+        data = nonfinite_cube
+        shape = data.shape
+        planes = data.astype(np.float32).reshape((-1,) + shape[-2:])
+        nbins = int(np.sqrt(shape[-1] * shape[-2]))
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), data, precompute=True)
+            stats = f["0/Statistics"]
+            assert set(stats.keys()) == {"XY", "XYZ", "Z"}
+            # per image plane:
+            xy_shape = shape[:-2]
+            for name, expected in (
+                (
+                    "MIN",
+                    [np.nanmin(np.where(np.isfinite(p), p, np.nan)) for p in planes],
+                ),
+                (
+                    "MAX",
+                    [np.nanmax(np.where(np.isfinite(p), p, np.nan)) for p in planes],
+                ),
+                ("SUM", [np.sum(p[np.isfinite(p)], dtype=np.float64) for p in planes]),
+                (
+                    "SUM_SQ",
+                    [np.sum(p[np.isfinite(p)].astype(np.float64) ** 2) for p in planes],
+                ),
+                ("NAN_COUNT", [np.sum(~np.isfinite(p)) for p in planes]),
+            ):
+                assert stats[f"XY/{name}"].shape == xy_shape
+                assert np.allclose(stats[f"XY/{name}"][()].ravel(), expected, rtol=1e-6)
+            assert stats["XY/HISTOGRAM"].shape == xy_shape + (nbins,)
+            for p, histogram in zip(
+                planes, stats["XY/HISTOGRAM"][()].reshape((-1, nbins))
+            ):
+                finite = p[np.isfinite(p)]
+                expected, _ = np.histogram(
+                    finite, bins=nbins, range=(finite.min(), finite.max())
+                )
+                assert histogram.sum() == finite.size
+                # (bin edges may differ by rounding from numpy's)
+                assert np.abs(histogram - expected).sum() <= 2
+            # per cube:
+            cube = data.astype(np.float32)
+            finite = cube[np.isfinite(cube)]
+            assert stats["XYZ/MIN"].shape == shape[:-3]
+            assert np.allclose(stats["XYZ/MIN"][()], finite.min())
+            assert np.allclose(stats["XYZ/MAX"][()], finite.max())
+            assert np.allclose(
+                stats["XYZ/SUM"][()], finite.sum(dtype=np.float64), rtol=1e-6
+            )
+            assert stats["XYZ/NAN_COUNT"][()].sum() == np.sum(~np.isfinite(cube))
+            assert stats["XYZ/HISTOGRAM"][()].sum() == finite.size
+            # per spectrum:
+            spectra = np.where(np.isfinite(cube), cube, np.nan)
+            assert stats["Z/MIN"].shape == shape[:-3] + shape[-2:]
+            assert np.allclose(
+                stats["Z/MIN"][()], np.nanmin(spectra, axis=-3), equal_nan=True
+            )
+            assert np.allclose(
+                stats["Z/SUM"][()], np.nansum(spectra, axis=-3), rtol=1e-5
+            )
+            assert np.array_equal(
+                stats["Z/NAN_COUNT"][()], np.sum(~np.isfinite(cube), axis=-3)
+            )
+            assert "HISTOGRAM" not in stats["Z"]
+
+    def test_single_channel(self, h5py, tmp_path, nonfinite_cube):
+        """Check that a single channel has only per plane statistics, no swizzled data."""
+        single_channel = nonfinite_cube[..., :1, :, :]
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), single_channel, precompute=True)
+            assert set(f["0/Statistics"].keys()) == {"XY"}
+            assert "SwizzledData" not in f["0"]
+
+    @pytest.mark.parametrize(
+        "size, expected",
+        (
+            ((512, 512), [(2, 256, 256), (4, 128, 128)]),
+            ((128, 100), []),
+            ((129, 100), [(2, 65, 50)]),
+            ((300, 20), [(2, 150, 10), (4, 75, 5)]),
+        ),
+    )
+    def test_mipmap_levels(self, size, expected):
+        """Check the mipmap levels (as fits2idia makes them)."""
+        assert _idia_mipmap_levels(*size) == expected
+
+    def test_mipmaps(self, h5py, tmp_path, default_datacube):
+        """Check the mipmaps are block means of finite values."""
+        # large enough to have mipmaps, with partial blocks at the edges:
+        datacube = default_datacube(n_px_ra=259, n_px_dec=300, n_channels=2)
+        datacube._array[...] = (
+            np.random.default_rng(0).random(datacube._array.shape)
+            * datacube._array.unit
+        )
+        data = datacube._array.value.T.copy()
+        data[0, 0, 0] = np.inf
+        data[0, :8, :8] = np.nan  # an all-NaN block in the coarsest mipmap
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), data, precompute=True)
+            mipmaps = f["0/MipMaps/DATA"]
+            assert set(mipmaps.keys()) == {"DATA_XY_2", "DATA_XY_4"}
+            for factor in (2, 4):
+                mipmap = mipmaps[f"DATA_XY_{factor}"][()]
+                assert mipmap.shape == (
+                    2,
+                    int(np.ceil(300 / factor)),
+                    int(np.ceil(259 / factor)),
+                )
+                cube = data.astype(np.float32)
+                for i, j in ((0, 0), (10, 20), (-1, -1)):  # incl. a partial block
+                    ii = i % mipmap.shape[1]
+                    jj = j % mipmap.shape[2]
+                    block = cube[
+                        1,
+                        ii * factor : (ii + 1) * factor,
+                        jj * factor : (jj + 1) * factor,
+                    ]
+                    assert np.isclose(
+                        mipmap[1, ii, jj], np.mean(block[np.isfinite(block)])
+                    )
+            assert np.isnan(mipmaps["DATA_XY_4"][0, 0, 0])
+
+    def test_swizzled(self, h5py, tmp_path, nonfinite_cube):
+        """Check the data with reversed axes."""
+        data = nonfinite_cube
+        shape = data.shape
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), data, precompute=True)
+            name = "ZYXW" if len(shape) == 4 else "ZYX"
+            swizzled = f[f"0/SwizzledData/{name}"][()]
+            axes = (0, 3, 2, 1) if len(shape) == 4 else (2, 1, 0)
+            assert np.array_equal(
+                swizzled, np.transpose(data.astype(np.float32), axes), equal_nan=True
+            )
+            assert np.array_equal(
+                f[f"0/PermutedData/{name}"][()], swizzled, equal_nan=True
+            )

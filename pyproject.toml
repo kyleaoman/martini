@@ -32,7 +32,7 @@ dependencies = [
 parallel = ["numba"]
 hdf5_output = ["h5py"]
 plotting = ["matplotlib"]
-optional = ["astromartini[parallel,h5py,matplotlib]"]
+optional = ["astromartini[parallel,hdf5_output,plotting]"]
 colibresource = [
     "swiftgalaxy",
 ]

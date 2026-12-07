@@ -39,7 +39,7 @@ from scipy.signal import fftconvolve
 from scipy.spatial.transform import Rotation
 
 
-def check_mass_accuracy(m, out_mode, out_dir):
+def check_mass_accuracy(m, out_mode, out_dir, idia_to_hdulist=None):
     """
     Check that mass in cube matches input mass by better than 1%.
 
@@ -53,12 +53,11 @@ def check_mass_accuracy(m, out_mode, out_dir):
 
     out_dir : ~pathlib.Path
         Directory to write the output file to.
-    """
-    if out_mode == "hdf5":
-        h5py = pytest.importorskip(
-            "h5py", reason="h5py (optional dependency) not available"
-        )
 
+    idia_to_hdulist : ~collections.abc.Callable, optional
+        Reads an IDIA file into a FITS HDU list (the ``idia_to_hdulist`` fixture),
+        required if ``out_mode`` is ``"hdf5"``.
+    """
     # flux in channels
     F = (m.datacube._array * m.datacube.px_size**2).sum((0, 1)).squeeze()  # Jy
 
@@ -112,104 +111,57 @@ def check_mass_accuracy(m, out_mode, out_dir):
     if out_mode == "fits":
         filename = str(out_dir / "cube.fits")
         m.write_fits(filename)
-        with fits.open(filename) as f:
-            # distance
-            D = m.source.distance
-
-            # radiant intensity
-            fits_wcs = wcs.WCS(f[0].header)
-            Irad = U.Quantity(
-                f[0].data.T.sum((0, 1)).squeeze(), unit=f[0].header["BUNIT"]
-            )
-
-            A = (
-                np.pi
-                * (f[0].header["BMAJ"] * U.deg)
-                * (f[0].header["BMIN"] * U.deg)
-                / 4
-                / np.log(2)
-                / U.beam
-            )
-            px_area = U.Quantity(
-                np.abs(f[0].header["CDELT1"]), unit=f[0].header["CUNIT1"]
-            ) * U.Quantity(np.abs(f[0].header["CDELT2"]), unit=f[0].header["CUNIT2"])
-
-            # flux
-            F = (Irad / A).to(U.Jy / U.arcsec**2) * px_area
-
-            channel_edges = fits_wcs.sub(("spectral",)).all_pix2world(
-                np.arange(fits_wcs.sub(("spectral",)).pixel_shape[0] + 1) - 0.5,
-                0,
-            ) * U.Unit(fits_wcs.wcs.cunit[fits_wcs.wcs.spec], format="fits")
-            dv = np.abs(
-                np.diff(
-                    channel_edges.squeeze().to(
-                        U.km / U.s, equivalencies=U.doppler_radio(HIfreq)
-                    )
-                )
-            )
-
-            # HI mass
-            MHI = np.sum(
-                2.36e5
-                * U.Msun
-                * D.to_value(U.Mpc) ** 2
-                * F.to_value(U.Jy)
-                * dv.to_value(U.km / U.s)
-            ).to(U.Msun)
-
-        # demand accuracy within 1% in output fits file
-        assert U.isclose(MHI, m.source.mHI_g.sum(), rtol=1e-2)
-
-    if out_mode == "hdf5":
+        f = fits.open(filename)
+    else:
         filename = str(out_dir / "cube.hdf5")
         m.write_hdf5(filename)
-        with h5py.File(filename, "r") as f:
-            # distance
-            D = m.source.distance
+        f = idia_to_hdulist(filename)  # the data cube is the primary HDU
+    with f:
+        # distance
+        D = m.source.distance
 
-            # radiant intensity
-            Irad = U.Quantity(
-                f["FluxCube"][()].sum((0, 1)).squeeze(),
-                unit=f["FluxCube"].attrs["FluxCubeUnit"],
-            )
+        # radiant intensity
+        fits_wcs = wcs.WCS(f[0].header)
+        Irad = U.Quantity(f[0].data.T.sum((0, 1)).squeeze(), unit=f[0].header["BUNIT"])
 
-            A = (
-                np.pi
-                * (f["FluxCube"].attrs["BeamMajor_in_deg"] * U.deg)
-                * (f["FluxCube"].attrs["BeamMinor_in_deg"] * U.deg)
-                / 4
-                / np.log(2)
-                / U.beam
-            )
-            dv = np.abs(
-                np.diff(
-                    f["velocity_channel_edges"]
-                    * U.Unit(f["velocity_channel_edges"].attrs["Unit"])
+        A = (
+            np.pi
+            * (f[0].header["BMAJ"] * U.deg)
+            * (f[0].header["BMIN"] * U.deg)
+            / 4
+            / np.log(2)
+            / U.beam
+        )
+        px_area = U.Quantity(
+            np.abs(f[0].header["CDELT1"]), unit=f[0].header["CUNIT1"]
+        ) * U.Quantity(np.abs(f[0].header["CDELT2"]), unit=f[0].header["CUNIT2"])
+
+        # flux
+        F = (Irad / A).to(U.Jy / U.arcsec**2) * px_area
+
+        channel_edges = fits_wcs.sub(("spectral",)).all_pix2world(
+            np.arange(fits_wcs.sub(("spectral",)).pixel_shape[0] + 1) - 0.5,
+            0,
+        ) * U.Unit(fits_wcs.wcs.cunit[fits_wcs.wcs.spec], format="fits")
+        dv = np.abs(
+            np.diff(
+                channel_edges.squeeze().to(
+                    U.km / U.s, equivalencies=U.doppler_radio(HIfreq)
                 )
             )
-            px_area = U.Quantity(
-                np.abs(f["FluxCube"].attrs["deltaRA_in_RAUnit"]),
-                unit=f["FluxCube"].attrs["RAUnit"],
-            ) * U.Quantity(
-                np.abs(f["FluxCube"].attrs["deltaDec_in_DecUnit"]),
-                unit=f["FluxCube"].attrs["DecUnit"],
-            )
+        )
 
-            # flux
-            F = (Irad / A).to(U.Jy / U.arcsec**2) * px_area
+        # HI mass
+        MHI = np.sum(
+            2.36e5
+            * U.Msun
+            * D.to_value(U.Mpc) ** 2
+            * F.to_value(U.Jy)
+            * dv.to_value(U.km / U.s)
+        ).to(U.Msun)
 
-            # HI mass
-            MHI = np.sum(
-                2.36e5
-                * U.Msun
-                * D.to_value(U.Mpc) ** 2
-                * F.to_value(U.Jy)
-                * dv.to_value(U.km / U.s)
-            ).to(U.Msun)
-
-        # demand accuracy within 1% in output hdf5 file
-        assert U.isclose(MHI, m.source.mHI_g.sum(), rtol=1e-2)
+    # demand accuracy within 1% in output file
+    assert U.isclose(MHI, m.source.mHI_g.sum(), rtol=1e-2)
 
 
 def _on_sky_offsets(datacube, centre, weights=None):
@@ -651,6 +603,7 @@ class TestMartini:
         out_mode,
         combined_source,
         tmp_path_factory,
+        idia_to_hdulist,
     ):
         """
         Check that input mass in particles ends up in the output cube.
@@ -675,7 +628,9 @@ class TestMartini:
             sph_kernel=sph_kernel(),
         )
         m.insert_source_in_cube(progressbar=False)
-        check_mass_accuracy(m, out_mode, tmp_path_factory.mktemp("cube"))
+        check_mass_accuracy(
+            m, out_mode, tmp_path_factory.mktemp("cube"), idia_to_hdulist
+        )
 
     @pytest.mark.parametrize("sph_kernel", simple_kernels)
     @pytest.mark.parametrize("spectral_model", (GaussianSpectrum,))
@@ -843,25 +798,37 @@ class TestMartini:
         with pytest.raises(ValueError, match="Called with beam set to 'None'"):
             m.write_beam_fits(tmp_path / "beam.fits")
 
-    def test_write_hdf5_uninitialized_beam(self, m_init, tmp_path):
-        """Check that writing hdf5 fails if the beam kernel is uninitialized."""
-        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
-        m_init.beam._kernel = None
-        with pytest.raises(ValueError, match="beam kernel uninitialized"):
-            m_init.write_hdf5(str(tmp_path / "cube.hdf5"))
+    def test_write_hdf5_overwrite(self, m_init, tmp_path, h5py):
+        """Check that existing hdf5 files are only overwritten if allowed."""
+        m_init.write_hdf5(tmp_path / "cube.hdf5")  # a Path is accepted
+        m_init.write_hdf5(tmp_path / "cube.hdf5", overwrite=True)
+        with pytest.raises(FileExistsError):
+            m_init.write_hdf5(tmp_path / "cube.hdf5", overwrite=False)
 
-    def test_write_hdf5_memmap(self, m_init, tmp_path):
+    def test_write_beam_fits_overwrite(self, m_init, tmp_path):
+        """Check that existing beam files are only overwritten if allowed."""
+        m_init.write_beam_fits(tmp_path / "beam.fits")  # a Path is accepted
+        m_init.write_beam_fits(tmp_path / "beam.fits", overwrite=True)
+        with pytest.raises(OSError, match="already exists"):
+            m_init.write_beam_fits(tmp_path / "beam.fits", overwrite=False)
+
+    @pytest.mark.parametrize("compact", (True, False))
+    def test_write_hdf5_compact(self, m_init, tmp_path, compact, h5py):
+        """Check that the precomputed data for CARTA are written only if not compact."""
+        m_init.write_hdf5(tmp_path / "cube.hdf5", compact=compact)
+        with h5py.File(tmp_path / "cube.hdf5", "r") as f:
+            assert ("Statistics" in f["0"]) is not compact
+            assert ("SwizzledData" in f["0"]) is not compact
+
+    def test_write_hdf5_memmap(self, m_init, tmp_path, h5py):
         """Check that writing hdf5 with ``memmap=True`` returns the open file."""
-        h5py = pytest.importorskip(
-            "h5py", reason="h5py (optional dependency) not available."
-        )
         f = m_init.write_hdf5(str(tmp_path / "cube.hdf5"), memmap=True)
         try:
             assert isinstance(f, h5py.File)
             # the padding is not written:
             assert (
-                f["FluxCube"].shape
-                == m_init.datacube._array[m_init.datacube.pad_mask].shape
+                f["0/DATA"].shape
+                == m_init.datacube._array[m_init.datacube.pad_mask].T.shape
             )
         finally:
             f.close()
@@ -1700,79 +1667,6 @@ class TestMartini:
             centroid = np.sum(spectrum * np.arange(spectrum.size)) / spectrum.sum()
             assert np.isclose(centroid, expected_channel, rtol=0, atol=1e-3)
 
-    def test_hdf5_grids(self, m, tmp_path_factory):
-        """Check the explicit RA, Dec and spectral grid optionally output in HDF5 mode."""
-        h5py = pytest.importorskip(
-            "h5py", reason="h5py (optional dependency) not available."
-        )
-        origin = 0  # numpy-like, not fits-like, indexing
-        filename = str(tmp_path_factory.mktemp("cube") / "cube.hdf5")
-        m.write_hdf5(filename)
-        with h5py.File(filename, "r") as f:
-            voxel_coords = np.vstack(
-                (
-                    (
-                        f["RA"][()].flatten()
-                        * U.Unit(f["RA"].attrs["Unit"], format="fits")
-                    ).to_value(m.datacube.wcs.wcs.cunit[0]),
-                    (
-                        f["Dec"][()].flatten()
-                        * U.Unit(f["Dec"].attrs["Unit"], format="fits")
-                    ).to_value(m.datacube.wcs.wcs.cunit[1]),
-                    (
-                        f["channel_mids"][()].flatten()
-                        * U.Unit(f["channel_mids"].attrs["Unit"], format="fits")
-                    ).to_value(m.datacube.wcs.wcs.cunit[2]),
-                )
-            ).T
-            ra_idx, dec_idx, spec_idx = m.datacube.wcs.all_world2pix(
-                voxel_coords, origin
-            ).T
-            ra_idx = ra_idx.reshape((m.datacube._array.shape))
-            dec_idx = dec_idx.reshape((m.datacube._array.shape))
-            spec_idx = spec_idx.reshape((m.datacube._array.shape))
-            expected_idx = np.meshgrid(
-                np.arange(m.datacube.n_px_ra),
-                np.arange(m.datacube.n_px_dec),
-                np.arange(m.datacube.n_channels),
-                indexing="ij",
-            )
-            assert np.allclose(ra_idx, expected_idx[0])
-            assert np.allclose(dec_idx, expected_idx[1])
-            assert np.allclose(spec_idx, expected_idx[2])
-            vertex_coords = np.vstack(
-                (
-                    (
-                        f["RA_vertices"][()].flatten()
-                        * U.Unit(f["RA_vertices"].attrs["Unit"], format="fits")
-                    ).to_value(m.datacube.wcs.wcs.cunit[0]),
-                    (
-                        f["Dec_vertices"][()].flatten()
-                        * U.Unit(f["Dec_vertices"].attrs["Unit"], format="fits")
-                    ).to_value(m.datacube.wcs.wcs.cunit[1]),
-                    (
-                        f["channel_vertices"][()].flatten()
-                        * U.Unit(f["channel_vertices"].attrs["Unit"], format="fits")
-                    ).to_value(m.datacube.wcs.wcs.cunit[2]),
-                )
-            ).T
-            ra_vx_idx, dec_vx_idx, spec_vx_idx = m.datacube.wcs.all_world2pix(
-                vertex_coords, origin
-            ).T
-            shape = [s + 1 for s in m.datacube._array.shape]
-            ra_vx_idx = ra_vx_idx.reshape(shape)
-            dec_vx_idx = dec_vx_idx.reshape(shape)
-            spec_vx_idx = spec_vx_idx.reshape(shape)
-            expected_vx_idx = np.meshgrid(
-                np.arange(m.datacube.n_px_ra + 1) - 0.5,
-                np.arange(m.datacube.n_px_dec + 1) - 0.5,
-                np.arange(m.datacube.n_channels + 1) - 0.5,
-                indexing="ij",
-            )
-            assert np.allclose(ra_vx_idx, expected_vx_idx[0])
-            assert np.allclose(dec_vx_idx, expected_vx_idx[1])
-            assert np.allclose(spec_vx_idx, expected_vx_idx[2])
-
 
 class TestEmptySource:
     """
@@ -1783,7 +1677,7 @@ class TestEmptySource:
     """
 
     @pytest.mark.parametrize("noise", (False, True))
-    def test_martini_pipeline(self, empty_source, noise, tmp_path):
+    def test_martini_pipeline(self, empty_source, noise, tmp_path, request):
         """Check that an empty source gives a zero (or noise-only) cube without errors."""
         source, has_particles = empty_source
         with warnings.catch_warnings():
@@ -1816,9 +1710,7 @@ class TestEmptySource:
                 m.convolve_beam()
             m.write_fits(str(tmp_path / "cube.fits"))
             m.write_beam_fits(str(tmp_path / "beam.fits"))
-            pytest.importorskip(
-                "h5py", reason="h5py (optional dependency) not available."
-            )
+            request.getfixturevalue("h5py")  # skips if h5py is not available
             m.write_hdf5(str(tmp_path / "cube.hdf5"))
 
     def test_same_cube_as_without_empty_sources(
@@ -2425,7 +2317,12 @@ class TestMartiniWithDataCubeFromWCS:
 
     @pytest.mark.parametrize("out_mode", ("fits", "hdf5"))
     def test_source_insertion(
-        self, dc_wcs, single_particle_source, out_mode, tmp_path_factory
+        self,
+        dc_wcs,
+        single_particle_source,
+        out_mode,
+        tmp_path_factory,
+        idia_to_hdulist,
     ):
         """Check that the mass in the final cube agrees with input mass within 1%."""
         datacube = dc_wcs
@@ -2451,7 +2348,9 @@ class TestMartiniWithDataCubeFromWCS:
             sph_kernel=_CubicSplineKernel(),
         )
         m.insert_source_in_cube(progressbar=False)
-        check_mass_accuracy(m, out_mode, tmp_path_factory.mktemp("cube"))
+        check_mass_accuracy(
+            m, out_mode, tmp_path_factory.mktemp("cube"), idia_to_hdulist
+        )
 
 
 class TestLogging:
@@ -2555,10 +2454,9 @@ class TestContextManager:
         assert not source._locked
 
     def test_released_methods_raise(
-        self, many_particle_source, tmp_path, mock_martini, default_datacube
+        self, many_particle_source, tmp_path, mock_martini, default_datacube, h5py
     ):
         """Check that a released object only gives access to its results."""
-        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
         source = many_particle_source()
         with mock_martini(source, default_datacube(), beam=GaussianBeam()) as m:
             m.insert_source_in_cube(progressbar=False)
@@ -2823,13 +2721,17 @@ class TestWorkflows:
 
     @pytest.mark.parametrize("fmt", ("fits", "hdf5"))
     def test_write_twice(
-        self, many_particle_source, tmp_path, fmt, mock_martini, default_datacube
+        self,
+        many_particle_source,
+        tmp_path,
+        fmt,
+        mock_martini,
+        default_datacube,
+        request,
     ):
         """Check that the cube can be written, then processed further and written."""
         if fmt == "hdf5":
-            pytest.importorskip(
-                "h5py", reason="h5py (optional dependency) not available."
-            )
+            h5py = request.getfixturevalue("h5py")  # skips if not available
 
         def write(m, name):
             """
@@ -2853,15 +2755,9 @@ class TestWorkflows:
                 with fits.open(tmp_path / f"{name}.fits") as f:
                     header = f[0].header
                     return f[0].data.copy(), (header["CRPIX1"], header["CRPIX2"])
-            import h5py
-
             m.write_hdf5(str(tmp_path / name))
             with h5py.File(tmp_path / f"{name}.hdf5", "r") as f:
-                # (0-based reference pixel)
-                return f["FluxCube"][()], (
-                    f["FluxCube"].attrs["RA0_in_px"] + 1,
-                    f["FluxCube"].attrs["Dec0_in_px"] + 1,
-                )
+                return f["0/DATA"][()], (f["0"].attrs["CRPIX1"], f["0"].attrs["CRPIX2"])
 
         source = many_particle_source()
         noise = dict(rms=1e-8 * U.Jy / U.beam, seed=2)
@@ -2899,7 +2795,13 @@ class TestWorkflows:
 
     @pytest.mark.parametrize("larger_pad", (False, True))
     def test_load_state(
-        self, many_particle_source, tmp_path, larger_pad, mock_martini, default_datacube
+        self,
+        many_particle_source,
+        tmp_path,
+        larger_pad,
+        mock_martini,
+        default_datacube,
+        h5py,
     ):
         """
         Check a cube re-created with ``load_state`` with a different beam.
@@ -2908,7 +2810,6 @@ class TestWorkflows:
         the saved cube. A beam needing more padding cannot, unless the source is
         inserted again (which pads the cube for that beam).
         """
-        pytest.importorskip("h5py", reason="h5py (optional dependency) not available.")
         source = many_particle_source()
         filename = str(tmp_path / "state.hdf5")
         with mock_martini(
