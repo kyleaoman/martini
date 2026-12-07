@@ -3267,7 +3267,12 @@ class TestMochi:
 
     @pytest.mark.parametrize("out_mode", ("fits", "hdf5"))
     def test_cube_variants(
-        self, dc_zeros, single_particle_source, out_mode, tmp_path_factory
+        self,
+        dc_zeros,
+        single_particle_source,
+        out_mode,
+        tmp_path_factory,
+        idia_to_hdulist,
     ):
         """
         Check mass accuracy for each variant of the data cube.
@@ -3289,7 +3294,9 @@ class TestMochi:
             quiet=True,
         )
         m.insert_source_in_cube()
-        check_mass_accuracy(m, out_mode, tmp_path_factory.mktemp("cube"))
+        check_mass_accuracy(
+            m, out_mode, tmp_path_factory.mktemp("cube"), idia_to_hdulist
+        )
 
 
 def check_inserted_mass_accuracy(m, expected_fraction=1.0):
@@ -3428,6 +3435,7 @@ class TestMochiMassAccuracy:
         single_particle_source,
         out_mode,
         tmp_path_factory,
+        idia_to_hdulist,
     ):
         """
         Check that input mass in particles ends up in the output cube.
@@ -3476,4 +3484,6 @@ class TestMochiMassAccuracy:
                 m, expected_fraction=(los_hi - los_lo) / m._n_px_los
             )
         else:
-            check_mass_accuracy(m, out_mode, tmp_path_factory.mktemp("cube"))
+            check_mass_accuracy(
+                m, out_mode, tmp_path_factory.mktemp("cube"), idia_to_hdulist
+            )
