@@ -71,7 +71,8 @@ class CombinedSource(SPHSource):
             ),
             rotation=Rotation.from_euler("y", (30 * U.deg).to_value(U.rad)),
             T_g=np.ones(n) * U.K,
-            mHI_g=np.ones(n) * 1e7 * U.Msun,
+            m_g=np.ones(n) * 1e7 * U.Msun,
+            fHI_g=np.ones(n),
             xyz_g=U.Quantity(
                 [
                     np.zeros(n) * U.kpc,
@@ -97,7 +98,8 @@ class CombinedSource(SPHSource):
             ),
             rotation=Rotation.from_euler("z", (60 * U.deg).to_value(U.rad)),
             T_g=np.ones(n) * U.K,
-            mHI_g=np.ones(n) * 1e7 * U.Msun,
+            m_g=np.ones(n) * 1e7 * U.Msun,
+            fHI_g=np.ones(n),
             xyz_g=U.Quantity(
                 [
                     np.zeros(n) * U.kpc,
@@ -232,7 +234,7 @@ class CombinedSource(SPHSource):
             raise
         combined = {
             name: self._concatenate_field(name)
-            for name in ("T_g", "mHI_g", "hsm_g", "coordinates_g")
+            for name in ("T_g", "m_g", "fHI_g", "hsm_g", "coordinates_g")
         }
         for name, value in combined.items():
             setattr(self, "_" + name, value)
@@ -261,7 +263,7 @@ class CombinedSource(SPHSource):
         Parameters
         ----------
         name : str
-            The name of the field (``"T_g"``, ``"mHI_g"``, ``"hsm_g"`` or
+            The name of the field (``"T_g"``, ``"m_g"``, ``"fHI_g"``, ``"hsm_g"`` or
             ``"coordinates_g"``).
 
         Returns
@@ -664,13 +666,18 @@ class CombinedSource(SPHSource):
 
         value : object
             The values for all particles. They are "unconcatenated" in the order of the
-            ``self.sources`` and assigned to each.
+            ``self.sources`` and assigned to each. A single (scalar) value is assigned to
+            each source.
 
         Raises
         ------
         ValueError
             If ``value`` does not have one element per particle.
         """
+        if np.ndim(value) == 0:
+            for s in self.sources:
+                setattr(s, name, value)
+            return
         if value.size != self.npart:
             raise ValueError(f"Wrong number of elements for {name}.")
         for s, source_slice in zip(self.sources, self._source_slices()):
@@ -706,31 +713,74 @@ class CombinedSource(SPHSource):
 
     @property
     @U.quantity_input
+    def m_g(self) -> U.Quantity[U.Msun]:
+        """
+        Get the combined particle gas masses from all of the combined sources.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass. Particle gas
+            masses.
+        """
+        return self._combined_field("m_g")
+
+    @m_g.setter
+    @U.quantity_input
+    def m_g(self, value: U.Quantity[U.Msun]) -> None:
+        """
+        Set the particle gas masses.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass.
+            The gas mass values. The values are "unconcatenated" in the order of
+            the ``self.sources`` and assigned to each (a single value is assigned to
+            each source).
+        """
+        self._split_field("m_g", value)
+
+    @property
+    def fHI_g(self) -> np.ndarray:
+        """
+        Get the combined particle HI mass fractions from all of the combined sources.
+
+        Returns
+        -------
+        ~numpy.ndarray
+            Particle HI mass fractions (of the gas masses).
+        """
+        return np.asarray(self._combined_field("fHI_g"))
+
+    @fHI_g.setter
+    def fHI_g(self, value: np.ndarray | float) -> None:
+        """
+        Set the particle HI mass fractions.
+
+        Parameters
+        ----------
+        value : ~numpy.ndarray or float
+            The HI mass fractions. The values are "unconcatenated" in the order of
+            the ``self.sources`` and assigned to each (a single value is assigned to
+            each source).
+        """
+        self._split_field("fHI_g", value)
+
+    @property
+    @U.quantity_input
     def mHI_g(self) -> U.Quantity[U.Msun]:
         """
-        Get the combined particle HI masses from all of the combined sources.
+        Get the combined particle HI masses, the gas masses times the HI fractions.
+
+        Read only: set the gas masses (``m_g``) and HI fractions (``fHI_g``) instead.
 
         Returns
         -------
         ~astropy.units.Quantity
             :class:`~astropy.units.Quantity`, with dimensions of mass. Particle HI masses.
         """
-        return self._combined_field("mHI_g")
-
-    @mHI_g.setter
-    @U.quantity_input
-    def mHI_g(self, value: U.Quantity[U.Msun]) -> None:
-        """
-        Set the particle HI masses.
-
-        Parameters
-        ----------
-        value : ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of mass.
-            The HI mass values. The values are "unconcatenated" in the order of
-            the ``self.sources`` and assigned to each.
-        """
-        self._split_field("mHI_g", value)
+        return self.m_g * self.fHI_g
 
     @property
     def hsm_g(self) -> U.Quantity[U.kpc] | None:

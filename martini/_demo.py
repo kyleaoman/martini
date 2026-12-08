@@ -70,9 +70,9 @@ def demo_source(N: int = 500) -> SPHSource:
     vz = (np.random.rand(N) * 2.0 - 1.0) * 5
     vxyz_g = np.vstack((vx, vy, vz)) * U.km * U.s**-1
     T_g = np.ones(N) * 8e3 * U.K
-    # HI masses with some scatter
-    mHI_g = np.ones(N) + 0.01 * (np.random.rand(N) - 0.5)
-    mHI_g = mHI_g / mHI_g.sum() * 5.0e9 * U.Msun
+    # gas masses with some scatter
+    m_g = np.ones(N) + 0.01 * (np.random.rand(N) - 0.5)
+    m_g = m_g / m_g.sum() * 5.0e9 * U.Msun
     # Smoothing lengths with some scatter
     hsm_g = (40 / np.sqrt(N) * (np.ones(N) + 1.8 * (np.random.rand(N) - 0.5))) * U.kpc
     # ---------------------------------
@@ -82,7 +82,8 @@ def demo_source(N: int = 500) -> SPHSource:
         L_coords=L_coords(incl=60.0 * U.deg, az_rot=0.0 * U.deg, pa=270 * U.deg),
         h=0.7,
         T_g=T_g,
-        mHI_g=mHI_g,
+        m_g=m_g,
+        fHI_g=1.0,  # particles have HI mass fractions of 1.0
         xyz_g=xyz_g,
         vxyz_g=vxyz_g,
         hsm_g=hsm_g,

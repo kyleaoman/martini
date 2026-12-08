@@ -91,8 +91,7 @@ class ColibreSource(SWIFTGalaxySource):
             position=position,
             rotation=rotation,
             L_coords=L_coords,
-            _mHI_g=galaxy.gas.masses.to_astropy()
-            * galaxy.gas.element_mass_fractions.hydrogen.to_astropy()
+            _fHI_g=galaxy.gas.element_mass_fractions.hydrogen.to_astropy()
             * galaxy.gas.species_fractions.HI.to_astropy(),
         )
         return

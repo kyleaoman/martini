@@ -162,8 +162,9 @@ class FIRESource(SPHSource):
             * U.km
             * U.s**-1,
             "T_g": gizmo_snap["gas"]["temperature"] * U.K,
+            "m_g": gizmo_snap["gas"]["mass"] * U.Msun,
             # see doi:10.1093/mnras/sty1241 Appendix B for molecular partition:
-            "mHI_g": np.where(
+            "fHI_g": np.where(
                 np.logical_and(
                     gizmo_snap["gas"]["temperature"] * U.K < 300 * U.K,
                     gizmo_snap["gas"]["density"] * U.Msun * U.kpc**-3
@@ -172,7 +173,7 @@ class FIRESource(SPHSource):
                 0,
                 gizmo_snap["gas"].prop("mass.hydrogen.neutral"),
             )
-            * U.Msun,
+            / gizmo_snap["gas"].prop("mass"),
             # per A. Wetzel, size / 0.5077 is radius of cpmpact support
             "hsm_g": gizmo_snap["gas"]["size"]
             / 0.5077

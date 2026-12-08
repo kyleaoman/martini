@@ -416,8 +416,8 @@ class TNGSource(SPHSource):
         )
         del P_g, rho_g, u_g
 
-        mHI_g = m_g * X_H_g * fatomic_g * fneutral_g << U.Msun
-        del m_g, X_H_g, fatomic_g, fneutral_g
+        fHI_g = X_H_g * fatomic_g * fneutral_g << U.dimensionless_unscaled
+        del X_H_g, fatomic_g, fneutral_g
         try:
             xyz_g = data_g["CenterOfMass"] * (a / h) << U.kpc
         except KeyError:
@@ -440,7 +440,8 @@ class TNGSource(SPHSource):
             L_coords=L_coords,
             h=h,
             T_g=T_g,
-            mHI_g=mHI_g,
+            m_g=m_g,
+            fHI_g=fHI_g,
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
             hsm_g=hsm_g,

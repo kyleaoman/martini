@@ -200,7 +200,8 @@ class MagneticumSource(SPHSource):
             f_gas["HSML"] * l_unit * find_fwhm(_WendlandC6Kernel().kernel)
         )
         particles["T_g"] = f_gas["TEMP"] * T_unit
-        particles["mHI_g"] = f_gas["NH  "] * xH * f_gas["MASS"] * m_unit
+        particles["m_g"] = f_gas["MASS"] * m_unit
+        particles["fHI_g"] = f_gas["NH  "] * xH * U.dimensionless_unscaled
 
         particles["xyz_g"] -= haloPosition * l_unit
         particles["xyz_g"][particles["xyz_g"] > Lbox * a / 2.0] -= Lbox.to(U.kpc) * a

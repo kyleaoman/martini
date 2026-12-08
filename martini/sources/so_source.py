@@ -112,7 +112,8 @@ class SOSource(SPHSource):
             with SimObj(**self._SO_args) as SO:
                 particles = {
                     "T_g": SO.T_g,
-                    "mHI_g": SO.mHI_g,
+                    "m_g": SO.m_g,
+                    "fHI_g": SO.mHI_g / SO.m_g,
                     "xyz_g": SO.xyz_g,
                     "vxyz_g": SO.vxyz_g,
                     "hsm_g": SO.hsm_g * self.rescale_hsm_g,
@@ -127,7 +128,8 @@ class SOSource(SPHSource):
         elif SO_instance is not None:
             particles = {
                 "T_g": SO_instance.T_g,
-                "mHI_g": SO_instance.mHI_g,
+                "m_g": SO_instance.m_g,
+                "fHI_g": SO_instance.mHI_g / SO_instance.m_g,
                 "xyz_g": SO_instance.xyz_g,
                 "vxyz_g": SO_instance.vxyz_g,
                 "hsm_g": SO_instance.hsm_g,

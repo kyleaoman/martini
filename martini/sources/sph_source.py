@@ -31,6 +31,8 @@ from .._util import (
     HIfreq,
     deprecated_args,
     _position_from_deprecated_args,
+    _SOURCE_MASS_ARGS,
+    _SOURCE_MASS_COMBINE,
     _SOURCE_POSITION_ARGS,
     _validate_position,
 )
@@ -303,9 +305,14 @@ class SPHSource(_ParticleCarrier):
         :class:`~astropy.units.Quantity`, with dimensions of temperature.
         Particle temperature.
 
-    mHI_g : ~astropy.units.Quantity
+    m_g : ~astropy.units.Quantity
         :class:`~astropy.units.Quantity`, with dimensions of mass.
-        Particle HI mass.
+        Particle gas mass, per particle or a single value for all particles. The HI
+        mass is ``m_g * fHI_g``.
+
+    fHI_g : ~numpy.ndarray or float
+        Particle HI mass fraction (of the gas mass), per particle or a single value for
+        all particles.
 
     xyz_g : ~astropy.units.Quantity
         :class:`~astropy.units.Quantity` , with dimensions of length.
@@ -350,6 +357,8 @@ class SPHSource(_ParticleCarrier):
     _protected_attributes = frozenset(
         (
             "T_g",
+            "m_g",
+            "fHI_g",
             "mHI_g",
             "hsm_g",
             "coordinates_g",
@@ -367,7 +376,8 @@ class SPHSource(_ParticleCarrier):
     )
 
     T_g = _ParticleField["U.Quantity[U.K] | None"]()
-    mHI_g = _ParticleField["U.Quantity[U.Msun]"]()
+    m_g = _ParticleField["U.Quantity[U.Msun]"]()
+    fHI_g = _ParticleField["np.ndarray | float"]()
     hsm_g = _ParticleField["U.Quantity[U.kpc] | None"]()
     coordinates_g = _ParticleField[CartesianRepresentation]()
     skycoords = _ParticleField["SkyCoord | None"]()
@@ -378,7 +388,13 @@ class SPHSource(_ParticleCarrier):
 
     # stored per-particle fields: given (or derived from given) properties of the
     # particles, and coordinates derived when the source is used with a datacube
-    _base_fields: tuple[str, ...] = ("_T_g", "_mHI_g", "_hsm_g", "_coordinates_g")
+    _base_fields: tuple[str, ...] = (
+        "_T_g",
+        "_m_g",
+        "_fHI_g",
+        "_hsm_g",
+        "_coordinates_g",
+    )
     _derived_fields: tuple[str, ...] = (
         "_skycoords",
         "_spectralcoords",
@@ -388,7 +404,8 @@ class SPHSource(_ParticleCarrier):
     )
 
     _T_g: U.Quantity[U.K] | None
-    _mHI_g: U.Quantity[U.Msun]
+    _m_g: U.Quantity[U.Msun]
+    _fHI_g: np.ndarray | float
     _hsm_g: U.Quantity[U.kpc] | None
     _coordinates_g: CartesianRepresentation
     _skycoords: SkyCoord | None
@@ -405,7 +422,8 @@ class SPHSource(_ParticleCarrier):
     input_mass: U.Quantity[U.Msun]
 
     @deprecated_args(
-        _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
+        {**_SOURCE_POSITION_ARGS, **_SOURCE_MASS_ARGS},
+        combine={"position": _position_from_deprecated_args, **_SOURCE_MASS_COMBINE},
     )
     @U.quantity_input
     def __init__(
@@ -416,7 +434,8 @@ class SPHSource(_ParticleCarrier):
         L_coords: L_coords | None = None,
         h: float = 0.7,
         T_g: U.Quantity[U.K] | None = None,
-        mHI_g: U.Quantity[U.Msun],
+        m_g: U.Quantity[U.Msun],
+        fHI_g: np.ndarray | float,
         xyz_g: U.Quantity[U.kpc],
         vxyz_g: U.Quantity[U.km / U.s],
         hsm_g: U.Quantity[U.kpc] | None = None,
@@ -482,13 +501,21 @@ class SPHSource(_ParticleCarrier):
         self.position = position
         self.h = h
         self.T_g = T_g
-        self.mHI_g = mHI_g
-        self.input_mass = mHI_g.sum()
         self.coordinates_g = CartesianRepresentation(
             xyz_g,
             xyz_axis=1,
             differentials={"s": CartesianDifferential(vxyz_g, xyz_axis=1)},
         )
+        fHI_g = U.Quantity(fHI_g, U.dimensionless_unscaled).value
+        if not np.all((np.asarray(fHI_g) >= 0) & (np.asarray(fHI_g) <= 1)):
+            warn(
+                f"{self.__class__.__name__}: some HI fractions (fHI_g) are outside the "
+                "range [0, 1] (or NaN).",
+                UserWarning,
+            )
+        self.m_g = m_g
+        self.fHI_g = fHI_g
+        self.input_mass = self.mHI_g.sum()
         self.hsm_g = hsm_g
 
         if self.npart == 0:
@@ -509,14 +536,34 @@ class SPHSource(_ParticleCarrier):
         self.specsys_velocities = None
         return
 
+    @property
+    def mHI_g(self) -> U.Quantity[U.Msun]:
+        """
+        Particle HI masses, the gas masses times the HI fractions (``m_g * fHI_g``).
+
+        Read only: set the gas masses (``m_g``) and HI fractions (``fHI_g``) instead.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass. The HI mass of each
+            (remaining) particle.
+        """
+        mHI_g = self.m_g * self.fHI_g
+        if mHI_g.isscalar:
+            return np.full(self.npart, mHI_g.value) << mHI_g.unit
+        return mHI_g
+
     @classmethod
+    @deprecated_args(_SOURCE_MASS_ARGS, combine=_SOURCE_MASS_COMBINE)
     @U.quantity_input
     def from_coordinates_in_frame(
         cls,
         coordinates: SkyCoord,
         *,
         position: SkyCoord,
-        mHI_g: U.Quantity[U.Msun],
+        m_g: U.Quantity[U.Msun],
+        fHI_g: np.ndarray | float,
         T_g: U.Quantity[U.K] | None = None,
         hsm_g: U.Quantity[U.kpc] | None = None,
         h: float = 0.7,
@@ -550,9 +597,14 @@ class SPHSource(_ParticleCarrier):
             source on the sky, its distance and its systemic velocity. It does not
             influence the particle positions.
 
-        mHI_g : ~astropy.units.Quantity
+        m_g : ~astropy.units.Quantity
             :class:`~astropy.units.Quantity`, with dimensions of mass.
-            Particle HI mass.
+            Particle gas mass, per particle or a single value for all particles. The HI
+            mass is ``m_g * fHI_g``.
+
+        fHI_g : ~numpy.ndarray or float
+            Particle HI mass fraction (of the gas mass), per particle or a single value
+            for all particles.
 
         T_g : ~astropy.units.Quantity, optional
             :class:`~astropy.units.Quantity`, with dimensions of temperature.
@@ -560,8 +612,12 @@ class SPHSource(_ParticleCarrier):
 
         hsm_g : ~astropy.units.Quantity, optional
             :class:`~astropy.units.Quantity`, with dimensions of length.
-            Particle SPH smoothing lengths, defined as the FWHM of the smoothing kernel
-            (see :class:`~martini.sources.sph_source.SPHSource`).
+            Particle SPH smoothing lengths, defined as the FWHM of the smoothing kernel.
+            Smoothing lengths are variously defined in the literature as the radius where
+            the kernel amplitude reaches 0, or some rational fraction of this radius (and
+            other definitions may well exist). The FWHM requested here is not a standard
+            choice (with the exception of SWIFT snapshots!), but has the advantage of
+            avoiding ambiguity in the definition.
 
         h : float, optional
             Dimensionless hubble constant,
@@ -603,7 +659,12 @@ class SPHSource(_ParticleCarrier):
                 x=x0, y=y0, z=z0, v_x=vx0, v_y=vy0, v_z=vz0, frame=Galactocentric()
             )
             source = SPHSource.from_coordinates_in_frame(
-                coordinates, position=position, mHI_g=mHI_g, T_g=T_g, hsm_g=hsm_g
+                coordinates,
+                position=position,
+                m_g=m_g,
+                fHI_g=fHI_g,
+                T_g=T_g,
+                hsm_g=hsm_g,
             )
         """
         if not isinstance(coordinates, SkyCoord) or coordinates.isscalar:
@@ -649,7 +710,8 @@ class SPHSource(_ParticleCarrier):
             xyz_g=offsets.get_xyz().T.to(U.kpc),
             vxyz_g=offsets.differentials["s"].get_d_xyz().T.to(U.km / U.s),
             coordinate_axis=1,
-            mHI_g=mHI_g,
+            m_g=m_g,
+            fHI_g=fHI_g,
             T_g=T_g,
             hsm_g=hsm_g,
             h=h,
@@ -983,7 +1045,7 @@ class SPHSource(_ParticleCarrier):
             do_rot = L_align(
                 self._coordinates_g.get_xyz(),
                 self._coordinates_g.differentials["s"].get_d_xyz(),
-                self._mHI_g,
+                np.broadcast_to(self._m_g * self._fHI_g, (self._n_total,), subok=True),
                 frac=0.3,
                 Laxis="x",
             ).dot(do_rot)
