@@ -513,7 +513,7 @@ class SPHSource(_ParticleCarrier):
                 "range [0, 1] (or NaN).",
                 UserWarning,
             )
-        self.m_g = m_g
+        self.m_g = m_g.to(U.Msun)
         self.fHI_g = fHI_g
         self.input_mass = self.mHI_g.sum()
         self.hsm_g = hsm_g

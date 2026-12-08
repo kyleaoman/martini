@@ -2786,6 +2786,24 @@ class TestGasMasses:
         assert U.allclose(source.mHI_g, expected)
         assert U.isclose(source.input_mass, expected.sum())
 
+    def test_gas_mass_units(self, particles_without, mock_martini, default_datacube):
+        """Check that gas masses in other (e.g. simulation) units work like Msun."""
+        unit = 1e10 / 0.7 * U.Msun  # as for TNG
+        m_g = np.linspace(1, 2, 100) * 1e4 * U.Msun
+        cubes = []
+        for masses in (m_g, m_g.to(unit)):
+            source = SPHSource(
+                **particles_without(_MANY_PARTICLES, "m_g", "fHI_g"),
+                m_g=masses,
+                fHI_g=0.5,
+            )
+            assert source.m_g.unit == U.Msun
+            assert source.mHI_g.unit == U.Msun
+            with mock_martini(source, default_datacube()) as m:
+                m.insert_source_in_cube(progressbar=False)
+                cubes.append(m.datacube._array.copy())
+        assert U.allclose(cubes[0], cubes[1], rtol=1e-12)
+
     def test_scalar_gas_mass(self, particles_without):
         """Check that a single gas mass and HI fraction give per-particle HI masses."""
         source = SPHSource(
