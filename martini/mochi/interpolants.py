@@ -433,7 +433,7 @@ class _BaseInterpolant(metaclass=ABCMeta):
             temperatures), by name.
 
         masses : ~astropy.units.Quantity
-            Particle masses with dimensions of mass.
+            Particle gas masses with dimensions of mass.
 
         kernel : _BaseSPHKernel
             The SPH kernel.
@@ -506,11 +506,11 @@ class _ScatterInterpolant(_BaseInterpolant):
 
         extra_fields : dict
             Further particle properties to interpolate onto the cells (e.g. temperatures),
-            by name. They are interpolated as mass-weighted means, and returned under the
+            by name. They are interpolated weighted by gas mass, and returned under the
             same names and with the same units.
 
         masses : ~astropy.units.Quantity
-            Particle masses with dimensions of mass.
+            Particle gas masses with dimensions of mass.
 
         kernel : _BaseSPHKernel
             The SPH kernel (with smoothing lengths initialized). Adaptive kernels evaluate
@@ -737,7 +737,7 @@ class _ScatterInterpolant(_BaseInterpolant):
         Parameters
         ----------
         masses : ~numpy.ndarray
-            Particle masses as an array with implicit units.
+            Particle gas masses as an array with implicit units.
 
         masses_HI : ~numpy.ndarray
             Particle HI masses as an array with implicit units.
@@ -1597,7 +1597,7 @@ class ParticleInCellInterpolant(_BaseInterpolant):
         nearest cell centre is not necessarily the centre of the containing cell. It is
         intended for use with :class:`~martini.sph_kernels.DiracDeltaKernel`, the SPH
         kernel is otherwise ignored. Cells containing several particles take their
-        mass-weighted mean properties (e.g. velocity, temperature), so a refinement
+        gas-mass-weighted mean properties (e.g. velocity, temperature), so a refinement
         strategy such as :class:`~martini.mochi.refinement.SingleOccupancyRefinement` may
         be preferable.
 
@@ -1617,11 +1617,11 @@ class ParticleInCellInterpolant(_BaseInterpolant):
 
         extra_fields : dict
             Further particle properties to interpolate onto the cells (e.g. temperatures),
-            by name. They are interpolated as mass-weighted means, and returned under the
+            by name. They are interpolated weighted by gas mass, and returned under the
             same names and with the same units.
 
         masses : ~astropy.units.Quantity
-            Particle masses with dimensions of mass.
+            Particle gas masses with dimensions of mass.
 
         kernel : _BaseSPHKernel
             Unused.

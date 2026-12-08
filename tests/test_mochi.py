@@ -111,11 +111,11 @@ class ManualSPHInterpolant(module_interpolants._BaseInterpolant):
 
         extra_fields : dict
             Further particle properties to interpolate onto the cells (e.g. temperatures),
-            by name. They are interpolated as mass-weighted means, and returned under the
+            by name. They are interpolated weighted by gas mass, and returned under the
             same names and with the same units.
 
         masses : ~astropy.units.Quantity
-            Particle masses with dimensions of mass.
+            Particle gas masses with dimensions of mass.
 
         kernel : _BaseSPHKernel
             The SPH kernel, evaluated with
@@ -1132,6 +1132,41 @@ class TestAdaptiveCellGrid:
         assert set(grid.interpolated_extra_fields) == {"T_g"}
         assert grid.interpolated_extra_fields["T_g"].unit == source.T_g.unit
         assert ~np.any(np.isnan(grid.interpolated_extra_fields["T_g"]))
+
+    @pytest.mark.parametrize("interpolant", interpolants)
+    def test_interpolate_fields_gas_mass_weighted(
+        self, many_particle_source, dc_zeros_basic, interpolant
+    ):
+        """Check that velocities and extra fields are weighted by gas, not HI, mass."""
+        datacube = dc_zeros_basic
+        rng = np.random.default_rng(0)
+        T_g = rng.uniform(1e3, 1e5, 100) * U.K
+        m_g = rng.uniform(1e3, 1e5, 100) * U.Msun
+        grids = []
+        for fHI_g in (1.0, rng.uniform(0.01, 1, 100)):  # same gas, different HI
+            source = many_particle_source(m_g=m_g, fHI_g=fHI_g, T_g=T_g)
+            grid, sph_kernel = self._located_grid(source, datacube)
+            grid.interpolate_fields(
+                source, sph_kernel, interpolant, source_fields=("T_g",)
+            )
+            grids.append(grid)
+        all_HI, partly_HI = grids
+        filled = all_HI.interpolated_fields["masses_HI"] > 0
+        assert np.any(filled)
+        # the HI densities follow the HI masses:
+        assert np.all(
+            partly_HI.interpolated_fields["masses_HI"][filled]
+            < all_HI.interpolated_fields["masses_HI"][filled]
+        )
+        # the velocities and extra fields follow the gas masses:
+        assert U.allclose(
+            partly_HI.interpolated_fields["velocities"],
+            all_HI.interpolated_fields["velocities"],
+        )
+        assert U.allclose(
+            partly_HI.interpolated_extra_fields["T_g"],
+            all_HI.interpolated_extra_fields["T_g"],
+        )
 
     def test_interpolate_fields_missing(self, many_particle_source, dc_zeros_basic):
         """Check that an interpolant leaving out a requested field is rejected."""
@@ -2681,14 +2716,15 @@ class TestMochi:
         n = xyz_g.shape[0]
         vxyz_g = np.zeros((n, 3)) * U.km / U.s
         vxyz_g[4, 0] = 1000 * U.km / U.s
-        mHI_g = np.ones(n) * 1.0e4 * U.Msun
-        mHI_g[3] = 0
+        m_g = np.ones(n) * 1.0e4 * U.Msun
+        m_g[3] = 0
         source = SPHSource(
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
             T_g=(1.0e4 + np.arange(n)) * U.K,  # label particles to identify survivors
             hsm_g=np.ones(n) * 0.1 * U.kpc,
-            mHI_g=mHI_g,
+            m_g=m_g,
+            fHI_g=1.0,
             position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         m = Mochi(
@@ -2856,7 +2892,8 @@ class TestMochi:
                 vxyz_g=np.zeros((n, 3)) * U.km / U.s,
                 T_g=(1.0e4 + np.arange(n)) * U.K,  # label particles to identify them
                 hsm_g=np.ones(n) * 1.0e-3 * U.kpc,
-                mHI_g=np.ones(n) * 1.0e4 * U.Msun,
+                m_g=np.ones(n) * 1.0e4 * U.Msun,
+                fHI_g=1.0,
                 position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             ),
             datacube=DataCube(**datacube_kwargs),
@@ -2917,7 +2954,8 @@ class TestMochi:
                     T_g=(1.0e4 + np.arange(n))
                     * U.K,  # label particles to identify them
                     hsm_g=np.ones(n) * hsm * U.kpc,
-                    mHI_g=np.ones(n) * 1.0e4 * U.Msun,
+                    m_g=np.ones(n) * 1.0e4 * U.Msun,
+                    fHI_g=1.0,
                     position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
                     coordinate_axis=1,
                 ),

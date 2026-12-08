@@ -297,7 +297,6 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
             ),
             1.0,
         )
-        # cells without HI contribute nothing (and may have no meaningful extra fields):
         contributing = np.flatnonzero(
             (weights != 0) & (cell_grid.interpolated_fields["masses_HI"] != 0)
         )

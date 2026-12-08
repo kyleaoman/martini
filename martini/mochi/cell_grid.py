@@ -475,7 +475,9 @@ class CellGrid:
         ``field_positions``, ``field_volumes``, ``field_distortion_corrections`` and
         ``uniform_grid`` (and ``octree`` of adaptive grids). The HI densities and
         velocities are stored in ``interpolated_fields``, the further source attributes
-        requested in ``source_fields`` in ``interpolated_extra_fields``.
+        requested in ``source_fields`` in ``interpolated_extra_fields``. The velocities
+        and further attributes are weighted by the gas masses of the particles
+        (``source.m_g``), not their HI masses.
 
         Parameters
         ----------
@@ -517,7 +519,7 @@ class CellGrid:
             velocities=source.specsys_velocities,
             masses_HI=source.mHI_g,
             extra_fields={name: getattr(source, name) for name in source_fields},
-            masses=source.mHI_g,  # mass goes here, crude approx for now
+            masses=source.m_g,
             **interpolant_kwargs,
         )
         missing = [name for name in source_fields if name not in extra_fields]
