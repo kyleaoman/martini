@@ -7,6 +7,7 @@ name = "astromartini"
 version = "3.0.1"
 authors = [
     { name="Kyle Oman", email="kyle.a.oman@durham.ac.uk" },
+    { name="Mathieu Perron-Cormier" },
 ]
 description="Synthetic datacube creation from simulations."
 readme = "README.rst"

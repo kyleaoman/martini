@@ -11,6 +11,11 @@
             "familyName": "Oman",
             "@id": "0000-0001-9857-7788",
         },
+	{
+	    "@type": "Person",
+	    "givenName": "Mathieu",
+	    "familyName": "Perron-Cormier",
+	},
     ],
     "citation": "https://ui.adsabs.harvard.edu/abs/2019ascl.soft11005O",
     "relatedLink": [
