@@ -1667,7 +1667,7 @@ class Martini(_BaseMartini):
         vz = (np.random.rand(N) * 2.0 - 1.0) * 5
         vxyz_g = np.vstack((vx, vy, vz)) * U.km * U.s**-1
         T_g = np.ones(N) * 8e3 * U.K
-        mHI_g = np.ones(N) / N * 5.0e9 * U.Msun
+        m_g = np.ones(N) / N * 5.0e9 * U.Msun
         # ~mean interparticle spacing smoothing
         hsm_g = np.ones(N) * 4 / np.sqrt(N) * U.kpc
         # ---------------------------------
@@ -1677,7 +1677,8 @@ class Martini(_BaseMartini):
             L_coords=L_coords(incl=60.0 * U.deg, az_rot=0.0 * U.deg),
             h=0.7,
             T_g=T_g,
-            mHI_g=mHI_g,
+            m_g=m_g,
+            fHI_g=1.0,
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
             hsm_g=hsm_g,
@@ -2215,7 +2216,7 @@ class GlobalProfile(_BaseMartini):
         vz = (np.random.rand(N) * 2.0 - 1.0) * 5
         vxyz_g = np.vstack((vx, vy, vz)) * U.km * U.s**-1
         T_g = np.ones(N) * 8e3 * U.K
-        mHI_g = np.ones(N) / N * 5.0e9 * U.Msun
+        m_g = np.ones(N) / N * 5.0e9 * U.Msun
         # ~mean interparticle spacing smoothing
         hsm_g = np.ones(N) * 4 / np.sqrt(N) * U.kpc
         # ---------------------------------
@@ -2225,7 +2226,8 @@ class GlobalProfile(_BaseMartini):
             L_coords=L_coords(incl=60.0 * U.deg, az_rot=0.0 * U.deg),
             h=0.7,
             T_g=T_g,
-            mHI_g=mHI_g,
+            m_g=m_g,
+            fHI_g=1.0,
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
             hsm_g=hsm_g,

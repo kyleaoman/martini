@@ -206,8 +206,8 @@ class _Decorator(Protocol):
 
 
 def deprecated_args(
-    kwarg_map: Mapping[str, str],
-    combine: Mapping[str, Callable[..., Any]] | None = None,
+    kwarg_map: Mapping[str, str | tuple[str, ...]],
+    combine: Mapping[str | tuple[str, ...], Callable[..., Any]] | None = None,
 ) -> _Decorator:
     """
     Produce ``DeprecationWarning`` when an argument with a new name is used.
@@ -216,17 +216,18 @@ def deprecated_args(
     name. Several old arguments can instead be combined into one new argument: if the
     new name is a key of ``combine``, the old arguments that map to it are passed (by
     their old names) as keyword arguments to the corresponding callable, which returns
-    the value of the new argument.
+    the value of the new argument. Old arguments can also be replaced by several new
+    arguments, named by a tuple: the callable then returns a tuple of their values.
 
     Parameters
     ----------
     kwarg_map : Mapping
-        A dictionary containing the old argument names as keys and new argument names as
-        corresponding values.
+        A dictionary containing the old argument names as keys and new argument names
+        (or tuples of new argument names) as corresponding values.
 
     combine : Mapping, optional
-        A dictionary containing new argument names as keys and callables that combine
-        the old arguments into the new argument as values.
+        A dictionary containing new argument names (or tuples of them) as keys and
+        callables that combine the old arguments into the new argument(s) as values.
 
     Returns
     -------
@@ -246,32 +247,51 @@ def deprecated_args(
         )
         def g(xy):
             return
+
+        @deprecated_args(
+            {"total": ("part", "fraction")},
+            combine={("part", "fraction"): lambda total: (total, 1.0)},
+        )
+        def h(part, fraction):
+            return
     """
     combine = {} if combine is None else combine
+
+    def names(new: str | tuple[str, ...]) -> tuple[str, ...]:  # numpydoc ignore=GL08
+        return (new,) if isinstance(new, str) else new
 
     def decorator(func: Callable[P, R]) -> Callable[P, R]:  # numpydoc ignore=GL08
         @functools.wraps(func)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:  # numpydoc ignore=GL08
-            new_kwargs = {}
-            to_combine: dict[str, dict[str, Any]] = {}
+            new_kwargs: dict[str, Any] = {}
+            to_combine: dict[str | tuple[str, ...], dict[str, Any]] = {}
             for k, v in kwargs.items():
                 if k in kwarg_map:
+                    new = kwarg_map[k]
                     warn(
-                        f"Keyword argument '{k}' is deprecated."
-                        f" Use '{kwarg_map[k]}' instead.",
+                        f"Keyword argument '{k}' is deprecated. Use "
+                        + " and ".join(f"'{name}'" for name in names(new))
+                        + " instead.",
                         DeprecationWarning,
                     )
-                    if kwarg_map[k] in combine:
-                        to_combine.setdefault(kwarg_map[k], {})[k] = v
+                    if new in combine:
+                        to_combine.setdefault(new, {})[k] = v
                         continue
-                new_kwargs[kwarg_map.get(k, k)] = v
-            for new_name, old_kwargs in to_combine.items():
-                if new_name in kwargs:
-                    raise TypeError(
-                        f"Keyword argument '{new_name}' cannot be combined with the "
-                        f"deprecated {', '.join(repr(k) for k in old_kwargs)}."
-                    )
-                new_kwargs[new_name] = combine[new_name](**old_kwargs)
+                    new_kwargs[names(new)[0]] = v
+                    continue
+                new_kwargs[k] = v
+            for new, old_kwargs in to_combine.items():
+                for name in names(new):
+                    if name in kwargs:
+                        raise TypeError(
+                            f"Keyword argument '{name}' cannot be combined with the "
+                            f"deprecated {', '.join(repr(k) for k in old_kwargs)}."
+                        )
+                values = combine[new](**old_kwargs)
+                if isinstance(new, str):
+                    new_kwargs[new] = values
+                else:
+                    new_kwargs.update(zip(new, values))
             # Keyword names are remapped, so new_kwargs cannot satisfy P.kwargs.
             return func(*args, **new_kwargs)  # type: ignore[arg-type]
 
@@ -332,6 +352,33 @@ _SOURCE_POSITION_ARGS = {
     k: "position" for k in ("ra", "dec", "distance", "vpeculiar", "coordinate_frame")
 }
 _DATACUBE_POSITION_ARGS = {k: "position" for k in ("ra", "dec", "coordinate_frame")}
+
+
+def _gas_masses_from_HI_masses(
+    mHI_g: U.Quantity[U.Msun],
+) -> tuple[U.Quantity[U.Msun], float]:
+    """
+    Replace the deprecated ``mHI_g`` argument with gas masses and HI fractions.
+
+    Parameters
+    ----------
+    mHI_g : ~astropy.units.Quantity
+        :class:`~astropy.units.Quantity`, with dimensions of mass.
+        Particle HI masses.
+
+    Returns
+    -------
+    tuple
+        The gas masses (the HI masses) and HI fraction (1).
+    """
+    return mHI_g, 1.0
+
+
+# deprecated HI masses, replaced by gas masses and HI fractions:
+_SOURCE_MASS_ARGS: dict[str, str | tuple[str, ...]] = {"mHI_g": ("m_g", "fHI_g")}
+_SOURCE_MASS_COMBINE: dict[str | tuple[str, ...], Callable[..., Any]] = {
+    ("m_g", "fHI_g"): _gas_masses_from_HI_masses
+}
 
 
 def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:

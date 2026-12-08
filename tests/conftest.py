@@ -109,7 +109,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 # source, which is in the Hubble flow (h = 0.7) at a distance of 3 Mpc:
 _SINGLE_PARTICLE = dict(
     T_g=np.ones(1) * 1.0e4 * U.K,
-    mHI_g=np.ones(1) * 1.0e4 * U.Msun,
+    m_g=np.ones(1) * 1.0e4 * U.Msun,
+    fHI_g=1.0,
     xyz_g=np.ones((1, 3)) * 1.0e-3 * U.kpc,
     vxyz_g=np.zeros((1, 3)) * U.km * U.s**-1,
     hsm_g=np.ones(1) * U.kpc,
@@ -126,7 +127,8 @@ _SINGLE_PARTICLE = dict(
 _NO_PARTICLES = dict(
     _SINGLE_PARTICLE,
     T_g=np.zeros(0) * U.K,
-    mHI_g=np.zeros(0) * U.Msun,
+    m_g=np.zeros(0) * U.Msun,
+    fHI_g=1.0,
     xyz_g=np.zeros((0, 3)) * U.kpc,
     vxyz_g=np.zeros((0, 3)) * U.km * U.s**-1,
     hsm_g=np.zeros(0) * U.kpc,
@@ -137,7 +139,8 @@ _NO_PARTICLES = dict(
 # with random velocities between -20 and 20 km/s, in the Hubble flow (h = 0.7) at 3 Mpc:
 _MANY_PARTICLES = dict(
     T_g=np.ones(100) * 1.0e4 * U.K,
-    mHI_g=np.ones(100) * 1.0e4 * U.Msun,
+    m_g=np.ones(100) * 1.0e4 * U.Msun,
+    fHI_g=1.0,
     xyz_g=(np.random.rand(300).reshape((100, 3)) - 0.5) * 10 * U.kpc,
     vxyz_g=(np.random.rand(300).reshape((100, 3)) - 0.5) * 40 * U.km * U.s**-1,
     hsm_g=np.ones(100) * U.kpc,
@@ -152,7 +155,8 @@ _MANY_PARTICLES = dict(
 # and the last should fall back to a DiracDeltaKernel:
 _ADAPTIVE_KERNEL_TEST_PARTICLES = dict(
     T_g=np.ones(4) * 1.0e4 * U.K,
-    mHI_g=np.ones(4) * 1.0e4 * U.Msun,
+    m_g=np.ones(4) * 1.0e4 * U.Msun,
+    fHI_g=1.0,
     xyz_g=np.ones((4, 3)) * 1.0e-3 * U.kpc,
     vxyz_g=np.zeros((4, 3)) * U.km * U.s**-1,
     hsm_g=np.array([3.0, 1.0, 0.55, 0.1]) * U.kpc,
@@ -164,7 +168,8 @@ _ADAPTIVE_KERNEL_TEST_PARTICLES = dict(
 # temperatures of (0, 1, 2, 3) x 10^4 K, in the Hubble flow (h = 0.7) at 3 Mpc:
 _CROSS = dict(
     T_g=np.arange(4) * 1.0e4 * U.K,
-    mHI_g=np.ones(4) * 1.0e4 * U.Msun,
+    m_g=np.ones(4) * 1.0e4 * U.Msun,
+    fHI_g=1.0,
     xyz_g=np.array([[0, 1, 0], [0, 0, 2], [0, -3, 0], [0, 0, -4]]) * U.kpc,
     vxyz_g=np.array([[0, 0, 1], [0, -1, 0], [0, 0, -1], [0, 1, 0]]) * U.km * U.s**-1,
     hsm_g=np.ones(4) * U.kpc,
@@ -289,7 +294,8 @@ def prune_test_cubegen(prune_kwargs: dict) -> tuple[int, int, U.Quantity]:
         vxyz_g=U.Quantity([vx, np.zeros(n) * U.km / U.s, np.zeros(n) * U.km / U.s]).T,
         T_g=np.ones(n) * 1.0e4 * U.K,
         hsm_g=np.ones(n) * 0.3 * U.kpc,
-        mHI_g=mHI_g,
+        m_g=mHI_g,
+        fHI_g=1.0,
         position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
     )
     datacube = DataCube(
@@ -897,6 +903,39 @@ def adaptive_kernel_test_datacube() -> Generator[DataCube, None, None]:
     yield dc
 
 
+def _particles_without(particles: dict, *keys: str) -> dict:
+    """
+    Copy source arguments (e.g. ``_SINGLE_PARTICLE``) without some of them.
+
+    Parameters
+    ----------
+    particles : dict
+        Arguments for :class:`~martini.sources.sph_source.SPHSource`.
+
+    *keys : str
+        The arguments to leave out.
+
+    Returns
+    -------
+    dict
+        The arguments without ``keys``.
+    """
+    return {k: v for k, v in particles.items() if k not in keys}
+
+
+@pytest.fixture(scope="session")
+def particles_without() -> Generator[Callable[..., dict], None, None]:
+    """
+    Provide a function copying source arguments without some of them.
+
+    Yields
+    ------
+    ~collections.abc.Callable
+        The function, see :func:`_particles_without`.
+    """
+    yield _particles_without
+
+
 @pytest.fixture(scope="function")
 def placed_source() -> Generator[SPHSource, None, None]:
     """
@@ -907,9 +946,8 @@ def placed_source() -> Generator[SPHSource, None, None]:
     ~martini.sources.sph_source.SPHSource
         The :class:`~martini.sources.sph_source.SPHSource` instance.
     """
-    particles = {k: v for k, v in _MANY_PARTICLES.items() if k != "position"}
     yield SPHSource(
-        **particles,
+        **_particles_without(_MANY_PARTICLES, "position"),
         position=SkyCoord(
             30 * U.deg,
             -20 * U.deg,
@@ -963,7 +1001,8 @@ def s() -> Generator[SPHSource, None, None]:
     particles = {
         "xyz_g": xyz_g,
         "vxyz_g": vxyz_g,
-        "mHI_g": mHI_g,
+        "m_g": mHI_g,
+        "fHI_g": 1.0,
         "T_g": T_g,
         "hsm_g": hsm_g,
     }
@@ -1275,7 +1314,8 @@ def combined_source() -> Generator[CombinedSource, None, None]:
     v = 100 * U.km / U.s
     source1 = SPHSource(
         T_g=np.ones(n) * 1.0e4 * U.K,
-        mHI_g=np.ones(n) * 1.0e7 * U.Msun,
+        m_g=np.ones(n) * 1.0e7 * U.Msun,
+        fHI_g=1.0,
         xyz_g=U.Quantity(
             [
                 np.zeros(n) * U.kpc,
@@ -1300,7 +1340,8 @@ def combined_source() -> Generator[CombinedSource, None, None]:
     )
     source2 = SPHSource(
         T_g=2 * np.ones(n) * 1.0e4 * U.K,
-        mHI_g=2 * np.ones(n) * 1.0e7 * U.Msun,
+        m_g=2 * np.ones(n) * 1.0e7 * U.Msun,
+        fHI_g=1.0,
         xyz_g=U.Quantity(
             [
                 np.zeros(n) * U.kpc,

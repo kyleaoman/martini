@@ -91,9 +91,20 @@ Particle arrays
 
 The core information required by the :class:`~martini.sources.sph_source.SPHSource` module
 is the set of arrays containing the properties of the particles making up the source.
-These are particle coordinates ``xyz_g``, velocities ``vxyz_g``, HI masses ``mHI_g``,
-smoothing lengths ``hsm_g`` and temperatures ``T_g``. All of these require units attached
-(see above).
+These are particle coordinates ``xyz_g``, velocities ``vxyz_g``, gas masses ``m_g``, HI
+mass fractions ``fHI_g`` (of the gas mass), smoothing lengths ``hsm_g`` and temperatures
+``T_g``. All of these require units attached (see above), except the HI mass fractions,
+which are dimensionless (a single value can be given for all particles, e.g.
+``fHI_g=1.0``). The HI masses of the particles are then ``m_g * fHI_g``, available as the
+``mHI_g`` attribute of the source.
+
+.. note::
+
+    Earlier versions of MARTINI took the HI masses as the ``mHI_g`` argument. This is
+    deprecated, but still accepted for now: it is equivalent to ``m_g=mHI_g, fHI_g=1.0``,
+    i.e. the gas masses are taken to be the HI masses. This makes no difference to the
+    mock observations made with :class:`~martini.martini.Martini`, which depend only on
+    the HI masses (``m_g * fHI_g``).
 
 The position of the source is defined by the ``(0, 0, 0)`` coordinate location. The ``y``
 axis corresponds to right ascension and the ``z`` azis to declination, such that a
@@ -299,7 +310,7 @@ set up like this:
         x=x0, y=y0, z=z0, v_x=vx0, v_y=vy0, v_z=vz0, frame=Galactocentric()
     )
     source = SPHSource.from_coordinates_in_frame(
-        coordinates, position=position, mHI_g=mHI_g, T_g=T_g, hsm_g=hsm_g
+        coordinates, position=position, m_g=m_g, fHI_g=fHI_g, T_g=T_g, hsm_g=hsm_g
     )
 
 Internally, the particles are transformed to the :class:`~astropy.coordinates.ICRS` frame
