@@ -195,15 +195,14 @@ class EAGLESource(SPHSource):
                 "T_g": fetch("Temperature") * U.K,
                 "hsm_g": (fetch("SmoothingLength") * code_to_cm).to(U.kpc)
                 * find_fwhm(_WendlandC2Kernel().kernel),
+                "m_g": (fetch("Mass") * code_to_g).to(U.Msun),
             }
             rho_g = fetch("Density") * U.g * U.cm**-3
             SFR_g = fetch("StarFormationRate")
             Habundance_g = fetch("ElementAbundance/Hydrogen")
-            m_g = fetch("Mass")  # raw, converted in mHI_g below
 
-        particles["mHI_g"] = (
-            m_g
-            * atomic_frac(
+        particles["fHI_g"] = (
+            atomic_frac(
                 redshift,
                 rho_g * Habundance_g / proton_mass,
                 particles["T_g"],
@@ -217,8 +216,8 @@ class EAGLESource(SPHSource):
                 fH=fH,
                 T0=T0,
             )
-            * code_to_g
-        ).to(U.Msun)
+            * U.dimensionless_unscaled
+        )
 
         mask = ng_g == fof
         for k, v in particles.items():

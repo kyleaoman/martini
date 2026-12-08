@@ -67,9 +67,9 @@ class SWIFTGalaxySource(SPHSource):
         ``L_coords=L_coords(incl=0 * U.deg, pa=270 * U.deg, az_rot=0 * U.deg)``. These
         example values are the defaults. Cannot be used at the same time as ``rotation``.
 
-    _mHI_g : ~swiftsimio.objects.cosmo_array, optional
+    _fHI_g : ~swiftsimio.objects.cosmo_array, optional
         If the ``galaxy`` does not provide ``galaxy.gas.atomic_hydrogen_masses``, provide
-        the particle HI masses here.
+        the particle HI mass fractions here.
     """
 
     @deprecated_args(
@@ -84,12 +84,16 @@ class SWIFTGalaxySource(SPHSource):
         position: SkyCoord | None = None,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
-        _mHI_g: U.Quantity[U.Msun] | None = None,
+        _fHI_g: U.Quantity[U.dimensionless_unscaled] | None = None,
     ) -> None:
         assert galaxy is not None
         h = galaxy.metadata.cosmology.h
-        mHI_g = (
-            galaxy.gas.atomic_hydrogen_masses.to_astropy() if _mHI_g is None else _mHI_g
+        m_g = galaxy.gas.masses.to_astropy()
+        fHI_g = (
+            (galaxy.gas.atomic_hydrogen_masses / galaxy.gas.masses).to_astropy()
+            << U.dimensionless_unscaled
+            if _fHI_g is None
+            else _fHI_g
         )
         # SWIFT guarantees smoothing lengths are 2x kernel std
         # We should convert the 2x std of the kernel intrinsically used in the simulation
@@ -122,7 +126,8 @@ class SWIFTGalaxySource(SPHSource):
             "vxyz_g": galaxy.gas.velocities.to_astropy(),
             "T_g": galaxy.gas.temperatures.to_astropy(),
             "hsm_g": hsm_g,
-            "mHI_g": mHI_g,
+            "m_g": m_g,
+            "fHI_g": fHI_g,
         }
         super().__init__(
             position=position,

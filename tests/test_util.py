@@ -106,6 +106,40 @@ class TestDeprecatedArgs:
             warnings.simplefilter("error", DeprecationWarning)
             assert self.f(xy=3, new=4) == (3, 4)
 
+    def test_several_new_arguments(self):
+        """Check that an old argument can be replaced by several new arguments."""
+
+        @deprecated_args(
+            {"total": ("part", "fraction")},
+            combine={("part", "fraction"): lambda total: (total, 1.0)},
+        )
+        def g(part=None, fraction=None):
+            """
+            Return the arguments received, for testing.
+
+            Parameters
+            ----------
+            part : object, optional
+                Argument replacing ``total``.
+
+            fraction : object, optional
+                Argument replacing ``total``.
+
+            Returns
+            -------
+            tuple
+                The arguments.
+            """
+            return part, fraction
+
+        with pytest.warns(
+            DeprecationWarning, match="'total' is deprecated. Use 'part' and 'fraction'"
+        ):
+            assert g(total=3) == (3, 1.0)
+        with pytest.warns(DeprecationWarning):
+            with pytest.raises(TypeError, match="'fraction' cannot be combined"):
+                g(total=3, fraction=0.5)
+
     def test_mixed_raises(self):
         """Check that a new argument cannot be mixed with old ones combined into it."""
         with pytest.warns(DeprecationWarning):

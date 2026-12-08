@@ -226,7 +226,8 @@ def check_known_positions(make, cross_source):
     source = cross_source(
         vxyz_g=U.Quantity([vx, np.zeros(n), np.zeros(n)], U.km / U.s).T,
         hsm_g=np.ones(n) * 1.0e-3 * U.kpc,
-        mHI_g=np.ones(n) * 1.0e8 * U.Msun,
+        m_g=np.ones(n) * 1.0e8 * U.Msun,
+        fHI_g=1.0,
         position=SkyCoord(10 * U.deg, 20 * U.deg, distance=3 * U.Mpc),
     )
     # the arms reach 1-4kpc (about 70-275arcsec) from the centre:
@@ -397,7 +398,8 @@ def check_xy_independence(make, cross_source):
             vxyz_g=U.Quantity(
                 [np.linspace(-20, 20, 4), np.zeros(4), np.zeros(4)], U.km / U.s
             ).T,
-            mHI_g=np.ones(4) * 1.0e6 * U.Msun,
+            m_g=np.ones(4) * 1.0e6 * U.Msun,
+            fHI_g=1.0,
         )
         if rotate:
             source.rotate(Rotation.from_euler("x", 90, degrees=True))
@@ -463,7 +465,8 @@ def check_beam_position_angle_on_sky(make, single_particle_source, bpa):
     """
     source = single_particle_source(
         hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-        mHI_g=np.ones(1) * 1.0e8 * U.Msun,
+        m_g=np.ones(1) * 1.0e8 * U.Msun,
+        fHI_g=1.0,
         position=SkyCoord(10 * U.deg, 20 * U.deg, distance=3 * U.Mpc),
     )
     datacube = DataCube(
@@ -518,7 +521,8 @@ def check_asymmetric_beam_orientation_on_sky(make, single_particle_source):
     """
     source = single_particle_source(
         hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-        mHI_g=np.ones(1) * 1.0e8 * U.Msun,
+        m_g=np.ones(1) * 1.0e8 * U.Msun,
+        fHI_g=1.0,
         position=SkyCoord(10 * U.deg, 20 * U.deg, distance=3 * U.Mpc),
     )
     datacube = DataCube(
@@ -897,8 +901,9 @@ class TestMartini:
             position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
             xyz_g=np.column_stack((np.zeros(ra_off.size), ra_off, dec_off)) * U.kpc,
             vxyz_g=np.column_stack((v_off, np.zeros((v_off.size, 2)))) * U.km / U.s,
-            mHI_g=mass_off * 1.0e4 * U.Msun,
+            m_g=mass_off * 1.0e4 * U.Msun,
             # label particles with their index to find which are kept
+            fHI_g=1.0,
             T_g=(1.0e4 + np.arange(ra_off.size)) * U.K,
             hsm_g=np.ones(ra_off.size) * U.kpc,
         )
@@ -1187,7 +1192,8 @@ class TestMartini:
             vxyz_g=np.zeros((n, 3)) * U.km / U.s,
             T_g=(1.0e4 + np.arange(n)) * U.K,  # label particles to identify survivors
             hsm_g=np.ones(n) * U.kpc,
-            mHI_g=np.ones(n) * 1.0e6 * U.Msun,
+            m_g=np.ones(n) * 1.0e6 * U.Msun,
+            fHI_g=1.0,
             position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
         )
         datacube = DataCube(
@@ -1236,7 +1242,8 @@ class TestMartini:
             vxyz_g=U.Quantity([[0, 0], [0, 0], [0, 0]], U.km / U.s),
             T_g=U.Quantity([1e4, 1e4], U.K),
             hsm_g=U.Quantity([0.1, 0.1], U.kpc),
-            mHI_g=U.Quantity([1e6, 1e6], U.Msun),
+            m_g=U.Quantity([1e6, 1e6], U.Msun),
+            fHI_g=1.0,
             position=SkyCoord(0 * U.deg, 0 * U.deg, distance=10 * U.Mpc),
         )
         datacube = DataCube(

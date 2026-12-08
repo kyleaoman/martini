@@ -160,12 +160,8 @@ class SimbaSource(SPHSource):
                 / h
                 * U.kpc
                 * find_fwhm(_CubicSplineKernel().kernel),
-                "mHI_g": gas["Masses"][()]
-                * fH
-                * gas["GrackleHI"][()]
-                * 1e10
-                / h
-                * U.Msun,
+                "m_g": gas["Masses"][()] * 1e10 / h * U.Msun,
+                "fHI_g": fH * gas["GrackleHI"][()] * U.dimensionless_unscaled,
             }
             del fH, xe, abundances
 
