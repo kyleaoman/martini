@@ -488,15 +488,14 @@ def _keep_half_scale(positions, radii, corner, size):
     ~numpy.ndarray
         Whether each particle counts.
     """
-    offsets = positions - corner - size / 2
-    return (radii * 0.5 < size) & (
-        np.linalg.norm(offsets, axis=1) < radii + size * np.sqrt(3) / 2
-    )
+    # distance from each particle to the nearest point of the cell:
+    nearest = np.clip(positions, corner, corner + size)
+    return (radii * 0.5 < size) & (np.linalg.norm(positions - nearest, axis=1) < radii)
 
 
 def _keep_occupancy(positions, radii, corner, size):
     """
-    Decide which particles count for the occupancy criterion.
+    Decide which particles count for the occupancy criterion (inside the cell).
 
     Parameters
     ----------
@@ -517,18 +516,23 @@ def _keep_occupancy(positions, radii, corner, size):
     ~numpy.ndarray
         Whether each particle counts.
     """
-    return np.sum(np.abs(positions - corner - size / 2), axis=1) < size * 2
+    offsets = positions - corner
+    return np.all((offsets >= 0) & (offsets < size), axis=1)
 
 
 class TestAdaptiveCellGridUtils:
     """Test adaptive cell grid utils."""
 
     def test_keep_particle_occupancy(self):
-        """Check that particles near the cell are selected, regardless of radius."""
+        """Check that particles inside the cell are selected, regardless of radius."""
         cell = (10.0, 100.0, 1000.0, 1.0)
         particles = (
             ((10.5, 100.5, 1000.5), 1, True),
             ((10.5, 100.5, -1000.5), 1e7, False),  # radii should not impact occupancy
+            ((11.2, 100.5, 1000.5), 1, False),  # outside, but near (within L1 2 sizes)
+            ((10.0, 100.0, 1000.0), 1, True),  # on the lower faces (the corner)
+            ((10.5, 101.0, 1000.5), 1, False),  # on an upper face
+            ((10.999, 100.999, 1000.999), 1, True),  # just inside the upper corner
         )
         for position, radius, expected in particles:
             assert (
@@ -546,7 +550,13 @@ class TestAdaptiveCellGridUtils:
             ((10.5, 100.5, -1000.5), 1e7, False),  # too large
             ((10.5, 100.5, -1000.5), 0.1, False),  # too far
             ((10.5, 100.5, 1001.1), 0.25, True),
-            ((11, 101, 1001.11), 0.01, False),  # approximated, using the worst case
+            ((11, 101, 1001.11), 0.01, False),  # beyond the corner
+            # near a face, the sphere enclosing the cell would wrongly intersect:
+            ((10.5, 100.5, 1001.5), 0.4, False),
+            ((10.5, 100.5, 1001.5), 0.6, True),
+            # beyond a corner, along the diagonal (0.3 * sqrt(3) ~ 0.52 away):
+            ((11.3, 101.3, 1001.3), 0.5, False),
+            ((11.3, 101.3, 1001.3), 0.55, True),
         )
         for position, radius, expected in particles:
             assert (
@@ -586,10 +596,10 @@ class TestAdaptiveCellGridUtils:
         "strategy, keep, max_count",
         (
             (refinement.HalfParticleScaleRefinement, _keep_half_scale, 0),
-            (refinement.SingleOccupancyRefinement, _keep_occupancy, 2),
+            (refinement.SingleOccupancyRefinement, _keep_occupancy, 1),
         ),
     )
-    @pytest.mark.parametrize("clustered", (False, True))
+    @pytest.mark.parametrize("clustered", (False, True, "on_boundaries"))
     @pytest.mark.parametrize("ncpu", (1, 2))
     def test_matches_reference(
         self, strategy, keep, max_count, stop_iter, clustered, ncpu
@@ -603,6 +613,11 @@ class TestAdaptiveCellGridUtils:
         if clustered:
             positions[:100] = rng.normal(extent / 2, extent / 10, (100, 3))
             positions[:5] = np.round(positions[:5]) - 0.5  # on cell corners
+        if clustered == "on_boundaries":
+            # on faces, edges and corners of the initial and refined cells:
+            positions[100:150] = (
+                rng.integers(0, 4 * extent.astype(int) + 1, (50, 3)) / 4 - 0.5
+            )
         radii = rng.uniform(0.05, 2, 200) ** 2
         tree = strategy(stop_iter=stop_iter).refine_cell_grid(
             cells, positions, radii, ncpu=ncpu
@@ -614,6 +629,49 @@ class TestAdaptiveCellGridUtils:
         assert len(set(map(tuple, refined.tolist()))) == len(refined)
         assert tree._octree.depth == np.rint(np.log2(size / refined["size"].min()))
         assert tree._octree.depth <= stop_iter
+
+    def test_single_occupancy_result(self):
+        """Check that refined cells contain at most one particle, unless at the limit."""
+        cells = _initial_cells((3, 4, 2), 2.0)
+        rng = np.random.default_rng(3)
+        positions = rng.normal((2.5, 3.5, 1.5), 1.0, (100, 3))
+        positions[-3:] = positions[0]  # coincident particles can't be separated
+        stop_iter = 6
+        tree = refinement.SingleOccupancyRefinement(
+            stop_iter=stop_iter
+        ).refine_cell_grid(cells, positions)
+        refined = refinement._octree_cells(tree)
+        corners = np.column_stack([refined[axis] for axis in "xyz"])
+        offsets = positions[np.newaxis, :, :] - corners[:, np.newaxis, :]
+        sizes = refined["size"][:, np.newaxis, np.newaxis]
+        occupancy = np.all((offsets >= 0) & (offsets < sizes), axis=-1).sum(axis=1)
+        at_limit = refined["size"] == 2.0 / 2**stop_iter
+        assert np.all(occupancy[~at_limit] <= 1)
+        assert np.all(occupancy[at_limit] <= 4)
+        assert np.any(occupancy == 4)  # the coincident particles, at the limit
+        assert occupancy.sum() == np.sum(  # every particle in the grid is in one cell
+            np.all((positions >= -0.5) & (positions < [5.5, 7.5, 3.5]), axis=1)
+        )
+
+    def test_half_scale_result(self):
+        """Check that cells intersecting small enough particles are at the limit."""
+        cells = _initial_cells((3, 4, 2), 2.0)
+        rng = np.random.default_rng(4)
+        positions = rng.uniform(-0.5, (5.5, 7.5, 3.5), (30, 3))
+        radii = rng.uniform(0.2, 2.0, 30)
+        stop_iter = 3
+        tree = refinement.HalfParticleScaleRefinement(
+            stop_iter=stop_iter
+        ).refine_cell_grid(cells, positions, radii)
+        refined = refinement._octree_cells(tree)
+        at_limit = refined["size"] == 2.0 / 2**stop_iter
+        assert np.any(at_limit)
+        for cell, limit in zip(refined, at_limit):
+            corner = np.array([cell["x"], cell["y"], cell["z"]])
+            if not limit:
+                assert not np.any(
+                    _keep_half_scale(positions, radii, corner, cell["size"])
+                )
 
     @pytest.mark.parametrize("strategy", refinement_strategies)
     def test_tree_matches_rebuilt(self, strategy):

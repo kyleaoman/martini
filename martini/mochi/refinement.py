@@ -19,7 +19,7 @@ if TYPE_CHECKING or not NUMBA_AVAILABLE:
 else:
     from numba import prange
 
-_RF = np.sqrt(3) / 2  # ratio between radius and cell length
+_RF = np.sqrt(3) / 2  # ratio between half of the cell diagonal and the cell size
 
 # Refinement criteria (see _keep_particle):
 _HALF_PARTICLE_SCALE = 0
@@ -46,17 +46,18 @@ def _keep_particle(
     Decide whether a particle counts towards bisecting a cell.
 
     For ``_HALF_PARTICLE_SCALE``, particles count if they are small compared to the cell
-    (half of their radius is less than the cell size) and they intersect the cell. The
-    intersection is approximated (conservatively) by the sphere enclosing the cell: the
-    distance from the particle to the cell centre is less than the particle radius plus
-    half of the cell diagonal.
+    (half of their radius is less than the cell size) and they intersect the cell: the
+    distance from the particle to the nearest point of the cell is less than the
+    particle radius.
 
-    For ``_OCCUPANCY``, particles count if their (L1, or "taxicab") distance from the cell
-    centre is less than twice the cell size. Particle radii are ignored.
+    For ``_OCCUPANCY``, particles count if they are inside the cell. The cell includes its
+    lower faces but not its upper faces, so that a particle on a face shared by two cells
+    is inside exactly one of them. Particle radii are ignored.
 
     Neither criterion depends on the parent of the cell, and any particle that counts for
-    a cell also counts for its parent, so the candidates of a cell can be restricted to
-    the particles that count for its parent.
+    a cell also counts for its parent (a cell is contained in its parent, and the 8
+    children of a cell divide it exactly), so the candidates of a cell can be restricted
+    to the particles that count for its parent.
 
     Can be compiled with :mod:`numba` for faster execution.
 
@@ -87,10 +88,19 @@ def _keep_particle(
     dy = (y - corner_y) - half
     dz = (z - corner_z) - half
     if criterion == _HALF_PARTICLE_SCALE:
-        return radius * 0.5 < size and np.sqrt(dx * dx + dy * dy + dz * dz) < (
-            radius + size * _RF
-        )
-    return abs(dx) + abs(dy) + abs(dz) < size * 2
+        if not radius * 0.5 < size:
+            return False
+        # distance from the particle to the nearest point of the cell, along each axis:
+        ex = max(abs(dx) - half, 0.0)
+        ey = max(abs(dy) - half, 0.0)
+        ez = max(abs(dz) - half, 0.0)
+        return ex * ex + ey * ey + ez * ez < radius * radius
+    # inside, including the lower faces and excluding the upper faces:
+    return (
+        0.0 <= x - corner_x < size
+        and 0.0 <= y - corner_y < size
+        and 0.0 <= z - corner_z < size
+    )
 
 
 def _count_kept(
@@ -581,13 +591,14 @@ class _CompiledRefinement(_BaseRefinementStrategy):
         positions = np.ascontiguousarray(positions, dtype=np.float64).reshape(-1, 3)
         radii = np.ascontiguousarray(radii, dtype=np.float64)
         # candidates of the initial cells, from a search for cell centres within a radius
-        # (slightly enlarged against rounding) enclosing the region where particles count:
+        # (slightly enlarged against rounding) enclosing the region where particles count
+        # (within half of the cell diagonal of the cell, or of its centre for occupancy):
         if criterion == _HALF_PARTICLE_SCALE:
             eligible = np.flatnonzero(radii * 0.5 < root_size)
             search_radii = radii[eligible] + root_size * _RF
         else:
             eligible = np.arange(radii.size)
-            search_radii = np.full(eligible.size, 2 * root_size)
+            search_radii = np.full(eligible.size, root_size * _RF)
         search = find_grid_intersections(
             tuple(root_shape),
             (positions[eligible] - origin) / root_size - 0.5,
@@ -703,10 +714,12 @@ class _CompiledRefinement(_BaseRefinementStrategy):
 
 class SingleOccupancyRefinement(_CompiledRefinement):
     """
-    From a coarse grid, refine until no cells contain more than two nearby particles.
+    From a coarse grid, refine until no cell contains more than one particle.
 
-    A cell is bisected if more than two particles are closer to its centre than twice
-    its size, measured as the L1 ("taxicab") distance. Particle radii are ignored.
+    A cell is bisected if more than one particle is inside it, unless it is ``stop_iter``
+    bisections below the initial cells (so cells may contain more than one particle, e.g.
+    if particles are at the same position). A particle on a face shared by two cells is
+    inside the cell above it. Particle radii are ignored.
 
     Parameters
     ----------
@@ -716,7 +729,7 @@ class SingleOccupancyRefinement(_CompiledRefinement):
 
     name = "single_occupancy"
     _criterion = _OCCUPANCY
-    _max_count = 2
+    _max_count = 1
     _uses_radii = False
 
 
@@ -725,8 +738,9 @@ class HalfParticleScaleRefinement(_CompiledRefinement):
     Refine until cells are smaller than the half radius of intersecting particles.
 
     A cell is bisected if any particle intersects it while half of the particle's
-    radius is smaller than the cell. The intersection is approximated (conservatively)
-    by the sphere enclosing the cell.
+    radius is smaller than the cell, unless it is ``stop_iter`` bisections below the
+    initial cells. A particle intersects a cell if its distance to the nearest point of
+    the cell is less than its radius.
 
     Parameters
     ----------
