@@ -60,6 +60,12 @@ def pytest_configure(config: pytest.Config) -> None:
         "slow: slow test moved to the front of the test order to spread across workers"
         " with ``pytest -n auto --dist loadgroup``",
     )
+    # registered by xdist, but also needed when running without it:
+    config.addinivalue_line(
+        "markers",
+        "xdist_group(name): run tests of a group on the same worker (with ``--dist"
+        " loadgroup``), e.g. to share a session fixture",
+    )
 
 
 def _will_be_skipped(item: pytest.Item) -> bool:
@@ -837,13 +843,12 @@ def dc_wcs(request: FixtureRequest) -> Generator[DataCube, None, None]:
         hdr_wcs = wcs.WCS(hdr)
     if hdr_wcs.wcs.specsys == "":
         dc = DataCube.from_wcs(hdr_wcs, specsys="icrs")
-    elif hdr_wcs.wcs.specsys == "BARYCENT":
+    else:  # the sample headers have SPECSYS unset or BARYCENT
+        assert hdr_wcs.wcs.specsys == "BARYCENT"
         with pytest.warns(
             UserWarning, match="Assuming ICRS barycentric reference system."
         ):
             dc = DataCube.from_wcs(hdr_wcs)
-    else:
-        dc = DataCube.from_wcs(hdr_wcs)
     dc._allocate_cube()
     yield dc
 
@@ -1471,6 +1476,59 @@ def idia_to_hdulist(
         The function, see :func:`_idia_to_hdulist`.
     """
     yield _idia_to_hdulist
+
+
+@pytest.fixture(scope="session")
+def swiftgalaxy_web_examples(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Generator[object, None, None]:
+    """
+    Provide the example data of :mod:`swiftgalaxy`, downloaded to a temporary directory.
+
+    The files (about 350 MB) are downloaded on first use (once per session, or per worker
+    with :mod:`xdist`, so tests using them should share an ``xdist_group``). Skips the
+    test if :mod:`swiftgalaxy` (optional dependency) is not available.
+
+    Parameters
+    ----------
+    tmp_path_factory : ~pytest.TempPathFactory
+        Makes the temporary directory for the files.
+
+    Yields
+    ------
+    ~swiftgalaxy.demo_data.WebExamples
+        The examples, e.g. ``.virtual_snapshot`` and ``.soap`` give paths to the files.
+    """
+    demo_data = pytest.importorskip(
+        "swiftgalaxy.demo_data",
+        reason="swiftgalaxy (optional dependency) not available.",
+    )
+    examples = demo_data.WebExamples()
+    examples._demo_data_dir = tmp_path_factory.mktemp("swiftgalaxy_demo_data")
+    yield examples
+
+
+@pytest.fixture(scope="function")
+def swift_galaxy(swiftgalaxy_web_examples: object) -> Generator[object, None, None]:
+    """
+    Provide a galaxy from the example data of :mod:`swiftgalaxy` (an EAGLE-like run).
+
+    Parameters
+    ----------
+    swiftgalaxy_web_examples : ~swiftgalaxy.demo_data.WebExamples
+        The example data (the ``swiftgalaxy_web_examples`` fixture).
+
+    Yields
+    ------
+    ~swiftgalaxy.reader.SWIFTGalaxy
+        The first galaxy of the SOAP catalogue of the example data.
+    """
+    from swiftgalaxy import SWIFTGalaxy, SOAP
+
+    yield SWIFTGalaxy(
+        swiftgalaxy_web_examples.virtual_snapshot,  # type: ignore[attr-defined]
+        SOAP(swiftgalaxy_web_examples.soap, soap_index=0),  # type: ignore[attr-defined]
+    )
 
 
 # timestamp at the start of each line of the log:

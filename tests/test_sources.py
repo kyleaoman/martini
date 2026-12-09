@@ -10,7 +10,13 @@ from requests.exceptions import HTTPError
 from scipy.spatial.transform import Rotation
 from astropy import units as U
 from martini.datacube import DataCube, HIfreq
-from martini.sources import SPHSource, TNGSource, CombinedSource, EmptySourceWarning
+from martini.sources import (
+    SPHSource,
+    TNGSource,
+    SWIFTGalaxySource,
+    CombinedSource,
+    EmptySourceWarning,
+)
 from martini.L_coords import L_coords
 from martini import Martini
 from martini.sph_kernels import CubicSplineKernel
@@ -1786,13 +1792,83 @@ class TestSOSource:
         raise NotImplementedError
 
 
+# the example data are downloaded (about 350 MB), once for the group:
+@pytest.mark.slow
+@pytest.mark.xdist_group("swiftgalaxy")
 class TestSWIFTGalaxySource:
     """Test the functionality of the swiftgalaxy-specific source module."""
 
-    @pytest.mark.xfail
-    def test_stuff(self):
-        """Reminder to test SWIFTGalaxy source module."""
-        raise NotImplementedError
+    position = SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc)
+
+    def test_particles(self, swift_galaxy):
+        """Check that the source holds the gas particles of the galaxy."""
+        source = SWIFTGalaxySource(swift_galaxy, position=self.position)
+        gas = swift_galaxy.gas
+        assert source.npart == gas.masses.size
+        assert source.h == swift_galaxy.metadata.cosmology.h
+        assert U.allclose(
+            source.coordinates_g.get_xyz(xyz_axis=1), gas.coordinates.to_astropy()
+        )
+        assert U.allclose(
+            source.coordinates_g.differentials["s"].get_d_xyz(xyz_axis=1),
+            gas.velocities.to_astropy(),
+        )
+        assert U.allclose(source.T_g, gas.temperatures.to_astropy())
+        assert U.allclose(source.m_g, gas.masses.to_astropy())
+        assert U.allclose(source.mHI_g, gas.atomic_hydrogen_masses.to_astropy())
+
+    def test_smoothing_lengths(self, swift_galaxy):
+        """Check that smoothing lengths are converted to the FWHM of the kernel."""
+        assert (
+            swift_galaxy.metadata.hydro_scheme["Kernel function"]
+            == b"Cubic spline (M4)"
+        )
+        source = SWIFTGalaxySource(swift_galaxy, position=self.position)
+        # compact support of the cubic spline per SWIFT smoothing length, and FWHM per
+        # compact support:
+        assert U.allclose(
+            source.hsm_g,
+            swift_galaxy.gas.smoothing_lengths.to_astropy() * 1.825742 * 0.722352,
+        )
+
+    def test_fHI_g(self, swift_galaxy):
+        """Check that given HI fractions are used instead of those of the galaxy."""
+        source = SWIFTGalaxySource(swift_galaxy, position=self.position, fHI_g=0.5)
+        assert np.all(source.fHI_g == 0.5)
+        assert U.allclose(source.mHI_g, 0.5 * swift_galaxy.gas.masses.to_astropy())
+
+    @pytest.mark.parametrize("to_astropy", (False, True))
+    def test_mHI_g_deprecated(self, swift_galaxy, to_astropy):
+        """Check that deprecated HI masses are replaced by HI fractions, with warning."""
+        mHI_g = swift_galaxy.gas.atomic_hydrogen_masses
+        if to_astropy:
+            mHI_g = mHI_g.to_astropy()
+        with pytest.warns(DeprecationWarning, match="'_mHI_g' is deprecated"):
+            source = SWIFTGalaxySource(
+                swift_galaxy, position=self.position, _mHI_g=mHI_g
+            )
+        assert U.allclose(
+            source.fHI_g,
+            (
+                swift_galaxy.gas.atomic_hydrogen_masses / swift_galaxy.gas.masses
+            ).to_astropy(),
+        )
+        assert U.allclose(
+            source.mHI_g, swift_galaxy.gas.atomic_hydrogen_masses.to_astropy()
+        )
+
+    def test_deprecated_position(self, swift_galaxy):
+        """Check that deprecated position arguments are combined into a position."""
+        with pytest.warns(DeprecationWarning, match="'distance' is deprecated"):
+            source = SWIFTGalaxySource(swift_galaxy, distance=3 * U.Mpc)
+        assert U.isclose(source.distance, 3 * U.Mpc)
+
+    def test_record(self, swift_galaxy):
+        """Check the record of the construction of the source."""
+        text = repr(SWIFTGalaxySource(swift_galaxy, position=self.position))
+        assert text.startswith("SWIFTGalaxySource(\n    galaxy=SWIFTGalaxy at ")
+        assert "EagleSingleVirtual.hdf5" in text
+        assert "    fHI_g=None,\n" in text
 
 
 class TestColibreSource:
