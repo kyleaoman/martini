@@ -5,6 +5,8 @@ Provides the FITS headers of the data cube and beam (shared by the FITS and HDF5
 and writes HDF5 files following the IDIA schema used by the CARTA image viewer
 (https://cartavis.org/), as written by its FITS converter ``fits2idia``
 (https://github.com/CARTAvis/fits2idia).
+
+The log of a run is recorded in ``HISTORY`` cards of FITS headers.
 """
 
 import re
@@ -29,8 +31,11 @@ _HISTORY_WIDTH = 72
 
 # version of the IDIA schema written:
 _IDIA_SCHEMA_VERSION = "0.3"
-# FITS keywords that are not stored in IDIA files:
-_IDIA_SKIPPED_KEYWORDS = frozenset(("COMMENT", "HISTORY", ""))
+# FITS keywords that are not stored in IDIA files (HISTORY cards are stored as numbered
+# attributes, see _IDIA_HISTORY_PREFIX):
+_IDIA_SKIPPED_KEYWORDS = frozenset(("COMMENT", ""))
+# prefix of the attributes (numbered from 1) storing HISTORY cards in IDIA files:
+_IDIA_HISTORY_PREFIX = "MARTINI"
 # mipmaps are made until both image axes are at most twice this size:
 _IDIA_MIN_MIPMAP_SIZE = 128
 # image planes are chunked if both image axes are at least this size:
@@ -113,9 +118,7 @@ def _add_log_history(header: fits.Header, log: str) -> None:
     """
     Record a log in ``HISTORY`` cards of a FITS header, one or more cards per line.
 
-    Characters that FITS headers cannot hold (non-printable or non-ASCII, e.g. emoji) are
-    removed, each with one adjacent space. Lines longer than a card are wrapped, with the
-    continuation indented 4 spaces more than the line.
+    See :func:`_log_history_lines` for the conversion of the log to the cards.
 
     Parameters
     ----------
@@ -125,21 +128,46 @@ def _add_log_history(header: fits.Header, log: str) -> None:
     log : str
         The log, one entry per line.
     """
+    for line in _log_history_lines(log):
+        header.add_history(line)
+    return
+
+
+def _log_history_lines(log: str) -> list[str]:
+    """
+    Convert a log to the lines of ``HISTORY`` cards of a FITS header.
+
+    Characters that FITS headers cannot hold (non-printable or non-ASCII, e.g. emoji) are
+    removed, each with one adjacent space. Lines longer than a card are wrapped, with the
+    continuation indented 4 spaces more than the line.
+
+    Parameters
+    ----------
+    log : str
+        The log, one entry per line.
+
+    Returns
+    -------
+    list
+        The lines, each at most 72 characters.
+    """
+    lines = []
     for line in log.splitlines():
         line = re.sub(r" ?[^\x20-\x7e]", "", line)
         if len(line) <= _HISTORY_WIDTH:
-            header.add_history(line)
+            lines.append(line)
             continue
         indent = line[: len(line) - len(line.lstrip(" "))]
-        for piece in textwrap.wrap(
-            line,
-            _HISTORY_WIDTH,
-            subsequent_indent=indent + "    ",
-            break_long_words=True,
-            break_on_hyphens=False,
-        ):
-            header.add_history(piece)
-    return
+        lines.extend(
+            textwrap.wrap(
+                line,
+                _HISTORY_WIDTH,
+                subsequent_indent=indent + "    ",
+                break_long_words=True,
+                break_on_hyphens=False,
+            )
+        )
+    return lines
 
 
 def _beam_fits_header(datacube: DataCube, beam: _BaseBeam) -> fits.Header:
@@ -303,15 +331,20 @@ def _idia_planes(data: np.ndarray) -> Iterator[tuple[tuple[int, ...], np.ndarray
 
 
 def _write_idia(
-    f: "h5py.File", header: fits.Header, data: np.ndarray, precompute: bool = False
+    f: "h5py.File",
+    header: fits.Header,
+    data: np.ndarray,
+    precompute: bool = False,
+    log: str | None = None,
 ) -> None:
     """
     Write an image to an IDIA file.
 
     The image is the dataset ``0/DATA`` (as float32), with the FITS header cards (except
-    ``COMMENT`` and ``HISTORY`` cards) as attributes of the group ``0`` in the order of
-    the header, after the attributes ``SCHEMA_VERSION``, ``HDF5_CONVERTER`` and
-    ``HDF5_CONVERTER_VERSION``. Card comments are not stored.
+    ``COMMENT`` cards) as attributes of the group ``0`` in the order of the header, after
+    the attributes ``SCHEMA_VERSION``, ``HDF5_CONVERTER`` and ``HDF5_CONVERTER_VERSION``.
+    Card comments are not stored. ``HISTORY`` cards (which cannot share an attribute
+    name) are stored last, in attributes ``MARTINI0001``, ``MARTINI0002``, etc.
 
     Parameters
     ----------
@@ -330,21 +363,33 @@ def _write_idia(
         If ``True``, also write the statistics, mipmaps and (for more than one channel)
         the image with the axes reversed, as ``fits2idia`` does, for CARTA to use instead
         of computing them.
+
+    log : str, optional
+        A log to store exactly (with all characters and lines) in the string dataset
+        ``0/MartiniLog``. This is not part of the IDIA schema, and is ignored by CARTA.
     """
+    import h5py
+
     group = f.create_group("0", track_order=True)
     group.attrs["SCHEMA_VERSION"] = _idia_attribute(_IDIA_SCHEMA_VERSION)
     group.attrs["HDF5_CONVERTER"] = _idia_attribute("martini")
     group.attrs["HDF5_CONVERTER_VERSION"] = _idia_attribute(martini_version)
     for card in header.cards:
-        if card.keyword in _IDIA_SKIPPED_KEYWORDS:
+        if card.keyword in _IDIA_SKIPPED_KEYWORDS or card.keyword == "HISTORY":
             continue
         group.attrs[card.keyword] = _idia_attribute(card.value)
+    for i, value in enumerate(header.get("HISTORY", ()), start=1):
+        group.attrs[f"{_IDIA_HISTORY_PREFIX}{i:04d}"] = _idia_attribute(
+            str(value).replace("'", '"')
+        )
     dataset = group.create_dataset(
         "DATA", shape=data.shape, dtype="<f4", chunks=_idia_chunks(data.shape)
     )
     # write in planes to avoid copying the whole (transposed) array:
     for index, plane in _idia_planes(data):
         dataset[index] = plane
+    if log is not None:
+        group.create_dataset("MartiniLog", data=log, dtype=h5py.string_dtype())
     if precompute:
         _write_idia_statistics(group, data)
         _write_idia_mipmaps(group, data)

@@ -43,8 +43,9 @@ class TestFITSCompliant:
             fits.open(tmp_path / "cube.fits") as written,
             fits.open(tmp_path / "cube_rt.fits") as round_trip,
         ):
-            # the log (HISTORY cards) is not (yet) stored in HDF5 files:
-            written[0].header.remove("HISTORY", remove_all=True)
+            # the logs (HISTORY cards) differ, they go up to the writing of each file:
+            for hdul in (written, round_trip):
+                hdul[0].header.remove("HISTORY", remove_all=True)
             diff = fits.FITSDiff(
                 written,
                 round_trip,

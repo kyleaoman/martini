@@ -22,7 +22,7 @@ from martini.sph_kernels import (
 )
 from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
 from martini._logging import _ProgressLogger, _format_duration
-from martini._writers import _add_log_history
+from martini._writers import _add_log_history, _log_history_lines
 from martini._recording import (
     _Recorded,
     _format_value,
@@ -835,6 +835,24 @@ class TestMartiniLogging:
         written = "".join("".join(history).split())
         assert "".join(log.split()).startswith(written)
         assert "Launched MARTINI" in history[0]
+
+    @pytest.mark.parametrize("memmap", (False, True))
+    def test_hdf5_log(self, m_init, tmp_path, h5py, memmap):
+        """Check that HDF5 files store the log so far, exactly and line by line."""
+        m_init.insert_source_in_cube(progressbar=False)
+        filename = str(tmp_path / "cube.hdf5")
+        f = m_init.write_hdf5(filename, memmap=memmap)
+        if not memmap:
+            f = h5py.File(filename, "r")
+        with f:
+            log = f["0/MartiniLog"].asstr()[()]
+            attrs = f["0"].attrs
+            lines = [attrs[key].decode() for key in attrs if key.startswith("MARTINI")]
+        # the log up to writing (only the end message of writing follows):
+        assert m_init._logger.full_log().startswith(log)
+        assert "\N{COCKTAIL GLASS}" in log
+        assert ".write_hdf5(" in log.splitlines()
+        assert lines == [line.replace("'", '"') for line in _log_history_lines(log)]
 
     def test_global_profile(self, gp):
         """Check the configuration and operations of GlobalProfile."""

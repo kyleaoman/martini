@@ -2118,6 +2118,10 @@ class Martini(_BaseMartini):
         data cube (as written by :meth:`~martini.martini.Martini.write_fits`, without
         comments) are attributes of the group ``0``.
 
+        The log of the run (configuration, operations and messages) is stored line by
+        line in attributes ``MARTINI0001``, ``MARTINI0002``, etc. of the group ``0``,
+        and in the string dataset ``0/MartiniLog``.
+
         Requires the :mod:`h5py` package.
 
         Parameters
@@ -2163,11 +2167,11 @@ class Martini(_BaseMartini):
             step.end = f"Wrote HDF5 file {filename}"
 
             data = _cube_fits_data(self._datacube)
+            log = self._logger.full_log()
+            header = _cube_fits_header(self._datacube, self.beam, obj_name)
+            _add_log_history(header, log)
             # the header of the data cube as written to a single precision FITS file:
-            header = fits.PrimaryHDU(
-                header=_cube_fits_header(self._datacube, self.beam, obj_name),
-                data=data,
-            ).header.copy()
+            header = fits.PrimaryHDU(header=header, data=data).header.copy()
             header["BITPIX"] = _FITS_BITPIX["float32"]
 
             mode = "w" if overwrite else "x"
@@ -2175,7 +2179,7 @@ class Martini(_BaseMartini):
             h5_kwargs = {"backing_store": False} if memmap else {}
             f = h5py.File(filename, mode, driver=driver, **h5_kwargs)
             try:
-                _write_idia(f, header, data, precompute=not compact)
+                _write_idia(f, header, data, precompute=not compact, log=log)
             except BaseException:
                 f.close()
                 raise
