@@ -3,6 +3,7 @@
 import contextlib
 import functools
 import os
+import re
 from collections.abc import Callable, Generator
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -1529,6 +1530,42 @@ def swift_galaxy(swiftgalaxy_web_examples: object) -> Generator[object, None, No
         swiftgalaxy_web_examples.virtual_snapshot,  # type: ignore[attr-defined]
         SOAP(swiftgalaxy_web_examples.soap, soap_index=0),  # type: ignore[attr-defined]
     )
+
+
+def _mass_percentages(m: _BaseMartini) -> dict[str, int]:
+    """
+    Get the logged percentages of the source mass in the cube, before and after pruning.
+
+    Parameters
+    ----------
+    m : ~martini.martini._BaseMartini
+        The mock observation, with the source inserted.
+
+    Returns
+    -------
+    dict
+        The percentages, keyed by ``"before"`` and ``"after"`` (if logged).
+    """
+    pattern = re.compile(
+        r"\s*\[(\d+)% of initial source mass (before|after) pruning\]$"
+    )
+    matches = (pattern.match(record[11:]) for record in m._logger.records)
+    return {match[2]: int(match[1]) for match in matches if match}
+
+
+@pytest.fixture(scope="session")
+def mass_percentages() -> Generator[
+    Callable[[_BaseMartini], dict[str, int]], None, None
+]:
+    """
+    Provide a function getting the logged percentages of the source mass in the cube.
+
+    Yields
+    ------
+    ~collections.abc.Callable
+        The function, see :func:`_mass_percentages`.
+    """
+    yield _mass_percentages
 
 
 # timestamp at the start of each line of the log:

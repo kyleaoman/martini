@@ -1312,12 +1312,40 @@ class _BaseMartini(_Recorded):
                     step.annotation = f"on {insert_used_ncpu} cores"
         return
 
+    def _mass_fraction_messages(
+        self, inserted_mass: U.Quantity[U.Msun]
+    ) -> tuple[str, ...]:
+        """
+        Format the inserted mass as percentages of the source mass, with pruning.
+
+        Parameters
+        ----------
+        inserted_mass : ~astropy.units.Quantity
+            The mass in the cube (or spectrum).
+
+        Returns
+        -------
+        tuple
+            Messages giving the percentage of the source mass before pruning and after
+            pruning, each only if that mass is not zero.
+        """
+        return tuple(
+            f"  [{(inserted_mass / source_mass).to_value(U.percent):.0f}% of initial"
+            f" source mass {when} pruning]"
+            for source_mass, when in (
+                (self.source.input_mass, "before"),
+                (self.source.mHI_g.sum(), "after"),
+            )
+            if source_mass > 0
+        )
+
     def _log_insertion_summary(self) -> None:
         """
         Log a summary of the cube after inserting the source.
 
         The flux density and mass in the cube (excluding padding), with the mass as a
-        fraction of the initial source mass, and the maximum and median non-zero pixel.
+        fraction of the source mass before and after pruning, and the maximum and median
+        non-zero pixel.
         """
         # sum over (views of) the cube first, then apply scalar factors, to avoid
         # allocating cube-sized temporary arrays:
@@ -1344,14 +1372,7 @@ class _BaseMartini(_Recorded):
             f"Mass in cube (assuming distance {self.source.distance:.2f} and a"
             " spatially resolved source):"
             f" {inserted_mass:.2e}",
-            *(
-                (
-                    f"  [{inserted_mass / self.source.input_mass * 100 << 1:.0f}%"
-                    " of initial source mass]",
-                )
-                if self.source.input_mass > 0
-                else ()
-            ),
+            *self._mass_fraction_messages(inserted_mass),
             f"Maximum pixel: {self._datacube._array.max():.2e}",
             *(
                 (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
@@ -2472,14 +2493,7 @@ class GlobalProfile(_BaseMartini):
                 f"Flux density in spectrum: {inserted_flux_density:.2e}",
                 f"Mass in spectrum (assuming distance {self.source.distance:.2f}):"
                 f" {inserted_mass:.2e}",
-                *(
-                    (
-                        f"  [{inserted_mass / self.source.input_mass * 100:.0f}%"
-                        " of initial source mass]",
-                    )
-                    if self.source.input_mass > 0
-                    else ()
-                ),
+                *self._mass_fraction_messages(inserted_mass),
                 extra_indent=1,
             )
 

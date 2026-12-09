@@ -12,7 +12,7 @@ from martini.martini import Martini
 from martini.datacube import DataCube
 from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
-from martini.sources import SPHSource
+from martini.sources import SPHSource, EmptySourceWarning
 from martini.sph_kernels import (
     CubicSplineKernel,
     DiracDeltaKernel,
@@ -658,7 +658,7 @@ class TestMartiniMessages:
             for record in m_init._logger.records
         )
 
-    def test_global_profile_messages(self, gp):
+    def test_global_profile_messages(self, gp, mass_percentages):
         """Check that GlobalProfile names the spectrum in its messages."""
         messages = [record[11:] for record in gp._logger.records]
         assert "Pruning particles that will not contribute to spectrum..." in messages
@@ -667,6 +667,37 @@ class TestMartiniMessages:
             message.startswith("Source inserted in spectrum, took ")
             for message in messages
         )
+        assert mass_percentages(gp).keys() == {"before", "after"}
+
+    def test_mass_percentages(
+        self, default_martini, many_particle_source, mass_percentages
+    ):
+        """Check the mass in the cube as percentages of the source mass, with pruning."""
+        # the particles extend beyond the cube, some are pruned:
+        m = default_martini(noise=False, source=many_particle_source())
+        assert m.source.mHI_g.sum() < m.source.input_mass
+        m.insert_source_in_cube(progressbar=False)
+        percentages = mass_percentages(m)
+        assert percentages.keys() == {"before", "after"}
+        assert 0 < percentages["before"] < percentages["after"] <= 100
+
+    def test_mass_percentages_all_pruned(
+        self, default_martini, single_particle_source, mass_percentages
+    ):
+        """Check that no percentage of the source mass after pruning is given if none."""
+        # outside the band of the cube, so pruned:
+        source = single_particle_source(
+            position=SkyCoord(
+                0 * U.deg,
+                0 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=500 * U.km / U.s,
+            )
+        )
+        with pytest.warns(EmptySourceWarning, match="No source particles remain"):
+            m = default_martini(noise=False, source=source)
+        m.insert_source_in_cube(progressbar=False)
+        assert mass_percentages(m) == {"before": 0}
 
 
 class TestMartiniLogging:
