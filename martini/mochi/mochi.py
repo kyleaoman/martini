@@ -7,6 +7,7 @@ Provides :class:`~martini.martini.Mochi`, the main class of the package.
 import numpy as np
 from astropy import units as U
 from martini.martini import Martini, _requires_locked
+from martini._recording import _recorded_init, _recorded_call
 from martini.datacube import DataCube
 from martini.beams import _BaseBeam
 from martini.sources import SPHSource
@@ -179,6 +180,7 @@ class Mochi(Martini):
     los_depth: U.Quantity[U.kpc]
 
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         *,
@@ -450,6 +452,7 @@ class Mochi(Martini):
         )
 
     @_requires_locked
+    @_recorded_call
     def insert_source_in_cube(
         self,
         skip_validation: bool = False,
@@ -582,7 +585,7 @@ class Mochi(Martini):
                 depth = int(np.rint(np.log2(cell_grid.cell_size / sizes.min())))
                 step.end = (
                     f"Refined cell grid to {sizes.size} cells (depth {depth}, "
-                    f"{self.refinement_strategy})"
+                    f"{self.refinement_strategy.name})"
                 )
                 step.annotation = f"on {ncpu} cores"
         with log.step(
@@ -612,13 +615,13 @@ class Mochi(Martini):
             cell_grid.free_particle_locations()
             step.end = (
                 f"Interpolated {self.source.npart} particles onto the cells "
-                f"({self.interpolant})"
+                f"({self.interpolant.name})"
             )
             step.annotation = f"on {ncpu} cores"
 
         with log.step(
             "Evaluating radiative transfer...",
-            f"Assembled cube ({self.radiative_transfer})",
+            f"Assembled cube ({self.radiative_transfer.name})",
             quiet=quiet,
         ) as step:
             datacube_array = cell_grid.eval_radiative_transfer(

@@ -21,6 +21,7 @@ from martini.sph_kernels import (
     ScalarKernel,
 )
 from martini._util import NUMBA_AVAILABLE, numba_threads, _plan_segments
+from martini._recording import _Recorded, _recorded_init
 
 if NUMBA_AVAILABLE:
     from numba import njit
@@ -352,7 +353,7 @@ if NUMBA_AVAILABLE:
 _SearchResult = tuple[FindGridIntersectionsResult, np.ndarray | _CompiledKernel]
 
 
-class _BaseInterpolant(metaclass=ABCMeta):
+class _BaseInterpolant(_Recorded, metaclass=ABCMeta):
     """
     Base class for interpolants of particle properties onto a cell grid.
 
@@ -365,27 +366,9 @@ class _BaseInterpolant(metaclass=ABCMeta):
 
     name: str
 
-    def __str__(self) -> str:
-        """
-        Name the interpolant.
-
-        Returns
-        -------
-        str
-            The name of the interpolant.
-        """
-        return self.name
-
-    def __repr__(self) -> str:
-        """
-        Represent the interpolant.
-
-        Returns
-        -------
-        str
-            The representation of the interpolant.
-        """
-        return f"{type(self).__name__}()"
+    @_recorded_init
+    def __init__(self) -> None:
+        return
 
     def check_kernel(self, sph_kernel: _BaseSPHKernel) -> None:
         """

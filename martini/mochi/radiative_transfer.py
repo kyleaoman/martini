@@ -10,6 +10,7 @@ from martini._util import (
     resolve_ncpu,
 )
 from martini._grid_search import _balanced_blocks, _threads
+from martini._recording import _Recorded, _recorded_init
 from martini.datacube import DataCube
 from martini.spectral_models import (
     _BaseSpectrum,
@@ -127,7 +128,7 @@ class _CellSource:
             setattr(self, name, field)
 
 
-class _BaseRadiativeTransfer(metaclass=ABCMeta):
+class _BaseRadiativeTransfer(_Recorded, metaclass=ABCMeta):
     """
     Base class for radiative transfer, assembling the fields on a cell grid into a cube.
 
@@ -140,27 +141,9 @@ class _BaseRadiativeTransfer(metaclass=ABCMeta):
 
     name: str
 
-    def __str__(self) -> str:
-        """
-        Name the radiative transfer.
-
-        Returns
-        -------
-        str
-            The name of the radiative transfer.
-        """
-        return self.name
-
-    def __repr__(self) -> str:
-        """
-        Represent the radiative transfer.
-
-        Returns
-        -------
-        str
-            The representation of the radiative transfer.
-        """
-        return f"{type(self).__name__}()"
+    @_recorded_init
+    def __init__(self) -> None:
+        return
 
     @abstractmethod
     def radiative_transfer(

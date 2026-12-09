@@ -4,6 +4,7 @@ from abc import ABCMeta, abstractmethod
 import numpy as np
 from typing import TYPE_CHECKING
 from martini._util import NUMBA_AVAILABLE, resolve_ncpu
+from martini._recording import _Recorded, _recorded_init
 from martini._grid_search import (
     Octree,
     _OctreeArrays,
@@ -272,7 +273,7 @@ def _octree_cells(octree: Octree) -> np.ndarray:
     return cells
 
 
-class _BaseRefinementStrategy(metaclass=ABCMeta):
+class _BaseRefinementStrategy(_Recorded, metaclass=ABCMeta):
     """
     Base class for strategies refining a uniform grid of cells into an adaptive grid.
 
@@ -289,30 +290,9 @@ class _BaseRefinementStrategy(metaclass=ABCMeta):
 
     name: str
 
+    @_recorded_init
     def __init__(self, stop_iter: int = 8) -> None:
         self.stop_iter = stop_iter
-
-    def __str__(self) -> str:
-        """
-        Name the refinement strategy.
-
-        Returns
-        -------
-        str
-            The name of the refinement strategy.
-        """
-        return self.name
-
-    def __repr__(self) -> str:
-        """
-        Represent the refinement strategy.
-
-        Returns
-        -------
-        str
-            The representation of the refinement strategy.
-        """
-        return f"{type(self).__name__}(stop_iter={self.stop_iter})"
 
     @abstractmethod
     def refine_cell_grid(

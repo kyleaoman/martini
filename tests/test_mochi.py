@@ -244,7 +244,7 @@ refinement_strategies = (
     refinement.HalfParticleScaleRefinement,
     refinement.SingleOccupancyRefinement,
 )
-interpolant_ids = tuple(map(str, interpolants))
+interpolant_ids = tuple(interpolant.name for interpolant in interpolants)
 interpolant_classes = {
     "sph": module_interpolants.SPHInterpolant,
     "mfm": module_interpolants.MFMInterpolant,
@@ -1920,9 +1920,9 @@ class TestComponentClasses:
         ),
     )
     def test_names(self, interpolant, name):
-        """Check that interpolants are named by str and represented by repr."""
-        assert str(interpolant) == name
-        assert repr(interpolant) == f"{type(interpolant).__name__}()"
+        """Check that interpolants are named, and recorded (shown by str)."""
+        assert interpolant.name == name
+        assert str(interpolant) == f"{type(interpolant).__name__}()"
 
     def test_check_kernel(self):
         """Check the kernels that interpolants reject or warn about."""
@@ -1946,25 +1946,27 @@ class TestComponentClasses:
     @pytest.mark.parametrize(
         ("component", "name", "representation"),
         (
-            (OpticallyThinRadiativeTransfer(), "optically_thin", None),
+            (
+                OpticallyThinRadiativeTransfer(),
+                "optically_thin",
+                "OpticallyThinRadiativeTransfer()",
+            ),
             (
                 refinement.HalfParticleScaleRefinement(),
                 "half_particle_scale",
-                "HalfParticleScaleRefinement(stop_iter=8)",
+                "HalfParticleScaleRefinement(\n    stop_iter=8,\n)",
             ),
             (
                 refinement.SingleOccupancyRefinement(stop_iter=3),
                 "single_occupancy",
-                "SingleOccupancyRefinement(stop_iter=3)",
+                "SingleOccupancyRefinement(\n    stop_iter=3,\n)",
             ),
         ),
     )
     def test_component_names(self, component, name, representation):
         """Check that radiative transfers and refinement strategies are named."""
-        assert str(component) == name
-        if representation is None:
-            representation = f"{type(component).__name__}()"
-        assert repr(component) == representation
+        assert component.name == name
+        assert str(component) == representation
 
     @staticmethod
     def _mochi_kwargs(many_particle_source):
@@ -1998,6 +2000,28 @@ class TestComponentClasses:
             radiative_transfer=OpticallyThinRadiativeTransfer(),
             refinement_strategy=refinement.HalfParticleScaleRefinement(),
         )
+
+    def test_record(self, many_particle_source):
+        """Check that Mochi records its arguments, components and insertion."""
+        m = Mochi(quiet=True, **self._mochi_kwargs(many_particle_source))
+        text = str(m)
+        assert text.startswith("Mochi(\n")
+        for line in (
+            "    los_depth=2.0 kpc,",
+            "    interpolant=SPHInterpolant(),",
+            "    radiative_transfer=OpticallyThinRadiativeTransfer(),",
+            "    refinement_strategy=HalfParticleScaleRefinement(",
+            "        stop_iter=8,",
+            "    adaptive_grid=True,",
+        ):
+            assert line in text.splitlines()
+        m.insert_source_in_cube(progressbar=False)
+        assert ".insert_source_in_cube(" in m._logger.operations
+        # messages name the components (not their records):
+        log = "\n".join(m._logger.records)
+        assert "half_particle_scale), took " in log
+        assert " onto the cells (sph), took " in log
+        assert "Assembled cube (optically_thin), took " in log
 
     @pytest.mark.parametrize("stokes_axis", (False, True))
     def test_cube_layout(self, many_particle_source, stokes_axis):
