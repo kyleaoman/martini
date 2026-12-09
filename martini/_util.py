@@ -56,6 +56,7 @@ _FITS_BITPIX = {
     "float32": -32,
     "float64": -64,
 }
+_FITS_COMPRESSED_EXTENSIONS = (".gz", ".zip", ".bz2", ".xz")
 
 
 def resolve_ncpu(ncpu: int) -> int:

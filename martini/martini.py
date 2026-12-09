@@ -44,6 +44,7 @@ from martini._util import (
     _to_unit_in_place,
     HIfreq,
     _FITS_BITPIX,
+    _FITS_COMPRESSED_EXTENSIONS,
     _plan_segments,
 )
 from martini._logging import _ProgressLogger
@@ -2081,8 +2082,9 @@ class Martini(_BaseMartini):
             # flip axes to write
             data = _cube_fits_data(self._datacube)
             out_dtype = np.dtype(dtype) if dtype is not None else data.dtype
-            if out_dtype.name not in _FITS_BITPIX:
-                # let astropy handle conversion
+            compressed = os.path.splitext(filename)[1] in _FITS_COMPRESSED_EXTENSIONS
+            if compressed or out_dtype.name not in _FITS_BITPIX:
+                # let astropy handle compression and conversion
                 hdu = fits.PrimaryHDU(
                     header=header, data=data.astype(out_dtype, copy=False)
                 )

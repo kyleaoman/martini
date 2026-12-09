@@ -770,6 +770,22 @@ class TestMartini:
             )
             assert diff.identical, diff.report()
 
+    @pytest.mark.parametrize(
+        "extension, magic", ((".gz", b"\x1f\x8b"), (".bz2", b"BZh"))
+    )
+    def test_fits_compressed(self, m_init, tmp_path, extension, magic):
+        """Check that FITS files with a compression extension are compressed."""
+        m_init.write_fits(tmp_path / "cube.fits")
+        # with the default (native) data type, which is otherwise streamed:
+        m_init.write_fits(tmp_path / f"cube.fits{extension}")
+        with open(tmp_path / f"cube.fits{extension}", "rb") as f:
+            assert f.read(len(magic)) == magic
+        with (
+            fits.open(tmp_path / "cube.fits") as uncompressed,
+            fits.open(tmp_path / f"cube.fits{extension}") as compressed,
+        ):
+            assert np.array_equal(compressed[0].data, uncompressed[0].data)
+
     def test_fits_overwrite(self, m_init, tmp_path):
         """Check that existing FITS files are only replaced if requested."""
         filename = tmp_path / "cube.fits"
