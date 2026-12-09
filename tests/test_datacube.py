@@ -886,14 +886,17 @@ class TestDataCubeLocking:
             ("cube_dtype", np.float32),
         ),
     )
-    def test_locked_cube_rejects_changes(self, dc_zeros_basic, name, value):
-        """Check that the configuration of a locked cube cannot be changed."""
+    def test_settings_read_only(self, dc_zeros_basic, name, value):
+        """Check that the configuration of a cube cannot be changed, locked or not."""
+        before = str(dc_zeros_basic)
+        with pytest.raises(AttributeError, match=f"The {name} of a DataCube cannot"):
+            setattr(dc_zeros_basic, name, value)
         owner = _Owner()  # kept alive, so the cube stays locked
         dc_zeros_basic._lock(owner)
-        with pytest.raises(RuntimeError, match="datacube that is in use by a _Owner"):
+        with pytest.raises(AttributeError, match=f"The {name} of a DataCube cannot"):
             setattr(dc_zeros_basic, name, value)
         dc_zeros_basic._unlock(owner)
-        setattr(dc_zeros_basic, name, value)  # allowed once released
+        assert str(dc_zeros_basic) == before  # nothing recorded
 
     def test_lock_by_another_raises(self, dc_zeros_basic):
         """Check that a locked cube cannot be used by another object."""
@@ -928,7 +931,7 @@ class TestDataCubeLocking:
         copy = dc_zeros_basic.copy()
         assert not copy._locked
         assert (copy.pad_ra, copy.pad_dec) == (2, 3)
-        copy.px_size = 1 * U.arcsec
+        copy._lock(_Owner())  # usable by another object
 
 
 class TestWithoutPad:

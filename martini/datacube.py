@@ -131,14 +131,16 @@ class DataCube(_Recorded, _Lockable):
     of frequency or velocity, but will be converted to have the same units
     as the ``channel_width`` in order to define the channels.
 
-    A data cube used by a :mod:`martini` object (for example
+    The configuration of a data cube (size, resolution, position, channels, etc., given
+    as arguments) cannot be changed once it is created: create a new data cube with the
+    changed arguments instead. A data cube used by a :mod:`martini` object (for example
     :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
-    used by another such object at the same time, and its configuration (size,
-    resolution, position, channels, etc.) cannot be changed.
+    used by another such object at the same time.
     """
 
     _lock_message_name = "datacube"
-    _protected_attributes = frozenset(
+    # configuration set at construction, read-only after that:
+    _settings = frozenset(
         (
             "n_px_ra",
             "n_px_dec",
@@ -230,8 +232,34 @@ class DataCube(_Recorded, _Lockable):
         self._channel_edges = None
         self._channel_mids = None
         self._wcs = None
-
+        self._configured = True  # settings are read-only from here on
         return
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """
+        Set an attribute, unless it is a setting of a data cube that is already created.
+
+        Parameters
+        ----------
+        name : str
+            The name of the attribute.
+
+        value : object
+            The value to set.
+
+        Raises
+        ------
+        AttributeError
+            If the attribute is a setting (e.g. ``px_size``) and the data cube is
+            already created.
+        """
+        if name in self._settings and self.__dict__.get("_configured", False):
+            raise AttributeError(
+                f"The {name} of a DataCube cannot be changed once it is created (the "
+                "rest of its configuration would not follow), create a new DataCube "
+                "instead."
+            )
+        super().__setattr__(name, value)
 
     @property
     def ra(self) -> U.Quantity[U.deg]:
