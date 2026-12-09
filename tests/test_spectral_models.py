@@ -37,11 +37,9 @@ class TestGaussianSpectrum:
             spectral_centre, channel_width = frequency_channels(
                 velocity_spectral_centre, velocity_channel_width
             )
-        elif channel_mode == "velocity":
+        else:
             channel_width = velocity_channel_width
             spectral_centre = velocity_spectral_centre
-        else:
-            raise ValueError("Unknown channel mode.")
         datacube = DataCube(
             n_px_ra=256,
             n_px_dec=256,
@@ -193,11 +191,9 @@ class TestDiracDeltaSpectrum:
             spectral_centre, channel_width = frequency_channels(
                 velocity_spectral_centre, velocity_channel_width
             )
-        elif channel_mode == "velocity":
+        else:
             channel_width = velocity_channel_width
             spectral_centre = velocity_spectral_centre
-        else:
-            raise ValueError("Unknown channel mode.")
         datacube = DataCube(
             n_px_ra=16,
             n_px_dec=16,
@@ -356,7 +352,7 @@ class _TopHatSpectrum(_BaseSpectrum):
         ~astropy.units.Quantity
             The half width.
         """
-        return 5 * U.km / U.s
+        return 5 * U.km / U.s  # pragma: no cover
 
 
 class TestChannelIntervals:

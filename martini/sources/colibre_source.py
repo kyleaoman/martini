@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Union
 from astropy import units as U
 from astropy.coordinates import SkyCoord
 from .swiftgalaxy_source import SWIFTGalaxySource
+from .._recording import _recorded_init
 from .._util import (
     deprecated_args,
     _position_from_deprecated_args,
@@ -75,6 +76,7 @@ class ColibreSource(SWIFTGalaxySource):
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
     )
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         # forward ref inside Union: quantity_input parses a bare string as a unit
@@ -91,7 +93,7 @@ class ColibreSource(SWIFTGalaxySource):
             position=position,
             rotation=rotation,
             L_coords=L_coords,
-            _fHI_g=galaxy.gas.element_mass_fractions.hydrogen.to_astropy()
+            fHI_g=galaxy.gas.element_mass_fractions.hydrogen.to_astropy()
             * galaxy.gas.species_fractions.HI.to_astropy(),
         )
         return

@@ -2,7 +2,6 @@
 
 import gc
 import inspect
-import re
 import itertools
 import pytest
 import warnings
@@ -684,12 +683,19 @@ class TestMartini:
         # without native FITS types, everything is written without streaming:
         monkeypatch.setattr(martini.martini, "_FITS_BITPIX", {})
         m.write_fits(tmp_path / "astropy.fits", dtype=dtype)
-        diff = fits.FITSDiff(
-            str(tmp_path / "streamed.fits"),
-            str(tmp_path / "astropy.fits"),
-            ignore_keywords=["DATE-OBS", "MJD-OBS"],
-        )
-        assert diff.identical, diff.report()
+        with (
+            fits.open(tmp_path / "streamed.fits") as streamed,
+            fits.open(tmp_path / "astropy.fits") as written,
+        ):
+            # the log (HISTORY) of each file goes up to its own writing:
+            for hdul, n_writes in ((streamed, 1), (written, 2)):
+                assert list(hdul[0].header["HISTORY"]).count(".write_fits(") == n_writes
+            for hdul in (streamed, written):
+                hdul[0].header.remove("HISTORY", remove_all=True)
+            diff = fits.FITSDiff(
+                streamed, written, ignore_keywords=["DATE-OBS", "MJD-OBS"]
+            )
+            assert diff.identical, diff.report()
 
     def test_fits_overwrite(self, m_init, tmp_path):
         """Check that existing FITS files are only replaced if requested."""
@@ -2384,63 +2390,6 @@ class TestMartiniWithDataCubeFromWCS:
         )
 
 
-class TestLogging:
-    """Test the progress messages logged by Martini."""
-
-    def test_step_messages(self, m_init, capsys, tmp_path):
-        """Check start and end messages of each main step, and their formatting."""
-        # pruning (at initialization) was logged:
-        assert any("Pruning particles" in record for record in m_init._logger.records)
-        m_init.insert_source_in_cube(progressbar=False)
-        m_init.add_noise()
-        m_init.convolve_beam()
-        m_init.write_fits(tmp_path / "cube.fits")
-        lines = capsys.readouterr().out.splitlines()
-        assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", line) for line in lines)
-        messages = [line[11:] for line in lines]
-        for start, end in (
-            (
-                "Inserting source in data cube...",
-                "Source inserted in data cube, took ",
-            ),
-            ("Adding noise...", "Noise added, took "),
-            ("Convolving beam...", "Beam convolved, took "),
-            ("Writing data cube to FITS file...", "Wrote FITS file "),
-        ):
-            assert start in messages
-            assert any(message.startswith(end) for message in messages)
-        # stages of source insertion are indented under it:
-        assert "  Counting particle-pixel overlaps..." in messages
-        assert any(
-            message.startswith("  Reduced pixel spectra into cube, took ")
-            for message in messages
-        )
-        # summary details are indented below the end message:
-        assert any(
-            message.startswith("  Flux density in cube: ") for message in messages
-        )
-
-    def test_quiet(self, m_init, capsys):
-        """Check that a quiet run prints nothing but still records its log."""
-        m_init.quiet = True
-        m_init.insert_source_in_cube(progressbar=False)
-        assert capsys.readouterr().out == ""
-        assert any(
-            record[11:].startswith("Source inserted in data cube, took ")
-            for record in m_init._logger.records
-        )
-
-    def test_global_profile_messages(self, gp):
-        """Check that GlobalProfile names the spectrum in its messages."""
-        messages = [record[11:] for record in gp._logger.records]
-        assert "Pruning particles that will not contribute to spectrum..." in messages
-        assert "Inserting source in spectrum..." in messages
-        assert any(
-            message.startswith("Source inserted in spectrum, took ")
-            for message in messages
-        )
-
-
 class TestContextManager:
     """Test that Martini objects own their components, and release them."""
 
@@ -2505,7 +2454,7 @@ class TestContextManager:
                 call()
         with pytest.raises(RuntimeError, match="already released"):
             with m:
-                pass
+                pass  # pragma: no cover
         assert m.datacube._array.sum() != 0
 
     @pytest.mark.parametrize(

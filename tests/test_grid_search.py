@@ -461,7 +461,7 @@ class TestOctreeSearch:
             *args : tuple
                 Arguments of :meth:`~martini._grid_search.Octree._build_octree`.
             """
-            raise AssertionError("The tree should not be rebuilt.")
+            raise AssertionError("The tree should not be rebuilt.")  # pragma: no cover
 
         monkeypatch.setattr(Octree, "_build_octree", staticmethod(no_build))
         tree = Octree._from_arrays(

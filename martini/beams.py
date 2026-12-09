@@ -7,9 +7,10 @@ import numpy as np
 import astropy.units as U
 from martini.datacube import DataCube
 from martini._locking import _Lockable
+from martini._recording import _Recorded, _recorded_init, _recorded_call
 
 
-class _BaseBeam(_Lockable):
+class _BaseBeam(_Recorded, _Lockable):
     """
     Implement a radio telescope beam model.
 
@@ -73,6 +74,7 @@ class _BaseBeam(_Lockable):
     _dec: U.Quantity[U.deg] | None = None
 
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         bmaj: U.Quantity[U.arcsec] = 15.0 * U.arcsec,
@@ -254,6 +256,7 @@ class _BaseBeam(_Lockable):
             raise RuntimeError("Beam kernel not initialized.")
         return self.kernel.shape[0] // 2, self.kernel.shape[1] // 2
 
+    @_recorded_call
     def init_kernel(self, datacube: DataCube) -> None:
         """
         Calculate the required size of the beam image.
@@ -375,6 +378,7 @@ class GaussianBeam(_BaseBeam):
     truncate: float
 
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         bmaj: U.Quantity[U.arcsec] = 15.0 * U.arcsec,

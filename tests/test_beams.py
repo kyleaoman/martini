@@ -49,7 +49,7 @@ class OffsetBeam(_BaseBeam):
 
     def init_beam_header(self):
         """Do nothing - beam header initialized in __init__ for this class."""
-        pass
+        pass  # pragma: no cover
 
 
 class TestGaussianBeam:

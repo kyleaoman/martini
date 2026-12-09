@@ -7,9 +7,10 @@ from numpy.random._generator import Generator
 from martini.beams import _BaseBeam
 from martini.datacube import DataCube
 from martini._locking import _Lockable
+from martini._recording import _Recorded, _recorded_init, _recorded_call
 
 
-class _BaseNoise(_Lockable):
+class _BaseNoise(_Recorded, _Lockable):
     """
     Abstract base class to inherit for classes implementing a noise model.
 
@@ -50,6 +51,7 @@ class _BaseNoise(_Lockable):
     seed: int
     rng: Generator
 
+    @_recorded_init
     def __init__(self, seed: int = 0) -> None:
         self.seed = seed
         self.rng = np.random.default_rng(seed=seed)
@@ -87,6 +89,7 @@ class _BaseNoise(_Lockable):
         """
         pass  # pragma: no cover
 
+    @_recorded_call
     def reset_rng(self) -> None:
         """
         Reset the random number generator to its initial state, given by the seed.
@@ -95,6 +98,11 @@ class _BaseNoise(_Lockable):
         while the noise model is locked (used by a :mod:`martini` object).
         """
         self._check_unlocked(action="reset the random number generator of")
+        self._reset_rng()
+        return
+
+    def _reset_rng(self) -> None:
+        """Reset the random number generator to its initial state, given by the seed."""
         bit_generator = self.rng.bit_generator
         bit_generator.state = type(bit_generator)(self.seed).state
         return
@@ -102,7 +110,7 @@ class _BaseNoise(_Lockable):
     def _release(self) -> None:
         """Unlock the noise model and reset its random number generator."""
         super()._release()
-        self.reset_rng()
+        self._reset_rng()
 
 
 class GaussianNoise(_BaseNoise):
@@ -126,6 +134,7 @@ class GaussianNoise(_BaseNoise):
     target_rms: U.Quantity[U.Jy * U.beam**-1]
 
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         rms: U.Quantity[U.Jy * U.beam**-1] = 1.0 * U.Jy * U.beam**-1,

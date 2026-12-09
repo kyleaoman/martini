@@ -20,6 +20,7 @@ from martini.sources.sph_source import (
     _spectralcoords_from,
 )
 from .._locking import _ParticleData, _select_particles
+from .._recording import _recorded_init, _recorded_call
 from ..datacube import DataCube
 from ..L_coords import L_coords
 from scipy.spatial.transform import Rotation
@@ -164,6 +165,7 @@ class CombinedSource(SPHSource):
     _has_storage: bool
     _particle_index: np.ndarray | None
 
+    @_recorded_init
     def __init__(self, sources: list[SPHSource]) -> None:
         self._owner = None
         self._n_active = None
@@ -1024,6 +1026,7 @@ class CombinedSource(SPHSource):
             "specsys_velocities", value, None if value is None else value.size
         )
 
+    @_recorded_call
     def apply_mask(self, mask: np.ndarray) -> None:
         """
         Remove particles from source arrays according to a mask.

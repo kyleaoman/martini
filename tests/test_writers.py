@@ -24,6 +24,7 @@ class TestIDIAWriter:
         header.append(("EMPTY", ""))
         header.add_comment("A comment.")
         header.add_history("A history.")
+        header.add_history("The history's end.")
         data = np.arange(6.0).reshape((2, 3))
         with h5py.File(tmp_path / "test.hdf5", "w") as f:
             _write_idia(f, header, data)
@@ -43,7 +44,13 @@ class TestIDIAWriter:
                 "VALUE",
                 "NAME",
                 "EMPTY",
+                "MARTINI0001",  # HISTORY cards, last
+                "MARTINI0002",
             ]
+            assert attrs["MARTINI0001"] == b"A history."
+            # CARTA ends string values at an apostrophe:
+            assert attrs["MARTINI0002"] == b'The history"s end.'
+            assert "MartiniLog" not in f["0"]
             assert attrs["SCHEMA_VERSION"] == b"0.3"
             assert attrs["HDF5_CONVERTER"] == b"martini"
             for key, dtype in (
@@ -63,8 +70,16 @@ class TestIDIAWriter:
                 assert result[key] == header[key]
                 assert type(result[key]) is type(header[key])
             assert "COMMENT" not in result
-            assert "HISTORY" not in result
+            assert list(result["HISTORY"]) == ["A history.", 'The history"s end.']
             assert np.array_equal(hdul[0].data, data.astype(np.float32))
+
+    def test_log(self, h5py, tmp_path):
+        """Check that a log is stored exactly in a string dataset."""
+        log = "[12:00:00] \N{COCKTAIL GLASS} Launched\n  it's\n"
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, fits.Header(), np.zeros((2, 3)), log=log)
+        with h5py.File(tmp_path / "test.hdf5", "r") as f:
+            assert f["0/MartiniLog"].asstr()[()] == log
 
     def test_transposed_data(self, h5py, tmp_path):
         """Check that non-contiguous (transposed) data are written correctly."""

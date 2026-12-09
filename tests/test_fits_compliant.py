@@ -39,10 +39,17 @@ class TestFITSCompliant:
         m.write_hdf5(str(tmp_path / "cube.hdf5"))
         with idia_to_hdulist(str(tmp_path / "cube.hdf5")) as hdul:
             hdul.writeto(tmp_path / "cube_rt.fits")
-        diff = fits.FITSDiff(
-            str(tmp_path / "cube.fits"),
-            str(tmp_path / "cube_rt.fits"),
-            ignore_keywords=["DATE-OBS", "MJD-OBS"],  # times of writing differ
-            ignore_comments=["*"],  # card comments are not stored
-        )
-        assert diff.identical, diff.report()
+        with (
+            fits.open(tmp_path / "cube.fits") as written,
+            fits.open(tmp_path / "cube_rt.fits") as round_trip,
+        ):
+            # the logs (HISTORY cards) differ, they go up to the writing of each file:
+            for hdul in (written, round_trip):
+                hdul[0].header.remove("HISTORY", remove_all=True)
+            diff = fits.FITSDiff(
+                written,
+                round_trip,
+                ignore_keywords=["DATE-OBS", "MJD-OBS"],  # times of writing differ
+                ignore_comments=["*"],  # card comments are not stored
+            )
+            assert diff.identical, diff.report()

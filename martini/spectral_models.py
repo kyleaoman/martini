@@ -11,6 +11,7 @@ from martini.datacube import DataCube
 from martini.sources import SPHSource
 from martini._unit_conversion import MHI_to_Jy_inplace
 from martini._util import NUMBA_AVAILABLE, numba_threads
+from martini._recording import _Recorded, _recorded_init
 
 if NUMBA_AVAILABLE:
     import math
@@ -195,7 +196,7 @@ def _flat_rows_and_channels(
     return rows, channels
 
 
-class _BaseSpectrum(metaclass=ABCMeta):
+class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
     """
     Abstract base class for implementions of spectral models to inherit from.
 
@@ -248,6 +249,7 @@ class _BaseSpectrum(metaclass=ABCMeta):
     spec_dtype: type
     _numba_enabled: bool = NUMBA_AVAILABLE  # enables switching off in tests
 
+    @_recorded_init
     def __init__(self, spec_dtype: type = np.float64) -> None:
         self.spec_dtype = spec_dtype
         return
@@ -910,6 +912,7 @@ class GaussianSpectrum(_BaseSpectrum):
     martini.spectral_models.DiracDeltaSpectrum
     """
 
+    @_recorded_init
     def __init__(
         self,
         sigma: str | U.Quantity[U.km / U.s] = 7.0 * U.km * U.s**-1,
@@ -1313,6 +1316,7 @@ class DiracDeltaSpectrum(_BaseSpectrum):
         memory usage by adjusting precision.
     """
 
+    @_recorded_init
     def __init__(self, spec_dtype: type = np.float64) -> None:
         super().__init__(spec_dtype=spec_dtype)
         return

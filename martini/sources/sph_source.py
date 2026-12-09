@@ -36,6 +36,12 @@ from .._util import (
     _SOURCE_POSITION_ARGS,
     _validate_position,
 )
+from .._recording import (
+    _Recorded,
+    _recorded_init,
+    _recorded_call,
+    _recorded_constructor,
+)
 from .._locking import (
     _ParticleCarrier,
     _ParticleField,
@@ -250,7 +256,7 @@ _COORDINATE_TRANSFORM_UNITS = U.Mpc
 _VELOCITY_TRANSFORM_UNITS = U.km / U.s
 
 
-class SPHSource(_ParticleCarrier):
+class SPHSource(_Recorded, _ParticleCarrier):
     r"""
     Class abstracting HI emission sources consisting of SPH simulation particles.
 
@@ -426,6 +432,7 @@ class SPHSource(_ParticleCarrier):
         combine={"position": _position_from_deprecated_args, **_SOURCE_MASS_COMBINE},
     )
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         *,
@@ -557,6 +564,7 @@ class SPHSource(_ParticleCarrier):
     @classmethod
     @deprecated_args(_SOURCE_MASS_ARGS, combine=_SOURCE_MASS_COMBINE)
     @U.quantity_input
+    @_recorded_constructor
     def from_coordinates_in_frame(
         cls,
         coordinates: SkyCoord,
@@ -900,6 +908,7 @@ class SPHSource(_ParticleCarrier):
             self._los_distance_pixcoords = los_distance_pixcoords
         return
 
+    @_recorded_call
     def apply_mask(self, mask: np.ndarray) -> None:
         """
         Remove particles from source arrays according to a mask.
@@ -991,6 +1000,7 @@ class SPHSource(_ParticleCarrier):
         )
         return
 
+    @_recorded_call
     def rotate(
         self,
         rotation: Rotation | None = None,
@@ -1080,6 +1090,7 @@ class SPHSource(_ParticleCarrier):
         return Rotation.from_matrix(do_rot)
 
     @U.quantity_input
+    @_recorded_call
     def translate(self, translation_vector: U.Quantity[U.kpc]) -> None:
         """
         Translate the source.
@@ -1102,6 +1113,7 @@ class SPHSource(_ParticleCarrier):
         return
 
     @U.quantity_input
+    @_recorded_call
     def boost(self, boost_vector: U.Quantity[U.km / U.s]) -> None:
         """
         Apply an offset to the source velocity.
@@ -1217,6 +1229,7 @@ class SPHSource(_ParticleCarrier):
         )
         return
 
+    @_recorded_call
     def load_affine_transformations(self, fname: str) -> None:
         r"""
         Load a set of affine transformation matrices (position and velocity) from a file.
