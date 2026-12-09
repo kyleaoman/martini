@@ -496,7 +496,7 @@ class TestDataCube:
     def test_n_px_deprecated(self):
         """Check that the old n_px_x and n_px_y arguments are deprecated."""
         with pytest.warns(
-            DeprecationWarning, match="Keyword argument 'n_px_x' is deprecated"
+            FutureWarning, match="Keyword argument 'n_px_x' is deprecated"
         ):
             DataCube(
                 n_px_x=16,
@@ -506,7 +506,7 @@ class TestDataCube:
                 channel_width=4 * U.km / U.s,
             )
         with pytest.warns(
-            DeprecationWarning, match="Keyword argument 'n_px_y' is deprecated"
+            FutureWarning, match="Keyword argument 'n_px_y' is deprecated"
         ):
             DataCube(
                 n_px_ra=16,
@@ -557,7 +557,7 @@ class TestDataCubePosition:
                 frame=ICRS() if frame is None else frame,
             ),
         )
-        with pytest.warns(DeprecationWarning, match="Use 'position' instead"):
+        with pytest.warns(FutureWarning, match="Use 'position' instead"):
             dc = DataCube(**self._SIZE, **old_kwargs)
         assert U.isclose(dc.ra, expected.ra)
         assert U.isclose(dc.dec, expected.dec)
@@ -566,7 +566,7 @@ class TestDataCubePosition:
 
     def test_mixed_args_rejected(self):
         """Check that the position cannot be combined with the old arguments."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(TypeError, match="'position' cannot be combined"):
                 DataCube(
                     **self._SIZE,

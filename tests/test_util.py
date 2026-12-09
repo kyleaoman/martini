@@ -1,5 +1,7 @@
 """Tests of miscellaneous utilities."""
 
+import subprocess
+import sys
 import warnings
 import pytest
 import numpy as np
@@ -88,22 +90,47 @@ class TestDeprecatedArgs:
 
     def test_rename(self):
         """Check that an old argument is renamed with a warning."""
-        with pytest.warns(DeprecationWarning, match="'old' is deprecated. Use 'new'"):
+        with pytest.warns(FutureWarning, match="'old' is deprecated. Use 'new'"):
             assert self.f(old=1) == (None, 1)
 
     def test_combine(self):
         """Check that old arguments are combined into a new one, with warnings."""
-        with pytest.warns(DeprecationWarning) as record:
+        with pytest.warns(FutureWarning) as record:
             assert self.f(x=1, y=2) == ({"x": 1, "y": 2}, None)
         assert {str(w.message) for w in record} == {
             "Keyword argument 'x' is deprecated. Use 'xy' instead.",
             "Keyword argument 'y' is deprecated. Use 'xy' instead.",
         }
 
+    def test_warning_location(self):
+        """Check that ``FutureWarning``s point at the call and are shown by default."""
+        with pytest.warns(FutureWarning) as record:
+            self.f(old=1)
+        assert record[0].filename == __file__
+        user_code = (
+            "import astropy.units as U\n"
+            "from martini import DataCube\n"
+            "DataCube(n_px_x=4, n_px_dec=4, n_channels=4, px_size=1 * U.arcsec,"
+            " channel_width=1 * U.km / U.s, spectral_centre=0 * U.km / U.s)\n"
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                f"exec(compile({user_code!r}, 'user_module.py', 'exec'),"
+                " {'__name__': 'user_module'})",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert "user_module.py:3: FutureWarning: Keyword argument 'n_px_x'" in (
+            result.stderr
+        )
+
     def test_new_args_pass(self):
         """Check that new arguments pass through without warnings."""
         with warnings.catch_warnings():
-            warnings.simplefilter("error", DeprecationWarning)
+            warnings.simplefilter("error", FutureWarning)
             assert self.f(xy=3, new=4) == (3, 4)
 
     def test_several_new_arguments(self):
@@ -133,10 +160,10 @@ class TestDeprecatedArgs:
             return part, fraction
 
         with pytest.warns(
-            DeprecationWarning, match="'total' is deprecated. Use 'part' and 'fraction'"
+            FutureWarning, match="'total' is deprecated. Use 'part' and 'fraction'"
         ):
             assert g(total=3) == (3, 1.0)
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(TypeError, match="'fraction' cannot be combined"):
                 g(total=3, fraction=0.5)
 
@@ -167,15 +194,15 @@ class TestDeprecatedArgs:
             return whole, fraction
 
         for args, kwargs in (((2,), {}), ((), {"whole": 2})):
-            with pytest.warns(DeprecationWarning, match="'total' is deprecated"):
+            with pytest.warns(FutureWarning, match="'total' is deprecated"):
                 assert g(*args, **kwargs, total=1) == (2, (1, 2))
         with warnings.catch_warnings():
-            warnings.simplefilter("error", DeprecationWarning)
+            warnings.simplefilter("error", FutureWarning)
             assert g(2, fraction=3) == (2, 3)
 
     def test_mixed_raises(self):
         """Check that a new argument cannot be mixed with old ones combined into it."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(TypeError, match="'xy' cannot be combined"):
                 self.f(xy=3, x=1)
 

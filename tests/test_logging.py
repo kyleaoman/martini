@@ -431,7 +431,7 @@ class TestModuleRecords:
 
     def test_source(self, many_particle_source, particles_without):
         """Check the record of a source, including deprecated arguments."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             source = SPHSource(
                 **particles_without(many_particle_source.keywords, "position"),
                 ra=1 * U.deg,
@@ -446,7 +446,7 @@ class TestModuleRecords:
 
     def test_source_mHI_g(self, many_particle_source, particles_without):
         """Check that a source made with deprecated HI masses records gas masses."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             source = SPHSource(
                 **particles_without(many_particle_source.keywords, "m_g", "fHI_g"),
                 mHI_g=np.ones(100) * 1e4 * U.Msun,

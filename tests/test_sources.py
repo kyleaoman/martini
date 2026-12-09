@@ -709,7 +709,7 @@ class TestSPHSource:
             _SINGLE_PARTICLE if has_particle else _NO_PARTICLES, "position"
         )
         with contextlib.ExitStack() as stack:
-            stack.enter_context(pytest.warns(DeprecationWarning, match="deprecated"))
+            stack.enter_context(pytest.warns(FutureWarning, match="deprecated"))
             if not has_particle:
                 stack.enter_context(pytest.warns(EmptySourceWarning))
             source = SPHSource(**kwargs, distance=3 * U.Mpc, coordinate_frame=None)
@@ -969,7 +969,7 @@ class TestSourcePosition:
                 **position_kwargs,
             ),
         )
-        with pytest.warns(DeprecationWarning, match="Use 'position' instead"):
+        with pytest.warns(FutureWarning, match="Use 'position' instead"):
             source = SPHSource(
                 **particles_without(_SINGLE_PARTICLE, "position"), **old_kwargs
             )
@@ -987,7 +987,7 @@ class TestSourcePosition:
 
     def test_mixed_args_rejected(self):
         """Check that the position cannot be combined with the old arguments."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(TypeError, match="'position' cannot be combined"):
                 SPHSource(**_SINGLE_PARTICLE, ra=10 * U.deg)
 
@@ -1003,7 +1003,7 @@ class TestSourcePosition:
                 **particles_without(_SINGLE_PARTICLE, "position"),
                 position=SkyCoord(10 * U.deg, 20 * U.deg),
             )
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(ValueError, match="must include a distance"):
                 SPHSource(
                     **particles_without(_SINGLE_PARTICLE, "position"), ra=10 * U.deg
@@ -1274,7 +1274,7 @@ class TestFromCoordinatesInFrame:
             m_g=2 * placed_source.mHI_g,
             fHI_g=0.5,
         )
-        with pytest.warns(DeprecationWarning, match="'mHI_g' is deprecated"):
+        with pytest.warns(FutureWarning, match="'mHI_g' is deprecated"):
             hi_only = SPHSource.from_coordinates_in_frame(
                 coordinates, position=placed_source.position, mHI_g=placed_source.mHI_g
             )
@@ -1922,7 +1922,7 @@ class TestSWIFTGalaxySource:
         mHI_g = swift_galaxy.gas.atomic_hydrogen_masses
         if to_astropy:
             mHI_g = mHI_g.to_astropy()
-        with pytest.warns(DeprecationWarning, match="'_mHI_g' is deprecated"):
+        with pytest.warns(FutureWarning, match="'_mHI_g' is deprecated"):
             source = SWIFTGalaxySource(
                 swift_galaxy, position=self.position, _mHI_g=mHI_g
             )
@@ -1938,7 +1938,7 @@ class TestSWIFTGalaxySource:
 
     def test_deprecated_position(self, swift_galaxy):
         """Check that deprecated position arguments are combined into a position."""
-        with pytest.warns(DeprecationWarning, match="'distance' is deprecated"):
+        with pytest.warns(FutureWarning, match="'distance' is deprecated"):
             source = SWIFTGalaxySource(swift_galaxy, distance=3 * U.Mpc)
         assert U.isclose(source.distance, 3 * U.Mpc)
 
@@ -2935,7 +2935,7 @@ class TestGasMasses:
         """Check that HI masses alone are deprecated, and taken as the gas masses."""
         mHI_g = np.linspace(1, 2, 100) * 1e4 * U.Msun
         with pytest.warns(
-            DeprecationWarning, match="'mHI_g' is deprecated. Use 'm_g' and 'fHI_g'"
+            FutureWarning, match="'mHI_g' is deprecated. Use 'm_g' and 'fHI_g'"
         ):
             source = SPHSource(
                 **particles_without(_MANY_PARTICLES, "m_g", "fHI_g"), mHI_g=mHI_g
@@ -3016,7 +3016,7 @@ class TestGasMasses:
     )
     def test_mHI_g_not_combined(self, masses, particles_without):
         """Check that the deprecated HI masses cannot be combined with m_g or fHI_g."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(
                 TypeError, match="cannot be combined with the deprecated"
             ):

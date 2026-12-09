@@ -226,7 +226,7 @@ def deprecated_args(
     combine: Mapping[str | tuple[str, ...], Callable[..., Any]] | None = None,
 ) -> _Decorator:
     """
-    Produce ``DeprecationWarning`` when an argument with a new name is used.
+    Produce ``FutureWarning`` when an argument with a new name is used.
 
     Intended for use as a decorator. Usually each old argument is renamed to its new
     name. Several old arguments can instead be combined into one new argument: if the
@@ -308,7 +308,8 @@ def deprecated_args(
                         f"Keyword argument '{k}' is deprecated. Use "
                         + " and ".join(f"'{name}'" for name in names(new))
                         + " instead.",
-                        DeprecationWarning,
+                        FutureWarning,
+                        stacklevel=2,  # attribute the warning to the caller
                     )
                     if new in combine:
                         to_combine.setdefault(new, {})[k] = v
