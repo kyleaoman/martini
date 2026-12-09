@@ -23,6 +23,13 @@ from martini.noise import GaussianNoise, _BaseNoise
 from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from martini.spectral_models import GaussianSpectrum, _BaseSpectrum, _FlatSpectra
 from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel, _BaseSPHKernel
+from martini._locking import _Lockable
+from martini._recording import (
+    _Recorded,
+    _recorded_call,
+    _recorded_constructor,
+    _recorded_init,
+)
 
 if TYPE_CHECKING:
     from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
@@ -1464,3 +1471,155 @@ def idia_to_hdulist(
         The function, see :func:`_idia_to_hdulist`.
     """
     yield _idia_to_hdulist
+
+
+# timestamp at the start of each line of the log:
+_LOG_TIMESTAMP = r"^\[\d\d:\d\d:\d\d\] "
+
+
+@pytest.fixture(scope="session")
+def log_timestamp() -> Generator[str, None, None]:
+    """
+    Provide a regular expression matching the timestamp at the start of a log line.
+
+    Yields
+    ------
+    str
+        The regular expression (e.g. matching ``"[12:34:56] "``).
+    """
+    yield _LOG_TIMESTAMP
+
+
+class _Toy(_Recorded, _Lockable):
+    """
+    Recorded object for testing.
+
+    Parameters
+    ----------
+    a : int
+        A value.
+
+    b : str, optional
+        Another value.
+
+    secret : str, optional
+        A value that is not recorded.
+    """
+
+    _protected_attributes = frozenset({"a"})
+    _redacted_arguments = ("secret",)
+
+    @_recorded_init
+    def __init__(self, a: int, b: str = "b", secret: str | None = None) -> None:
+        self.a = a
+        self.b = b
+        if secret is not None:
+            self.secret = secret
+        self.change(1)  # internal, not recorded
+        return
+
+    @_recorded_call
+    def change(self, amount: int, scale: int = 1) -> None:
+        """
+        Change the object.
+
+        Parameters
+        ----------
+        amount : int
+            How much to change.
+
+        scale : int, optional
+            Scale of the change.
+        """
+        self.a = self.a + amount * scale  # internal, not recorded
+        return
+
+    @classmethod
+    @_recorded_constructor
+    def from_b(cls, b: str) -> "_Toy":
+        """
+        Construct from a value of ``b``.
+
+        Parameters
+        ----------
+        b : str
+            The value.
+
+        Returns
+        -------
+        _Toy
+            The object.
+        """
+        return cls(0, b=b)
+
+
+class _SubToy(_Toy):
+    """
+    Subclass of a recorded object for testing.
+
+    Parameters
+    ----------
+    c : float
+        A value.
+    """
+
+    @_recorded_init
+    def __init__(self, c: float) -> None:
+        super().__init__(a=0)
+        self.c = c
+        return
+
+
+class _Outer(_Recorded):
+    """
+    Recorded object holding another, for testing.
+
+    Parameters
+    ----------
+    inner : object
+        The object held.
+    """
+
+    @_recorded_init
+    def __init__(self, inner: object) -> None:
+        self.inner = inner
+        return
+
+
+@pytest.fixture(scope="session")
+def recorded_toy() -> Generator[type[_Toy], None, None]:
+    """
+    Provide a recorded (and lockable) class for testing records.
+
+    Yields
+    ------
+    type
+        The class, see :class:`_Toy`.
+    """
+    yield _Toy
+
+
+@pytest.fixture(scope="session")
+def recorded_subtoy() -> Generator[type[_SubToy], None, None]:
+    """
+    Provide a subclass of a recorded class for testing records.
+
+    Yields
+    ------
+    type
+        The class, see :class:`_SubToy`.
+    """
+    yield _SubToy
+
+
+@pytest.fixture(scope="session")
+def recorded_outer() -> Generator[type[_Outer], None, None]:
+    """
+    Provide a recorded class holding another object, for testing nested records.
+
+    Yields
+    ------
+    type
+        The class, see :class:`_Outer`.
+    """
+    yield _Outer

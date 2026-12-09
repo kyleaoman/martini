@@ -20,19 +20,14 @@ from martini.sph_kernels import (
     _GaussianKernel,
 )
 from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
-from martini._locking import _Lockable
 from martini._logging import _ProgressLogger, _format_duration
 from martini._recording import (
     _Recorded,
     _format_value,
-    _recorded_call,
-    _recorded_constructor,
     _recorded_init,
     _suppress_recording,
     _recording_is_suppressed,
 )
-
-TIMESTAMP = r"^\[\d\d:\d\d:\d\d\] "
 
 
 class TestFormatDuration:
@@ -55,16 +50,16 @@ class TestFormatDuration:
 class TestProgressLogger:
     """Test the progress logger."""
 
-    def test_message(self, capsys):
+    def test_message(self, capsys, log_timestamp):
         """Check that messages are timestamped, printed and recorded."""
         logger = _ProgressLogger()
         logger.message("first", "second")
         lines = capsys.readouterr().out.splitlines()
         assert len(lines) == 2
-        assert all(re.match(TIMESTAMP + r"(first|second)$", line) for line in lines)
+        assert all(re.match(log_timestamp + r"(first|second)$", line) for line in lines)
         assert logger.records == lines
 
-    def test_step_nesting(self, capsys):
+    def test_step_nesting(self, capsys, log_timestamp):
         """Check indentation of nested steps and the end message with duration."""
         logger = _ProgressLogger()
         with logger.step("Outer...", "Outer done"):
@@ -73,23 +68,25 @@ class TestProgressLogger:
                 step.end = "Inner finished"
                 step.annotation = "on 2 cores"
         lines = capsys.readouterr().out.splitlines()
-        assert re.match(TIMESTAMP + "Outer...", lines[0])
-        assert re.match(TIMESTAMP + "  inside", lines[1])
-        assert re.match(TIMESTAMP + "  Inner...", lines[2])
+        assert re.match(log_timestamp + "Outer...", lines[0])
+        assert re.match(log_timestamp + "  inside", lines[1])
+        assert re.match(log_timestamp + "  Inner...", lines[2])
         assert re.match(
-            TIMESTAMP + r"  Inner finished, took \d\d:\d\d:\d\d\.\d{4} on 2 cores$",
+            log_timestamp + r"  Inner finished, took \d\d:\d\d:\d\d\.\d{4} on 2 cores$",
             lines[3],
         )
         assert re.match(
-            TIMESTAMP + r"Outer done, took \d\d:\d\d:\d\d\.\d{4}$", lines[4]
+            log_timestamp + r"Outer done, took \d\d:\d\d:\d\d\.\d{4}$", lines[4]
         )
         assert len(lines) == 5
 
-    def test_extra_indent(self, capsys):
+    def test_extra_indent(self, capsys, log_timestamp):
         """Check extra indentation of detail messages."""
         logger = _ProgressLogger()
         logger.message("detail", extra_indent=1)
-        assert re.match(TIMESTAMP + "  detail", capsys.readouterr().out.splitlines()[0])
+        assert re.match(
+            log_timestamp + "  detail", capsys.readouterr().out.splitlines()[0]
+        )
 
     def test_quiet(self, capsys):
         """Check that quiet messages are recorded but not printed."""
@@ -99,7 +96,7 @@ class TestProgressLogger:
         assert capsys.readouterr().out == ""
         assert len(logger.records) == 3
 
-    def test_exception_restores_depth(self, capsys):
+    def test_exception_restores_depth(self, capsys, log_timestamp):
         """Check that a failing step restores indentation and logs no end message."""
         logger = _ProgressLogger()
         with pytest.raises(RuntimeError):
@@ -108,28 +105,30 @@ class TestProgressLogger:
         logger.message("after")
         lines = capsys.readouterr().out.splitlines()
         assert len(lines) == 2
-        assert re.match(TIMESTAMP + "Failing...", lines[0])
-        assert re.match(TIMESTAMP + "after", lines[1])
+        assert re.match(log_timestamp + "Failing...", lines[0])
+        assert re.match(log_timestamp + "after", lines[1])
 
 
 class TestFullLog:
     """Test the record of configuration and operations, and the full log."""
 
-    def test_open(self, capsys):
+    def test_open(self, capsys, log_timestamp):
         """Check the opening, the record without timestamps, and the headings."""
         logger = _ProgressLogger()
         logger.open("Hello", "Config(", ")")
         logger.message("a message")
         lines = capsys.readouterr().out.splitlines()
-        assert re.match(TIMESTAMP + "Hello$", lines[0])
-        assert re.match(TIMESTAMP + "CONFIGURATION AND OPERATIONS RECORD$", lines[1])
+        assert re.match(log_timestamp + "Hello$", lines[0])
+        assert re.match(
+            log_timestamp + "CONFIGURATION AND OPERATIONS RECORD$", lines[1]
+        )
         assert lines[2:4] == ["Config(", ")"]
-        assert re.match(TIMESTAMP + "LOG MESSAGES$", lines[4])
-        assert re.match(TIMESTAMP + "a message$", lines[5])
+        assert re.match(log_timestamp + "LOG MESSAGES$", lines[4])
+        assert re.match(log_timestamp + "a message$", lines[5])
         assert logger.operations == ["Config(", ")"]
         assert logger.records == lines[5:]
 
-    def test_record_operation(self, capsys):
+    def test_record_operation(self, capsys, log_timestamp):
         """Check that operations are recorded, not printed, and listed in the log."""
         logger = _ProgressLogger()
         logger.open("Hello", "Config()")
@@ -140,7 +139,7 @@ class TestFullLog:
         assert ".call(" not in printed
         lines = logger.full_log().splitlines()
         assert lines[2:5] == ["Config()", ".call(", ")"]
-        assert re.match(TIMESTAMP + "LOG MESSAGES$", lines[5])
+        assert re.match(log_timestamp + "LOG MESSAGES$", lines[5])
         assert lines[6:] == logger.records
 
     def test_open_quiet(self, capsys):
@@ -262,17 +261,17 @@ class TestFormatValue:
 
         assert _format_value(Other()) == "Other( 1 )"
 
-    def test_nested(self):
+    def test_nested(self, recorded_outer, recorded_toy):
         """Check that recorded objects are nested and indented."""
-        outer = _Outer(inner=_Toy(1))
+        outer = recorded_outer(inner=recorded_toy(1))
         assert repr(outer) == (
             '_Outer(\n    inner=_Toy(\n        a=1,\n        b="b",\n'
             "        secret=None,\n    ),\n)"
         )
 
-    def test_nested_list(self):
+    def test_nested_list(self, recorded_outer, recorded_toy):
         """Check that lists of recorded objects put each on its own lines."""
-        outer = _Outer(inner=[_Toy(1), _Toy(2)])
+        outer = recorded_outer(inner=[recorded_toy(1), recorded_toy(2)])
         assert repr(outer) == (
             "_Outer(\n"
             "    inner=[\n"
@@ -291,108 +290,14 @@ class TestFormatValue:
         )
 
 
-class _Toy(_Recorded, _Lockable):
-    """
-    Recorded object for testing.
-
-    Parameters
-    ----------
-    a : int
-        A value.
-
-    b : str, optional
-        Another value.
-
-    secret : str, optional
-        A value that is not recorded.
-    """
-
-    _protected_attributes = frozenset({"a"})
-    _redacted_arguments = ("secret",)
-
-    @_recorded_init
-    def __init__(self, a: int, b: str = "b", secret: str | None = None) -> None:
-        self.a = a
-        self.b = b
-        if secret is not None:
-            self.secret = secret
-        self.change(1)  # internal, not recorded
-        return
-
-    @_recorded_call
-    def change(self, amount: int, scale: int = 1) -> None:
-        """
-        Change the object.
-
-        Parameters
-        ----------
-        amount : int
-            How much to change.
-
-        scale : int, optional
-            Scale of the change.
-        """
-        self.a = self.a + amount * scale  # internal, not recorded
-        return
-
-    @classmethod
-    @_recorded_constructor
-    def from_b(cls, b: str) -> "_Toy":
-        """
-        Construct from a value of ``b``.
-
-        Parameters
-        ----------
-        b : str
-            The value.
-
-        Returns
-        -------
-        _Toy
-            The object.
-        """
-        return cls(0, b=b)
-
-
-class _SubToy(_Toy):
-    """
-    Subclass of a recorded object for testing.
-
-    Parameters
-    ----------
-    c : float
-        A value.
-    """
-
-    @_recorded_init
-    def __init__(self, c: float) -> None:
-        super().__init__(a=0)
-        self.c = c
-        return
-
-
-class _Outer(_Recorded):
-    """
-    Recorded object holding another, for testing.
-
-    Parameters
-    ----------
-    inner : object
-        The object held.
-    """
-
-    @_recorded_init
-    def __init__(self, inner: object) -> None:
-        self.inner = inner
-        return
-
-
 class TestRecording:
     """Test recording of construction, calls and assignments."""
 
-    def test_init(self):
+    def test_init(self, recorded_toy):
         """Check that construction is recorded with defaults filled in."""
-        assert repr(_Toy(2)) == '_Toy(\n    a=2,\n    b="b",\n    secret=None,\n)'
+        assert (
+            repr(recorded_toy(2)) == '_Toy(\n    a=2,\n    b="b",\n    secret=None,\n)'
+        )
 
     def test_no_arguments(self):
         """Check the record of a construction without arguments."""
@@ -440,19 +345,19 @@ class TestRecording:
 
         assert repr(Unrecorded()) == "Unrecorded(<not recorded>)"
 
-    def test_redacted(self):
+    def test_redacted(self, recorded_toy):
         """Check that redacted arguments are not recorded."""
-        text = repr(_Toy(2, secret="password"))
+        text = repr(recorded_toy(2, secret="password"))
         assert "password" not in text
         assert 'secret="<redacted>"' in text
 
-    def test_subclass(self):
+    def test_subclass(self, recorded_subtoy):
         """Check that only the outermost __init__ of a subclass chain is recorded."""
-        assert repr(_SubToy(0.5)) == "_SubToy(\n    c=0.5,\n)"
+        assert repr(recorded_subtoy(0.5)) == "_SubToy(\n    c=0.5,\n)"
 
-    def test_call(self):
+    def test_call(self, recorded_toy):
         """Check that calls are recorded with defaults, internal changes are not."""
-        toy = _Toy(2)
+        toy = recorded_toy(2)
         toy.change(3)
         assert repr(toy).splitlines()[5:] == [
             ".change(",
@@ -461,47 +366,47 @@ class TestRecording:
             ")",
         ]
 
-    def test_assignment(self):
+    def test_assignment(self, recorded_toy):
         """Check that assignments to protected attributes are recorded."""
-        toy = _Toy(2)
+        toy = recorded_toy(2)
         toy.a = 5
         toy.b = "c"  # not protected, not recorded
         assert repr(toy).splitlines()[5:] == [".a = 5"]
 
-    def test_constructor(self):
+    def test_constructor(self, recorded_toy):
         """Check that construction by a class method replaces the record."""
-        toy = _Toy.from_b("x")
+        toy = recorded_toy.from_b("x")
         assert repr(toy) == '_Toy.from_b(\n    b="x",\n)'
 
-    def test_constructor_internal(self):
+    def test_constructor_internal(self, recorded_outer, recorded_toy):
         """Check that a class method called within a recorded operation is internal."""
-        outer = _Outer(inner=None)
+        outer = recorded_outer(inner=None)
         with _suppress_recording():
-            toy = _Toy.from_b("x")
+            toy = recorded_toy.from_b("x")
         assert repr(toy).startswith("_Toy(")
         assert repr(outer) == "_Outer(\n    inner=None,\n)"
 
-    def test_recorded_at_call_time(self):
+    def test_recorded_at_call_time(self, recorded_outer):
         """Check that later changes to arguments do not change records."""
         values = np.zeros(3)
-        outer = _Outer(inner=values)
+        outer = recorded_outer(inner=values)
         values[:] = 1
         assert "[0., 0., 0.]" in repr(outer)
 
-    def test_depth_restored(self):
+    def test_depth_restored(self, recorded_toy):
         """Check that recording resumes after a failing recorded operation."""
-        toy = _Toy(2)
+        toy = recorded_toy(2)
         with pytest.raises(TypeError):
             toy.change(None)
         assert not _recording_is_suppressed()
         toy.change(1)
         assert repr(toy).count(".change(") == 2
 
-    def test_on_record(self):
+    def test_on_record(self, recorded_toy):
         """Check that new records are passed to the hook."""
         received = []
 
-        class Hooked(_Toy):  # numpydoc ignore=GL08
+        class Hooked(recorded_toy):  # numpydoc ignore=GL08
             def _on_record(self, record: str) -> None:  # numpydoc ignore=GL08
                 received.append(record)
 
@@ -701,7 +606,7 @@ class TestModuleRecords:
 class TestMartiniMessages:
     """Test the progress messages logged by Martini."""
 
-    def test_step_messages(self, m_init, capsys, tmp_path):
+    def test_step_messages(self, m_init, capsys, tmp_path, log_timestamp):
         """Check start and end messages of each main step, and their formatting."""
         # pruning (at initialization) was logged:
         assert any("Pruning particles" in record for record in m_init._logger.records)
@@ -710,7 +615,7 @@ class TestMartiniMessages:
         m_init.convolve_beam()
         m_init.write_fits(tmp_path / "cube.fits")
         lines = capsys.readouterr().out.splitlines()
-        assert all(re.match(r"^\[\d\d:\d\d:\d\d\] ", line) for line in lines)
+        assert all(re.match(log_timestamp, line) for line in lines)
         messages = [line[11:] for line in lines]
         for start, end in (
             (
@@ -758,12 +663,16 @@ class TestMartiniMessages:
 class TestMartiniLogging:
     """Test the log of Martini: its configuration, operations and messages."""
 
-    def test_configuration(self, m_init):
+    def test_configuration(self, m_init, log_timestamp):
         """Check the opening and the record of the configuration at the top of the log."""
         lines = m_init._logger.full_log().splitlines()
-        assert re.match(TIMESTAMP + "\N{COCKTAIL GLASS} Launched MARTINI v", lines[0])
+        assert re.match(
+            log_timestamp + "\N{COCKTAIL GLASS} Launched MARTINI v", lines[0]
+        )
         assert lines[0].endswith(" \N{COCKTAIL GLASS}")
-        assert re.match(TIMESTAMP + "CONFIGURATION AND OPERATIONS RECORD$", lines[1])
+        assert re.match(
+            log_timestamp + "CONFIGURATION AND OPERATIONS RECORD$", lines[1]
+        )
         assert lines[2] == "Martini("
         assert "    source=SPHSource(" in lines
         assert "    datacube=DataCube(" in lines
@@ -801,15 +710,17 @@ class TestMartiniLogging:
         assert ".add_pad(" not in repr(m_init.datacube)
         assert ".init_kernel(" not in repr(m_init.beam)
 
-    def test_operations_not_printed(self, m_init, capsys):
+    def test_operations_not_printed(self, m_init, capsys, log_timestamp):
         """Check that operations are recorded but not printed among messages."""
         capsys.readouterr()
         m_init.insert_source_in_cube(progressbar=False)
         printed = capsys.readouterr().out
         assert ".insert_source_in_cube(" not in printed
-        assert all(re.match(TIMESTAMP, line) for line in printed.splitlines())
+        assert all(re.match(log_timestamp, line) for line in printed.splitlines())
 
-    def test_printed_at_init(self, single_particle_source, default_datacube, capsys):
+    def test_printed_at_init(
+        self, single_particle_source, default_datacube, capsys, log_timestamp
+    ):
         """Check the opening printed at construction, with the configuration."""
         capsys.readouterr()
         Martini(
@@ -821,7 +732,7 @@ class TestMartiniLogging:
         lines = capsys.readouterr().out.splitlines()
         assert "Launched MARTINI" in lines[0]
         assert lines[2] == "Martini("
-        assert any(re.match(TIMESTAMP + "LOG MESSAGES$", line) for line in lines)
+        assert any(re.match(log_timestamp + "LOG MESSAGES$", line) for line in lines)
 
     def test_quiet_configuration(
         self, single_particle_source, default_datacube, capsys
