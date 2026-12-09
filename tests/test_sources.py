@@ -2913,9 +2913,28 @@ class TestSourceLocking:
             [single_particle_source(**{field: None}) for _ in range(2)]
         )
         assert getattr(missing, field) is None
-        partly = CombinedSource([single_particle_source(**{field: None}), array])
         with pytest.raises(ValueError, match="only some have"):
-            getattr(partly, field)
+            CombinedSource([single_particle_source(**{field: None}), array])
+
+    def test_combined_failed_lock_releases(self, single_particle_source):
+        """Check that a combined source that fails to lock releases its sources."""
+        sources = [single_particle_source(), single_particle_source()]
+        combined = CombinedSource(sources)
+        # set after combining, so the fields cannot be combined on locking:
+        sources[1].T_g = None
+        owner = _Owner()
+        with pytest.raises(ValueError, match="only some have T_g"):
+            combined._lock(owner)
+        assert combined._owner is None
+        for source in sources:
+            assert source._owner is None
+            source.translate(np.zeros(3) * U.kpc)  # usable (not locked)
+        # once fixed, the combined source can be locked and released:
+        sources[1].T_g = sources[0].T_g
+        combined._lock(owner)
+        assert all(source._owner() is combined for source in sources)
+        combined._unlock(owner)
+        assert all(source._owner is None for source in sources)
 
     def test_particle_field_on_class(self):
         """Check that the particle fields are descriptors on the class."""

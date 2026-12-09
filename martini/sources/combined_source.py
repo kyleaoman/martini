@@ -31,6 +31,27 @@ if TYPE_CHECKING:
     from ..sph_kernels import _BaseSPHKernel
 
 
+def _check_all_or_none(name: str, values: list[object]) -> None:
+    """
+    Check that a field is given for all or none of the sources to combine.
+
+    Parameters
+    ----------
+    name : str
+        The name of the field (e.g. ``"T_g"``).
+
+    values : list
+        The values of the field for each source (``None`` if not given).
+
+    Raises
+    ------
+    ValueError
+        If only some of the sources have the field.
+    """
+    if len({value is None for value in values}) > 1:
+        raise ValueError(f"Cannot combine sources where only some have {name}.")
+
+
 class CombinedSource(SPHSource):
     """
     Can combine multiple sources into a single source for a mock observation.
@@ -193,6 +214,8 @@ class CombinedSource(SPHSource):
         for source in sources:
             if source.coordinate_frame != self.coordinate_frame:
                 raise ValueError("All sources must have the same `coordinate_frame`.")
+        for name in ("T_g", "hsm_g"):  # the optional fields
+            _check_all_or_none(name, [getattr(source, name) for source in sources])
         self.sources = sources
         self.input_mass = np.sum(
             U.Quantity([source.input_mass for source in self.sources])
@@ -231,14 +254,15 @@ class CombinedSource(SPHSource):
             for source in self.sources:
                 source._lock(self)
                 locked.append(source)
-        except RuntimeError:
+            combined = {
+                name: self._concatenate_field(name)
+                for name in ("T_g", "m_g", "fHI_g", "hsm_g", "coordinates_g")
+            }
+        except BaseException:
+            # e.g. a source in use by another object, or fields that cannot be combined
             for source in locked:
                 source._release()
             raise
-        combined = {
-            name: self._concatenate_field(name)
-            for name in ("T_g", "m_g", "fHI_g", "hsm_g", "coordinates_g")
-        }
         for name, value in combined.items():
             setattr(self, "_" + name, value)
         if self._particle_index is None:
@@ -252,9 +276,9 @@ class CombinedSource(SPHSource):
             self._has_storage = False
             for name in self._base_fields:
                 setattr(self, name, None)
-            for source in self.sources:
-                if source._owner is not None and source._owner() is self:
-                    source._release()
+        for source in self.sources:
+            if source._owner is not None and source._owner() is self:
+                source._release()
 
     def _concatenate_field(self, name: str) -> _ParticleData:
         """
@@ -280,10 +304,9 @@ class CombinedSource(SPHSource):
             If only some of the combined sources have the field.
         """
         values = [getattr(source, name) for source in self.sources]
-        if all(value is None for value in values):
+        _check_all_or_none(name, values)
+        if values[0] is None:
             return None
-        if any(value is None for value in values):
-            raise ValueError(f"Cannot combine sources where only some have {name}.")
         if name == "coordinates_g":
             return np.concatenate(values)
         return np.concatenate(
