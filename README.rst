@@ -114,6 +114,31 @@ If your use of MARTINI leads to a publication, please cite the `JOSS paper`_ (`A
         adsnote = {Provided by the SAO/NASA Astrophysics Data System}
     }
 
+If you use |martini.mochi| features please also cite:
+
+.. code-block:: bibtex
+
+    @ARTICLE{2025AJ....169..114P,
+           author = {{Perron-Cormier}, Mathieu and {Deg}, Nathan and {Spekkens}, Kristine and {Richardson}, Mark L.~A. and {Glowacki}, Marcin and {Oman}, Kyle A. and {Verheijen}, Marc A.~W. and {Hank}, Nadine A.~N. and {Blyth}, Sarah and {D{\'e}nes}, Helga and et al.},
+            title = "{WALLABY Pilot Survey and ASymba: Comparing H I Detection Asymmetries to the SIMBA Simulation}",
+          journal = {\aj},
+         keywords = {Galaxy structure, H I line emission, Hydrodynamical simulations, Astrophysics - Astrophysics of Galaxies, Astrophysics - Cosmology and Nongalactic Astrophysics},
+             year = 2025,
+            month = feb,
+           volume = {169},
+           number = {2},
+              eid = {114},
+            pages = {114},
+              doi = {10.3847/1538-3881/ada567},
+    archivePrefix = {arXiv},
+           eprint = {2501.09547},
+     primaryClass = {astro-ph.GA},
+           adsurl = {https://scixplorer.org/abs/2025AJ....169..114P},
+          adsnote = {Provided by the SAO/NASA Astrophysics Data System}
+    }
+    
+    
+
 Work that has used MARTINI includes: `Oman et al. (2019)`_, `Mancera Piña et al. (2019)`_, `Chauhan et al. (2019)`_, `Mancera Piña et al. (2020)`_, `Santos-Santos et al. (2020)`_, `Glowacki et al. (2021)`_, `Bilimogga et al. (2022)`_, `Glowacki et al. (2022)`_, `Roper et al. (2023)`_, `Oman et al. (2024)`_, `Elson (2024)`_, `Perron-Cormier et al. (2025)`_, `Lin et al. (2026)`_, `Rabyang & Elson (2026)`_, `Dado et al. (2026)`_ and `de los Rios et al. (2026)`_. The ALMASim_ package (`Guglielmetti et al. 2023`_) builds on some of MARTINI's functionality. If your work has used MARTINI and is not listed here, please let me know (by email_ or github issue).
 
 .. _JOSS paper: https://doi.org/10.21105/joss.06860
@@ -256,3 +281,4 @@ Example notebooks_ are available for supported, publicly available simulations.
 .. |martini.sources.SOSource| replace:: `martini.sources.SOSource <https://martini.readthedocs.io/en/latest/modules/martini.sources.so_source.html#martini.sources.so_source.SOSource>`__
 .. |martini.sources.ColibreSource| replace:: `martini.sources.ColibreSource <https://martini.readthedocs.io/en/latest/modules/martini.sources.colibre_source.html#martini.sources.colibre_source.ColibreSource>`__
 .. |martini.sources.SWIFTGalaxySource| replace:: `martini.sources.SWIFTGalaxySource <https://martini.readthedocs.io/en/latest/modules/martini.sources.swiftgalaxy_source.html#martini.sources.swiftgalaxy_source.SWIFTGalaxySource>`__
+.. |martini.mochi| replace:: `martini.mochi <https://martini.readthedocs.io/en/latest/modules/martini.mochi.html>`__
