@@ -14,6 +14,7 @@ from martini.sources import SPHSource
 from martini.datacube import DataCube
 from martini._util import NUMBA_AVAILABLE
 from martini._logging import _ProgressLogger
+from martini._recording import _Recorded, _recorded_init
 from martini._locking import _ParticleCarrier, _ParticleField
 
 if NUMBA_AVAILABLE:
@@ -256,7 +257,7 @@ def _compile_scalar_kernel(kernel: ScalarKernel) -> ScalarKernel:
     )(kernel)
 
 
-class _BaseSPHKernel(_ParticleCarrier):
+class _BaseSPHKernel(_Recorded, _ParticleCarrier):
     """
     Abstract base class for classes implementing SPH kernels to inherit from.
 
@@ -332,6 +333,7 @@ class _BaseSPHKernel(_ParticleCarrier):
     # Progress logger, set by martini.Martini so that messages nest with its own:
     _logger: _ProgressLogger | None = None
 
+    @_recorded_init
     def __init__(self) -> None:
         self._rescale = 1.0
         return
@@ -803,6 +805,7 @@ class _WendlandC2Kernel(_BaseSPHKernel):
             return 0.0
         return retval * (21 / 2 / np.pi) / (h * h)
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__()
         _unscaled_fwhm = find_fwhm(lambda r: self.eval_kernel(r, 1))
@@ -1047,6 +1050,7 @@ class _WendlandC6Kernel(_BaseSPHKernel):
             return 0.0
         return retval / (h * h)
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__()
         _unscaled_fwhm = find_fwhm(lambda r: self.eval_kernel(r, 1))
@@ -1315,6 +1319,7 @@ class _CubicSplineKernel(_BaseSPHKernel):
         # rescaling from interval [0, 2) to [0, 1) requires mult. by 4
         return retval / 1.59689476201133 / (h * h) * 4
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__()
         _unscaled_fwhm = find_fwhm(lambda r: self.eval_kernel(r, 1))
@@ -1597,6 +1602,7 @@ class _GaussianKernel(_BaseSPHKernel):
         )
         return retval / norm
 
+    @_recorded_init
     def __init__(self, truncate: float = 3.0) -> None:
         self.truncate = truncate
         if self.truncate < 2:
@@ -1875,6 +1881,7 @@ class DiracDeltaKernel(_BaseSPHKernel):
         # is assigned to exactly one pixel.
         return 1.0 if (-0.5 <= dx < 0.5 and -0.5 <= dy < 0.5) else 0.0
 
+    @_recorded_init
     def __init__(self, size_in_fwhm: float = 1.0) -> None:
         super().__init__()
         self.size_in_fwhm = size_in_fwhm
@@ -2027,6 +2034,7 @@ class _AdaptiveKernel(_BaseSPHKernel):
     _size_in_fwhm: np.ndarray | None = None
     _rescale_values: float | np.ndarray = 1.0
 
+    @_recorded_init
     def __init__(self, kernels: tuple[_BaseSPHKernel, ...]) -> None:
         self.kernels = kernels
         super().__init__()
@@ -2408,6 +2416,7 @@ class _QuarticSplineKernel(_BaseSPHKernel):
         # factor of 2 is because all integrals above are half-intervals
         return retval * 2 * 15625 / 512 / np.pi / (h * h)
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__()
         _unscaled_fwhm = find_fwhm(lambda r: self.eval_kernel(r, 1))
@@ -2572,6 +2581,7 @@ class WendlandC2Kernel(_AdaptiveKernel):
     :class:`~martini.sph_kernels._WendlandC2Kernel` instead.
     """
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__(
             (_WendlandC2Kernel(), DiracDeltaKernel(), _GaussianKernel(truncate=6.0))
@@ -2632,6 +2642,7 @@ class WendlandC6Kernel(_AdaptiveKernel):
     :class:`~martini.sph_kernels._WendlandC6Kernel` instead.
     """
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__(
             (_WendlandC6Kernel(), DiracDeltaKernel(), _GaussianKernel(truncate=6.0))
@@ -2695,6 +2706,7 @@ class CubicSplineKernel(_AdaptiveKernel):
     :class:`~martini.sph_kernels._CubicSplineKernel` instead.
     """
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__(
             (_CubicSplineKernel(), DiracDeltaKernel(), _GaussianKernel(truncate=6.0))
@@ -2767,6 +2779,7 @@ class GaussianKernel(_AdaptiveKernel):
         Truncation radii <2 would lead to large errors and are not permitted.
     """
 
+    @_recorded_init
     def __init__(self, truncate: float = 3.0) -> None:
         super().__init__(
             (
@@ -2840,6 +2853,7 @@ class QuarticSplineKernel(_AdaptiveKernel):
     :class:`~martini.sph_kernels._QuarticSplineKernel` instead.
     """
 
+    @_recorded_init
     def __init__(self) -> None:
         super().__init__(
             (_QuarticSplineKernel(), DiracDeltaKernel(), _GaussianKernel(truncate=6.0))

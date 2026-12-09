@@ -3,6 +3,7 @@
 import contextlib
 import functools
 import os
+import re
 from collections.abc import Callable, Generator
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -23,6 +24,13 @@ from martini.noise import GaussianNoise, _BaseNoise
 from martini.sources import SPHSource, CombinedSource, EmptySourceWarning
 from martini.spectral_models import GaussianSpectrum, _BaseSpectrum, _FlatSpectra
 from martini.sph_kernels import _GaussianKernel, _CubicSplineKernel, _BaseSPHKernel
+from martini._locking import _Lockable
+from martini._recording import (
+    _Recorded,
+    _recorded_call,
+    _recorded_constructor,
+    _recorded_init,
+)
 
 if TYPE_CHECKING:
     from astropy.coordinates.builtin_frames.baseradec import BaseRADecFrame
@@ -52,6 +60,12 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "slow: slow test moved to the front of the test order to spread across workers"
         " with ``pytest -n auto --dist loadgroup``",
+    )
+    # registered by xdist, but also needed when running without it:
+    config.addinivalue_line(
+        "markers",
+        "xdist_group(name): run tests of a group on the same worker (with ``--dist"
+        " loadgroup``), e.g. to share a session fixture",
     )
 
 
@@ -830,13 +844,12 @@ def dc_wcs(request: FixtureRequest) -> Generator[DataCube, None, None]:
         hdr_wcs = wcs.WCS(hdr)
     if hdr_wcs.wcs.specsys == "":
         dc = DataCube.from_wcs(hdr_wcs, specsys="icrs")
-    elif hdr_wcs.wcs.specsys == "BARYCENT":
+    else:  # the sample headers have SPECSYS unset or BARYCENT
+        assert hdr_wcs.wcs.specsys == "BARYCENT"
         with pytest.warns(
             UserWarning, match="Assuming ICRS barycentric reference system."
         ):
             dc = DataCube.from_wcs(hdr_wcs)
-    else:
-        dc = DataCube.from_wcs(hdr_wcs)
     dc._allocate_cube()
     yield dc
 
@@ -1394,7 +1407,9 @@ def _idia_to_hdulist(filename: str) -> fits.HDUList:
     Written independently of :mod:`martini._writers` (from the IDIA schema, as written by
     ``fits2idia`` and read by CARTA) to check that writing IDIA files is reversible: the
     attributes of the group ``0`` are the FITS header cards (in order, after the schema
-    attributes) and the dataset ``0/DATA`` is the image.
+    attributes) and the dataset ``0/DATA`` is the image. Attributes ``MARTINI0001``,
+    ``MARTINI0002``, etc. (martini's log, not part of the schema) are read as ``HISTORY``
+    cards.
 
     Parameters
     ----------
@@ -1422,7 +1437,10 @@ def _idia_to_hdulist(filename: str) -> fits.HDUList:
                 value = bool(value)
             elif isinstance(value, np.generic):
                 value = value.item()
-            header.append((key, value))
+            if re.fullmatch(r"MARTINI\d+", key):
+                header.add_history(value)
+            else:
+                header.append((key, value))
         data = group["DATA"][()]
     return fits.HDUList([fits.PrimaryHDU(data=data, header=header)])
 
@@ -1464,3 +1482,244 @@ def idia_to_hdulist(
         The function, see :func:`_idia_to_hdulist`.
     """
     yield _idia_to_hdulist
+
+
+@pytest.fixture(scope="session")
+def swiftgalaxy_web_examples(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Generator[object, None, None]:
+    """
+    Provide the example data of :mod:`swiftgalaxy`, downloaded to a temporary directory.
+
+    The files (about 350 MB) are downloaded on first use (once per session, or per worker
+    with :mod:`xdist`, so tests using them should share an ``xdist_group``). Skips the
+    test if :mod:`swiftgalaxy` (optional dependency) is not available.
+
+    Parameters
+    ----------
+    tmp_path_factory : ~pytest.TempPathFactory
+        Makes the temporary directory for the files.
+
+    Yields
+    ------
+    ~swiftgalaxy.demo_data.WebExamples
+        The examples, e.g. ``.virtual_snapshot`` and ``.soap`` give paths to the files.
+    """
+    demo_data = pytest.importorskip(
+        "swiftgalaxy.demo_data",
+        reason="swiftgalaxy (optional dependency) not available.",
+    )
+    examples = demo_data.WebExamples()
+    examples._demo_data_dir = tmp_path_factory.mktemp("swiftgalaxy_demo_data")
+    yield examples
+
+
+@pytest.fixture(scope="function")
+def swift_galaxy(swiftgalaxy_web_examples: object) -> Generator[object, None, None]:
+    """
+    Provide a galaxy from the example data of :mod:`swiftgalaxy` (an EAGLE-like run).
+
+    Parameters
+    ----------
+    swiftgalaxy_web_examples : ~swiftgalaxy.demo_data.WebExamples
+        The example data (the ``swiftgalaxy_web_examples`` fixture).
+
+    Yields
+    ------
+    ~swiftgalaxy.reader.SWIFTGalaxy
+        The first galaxy of the SOAP catalogue of the example data.
+    """
+    from swiftgalaxy import SWIFTGalaxy, SOAP
+
+    yield SWIFTGalaxy(
+        swiftgalaxy_web_examples.virtual_snapshot,  # type: ignore[attr-defined]
+        SOAP(swiftgalaxy_web_examples.soap, soap_index=0),  # type: ignore[attr-defined]
+    )
+
+
+def _mass_percentages(m: _BaseMartini) -> dict[str, int]:
+    """
+    Get the logged percentages of the source mass in the cube, before and after pruning.
+
+    Parameters
+    ----------
+    m : ~martini.martini._BaseMartini
+        The mock observation, with the source inserted.
+
+    Returns
+    -------
+    dict
+        The percentages, keyed by ``"before"`` and ``"after"`` (if logged).
+    """
+    pattern = re.compile(
+        r"\s*\[(\d+)% of initial source mass (before|after) pruning\]$"
+    )
+    matches = (pattern.match(record[11:]) for record in m._logger.records)
+    return {match[2]: int(match[1]) for match in matches if match}
+
+
+@pytest.fixture(scope="session")
+def mass_percentages() -> Generator[
+    Callable[[_BaseMartini], dict[str, int]], None, None
+]:
+    """
+    Provide a function getting the logged percentages of the source mass in the cube.
+
+    Yields
+    ------
+    ~collections.abc.Callable
+        The function, see :func:`_mass_percentages`.
+    """
+    yield _mass_percentages
+
+
+# timestamp at the start of each line of the log:
+_LOG_TIMESTAMP = r"^\[\d\d:\d\d:\d\d\] "
+
+
+@pytest.fixture(scope="session")
+def log_timestamp() -> Generator[str, None, None]:
+    """
+    Provide a regular expression matching the timestamp at the start of a log line.
+
+    Yields
+    ------
+    str
+        The regular expression (e.g. matching ``"[12:34:56] "``).
+    """
+    yield _LOG_TIMESTAMP
+
+
+class _Toy(_Recorded, _Lockable):
+    """
+    Recorded object for testing.
+
+    Parameters
+    ----------
+    a : int
+        A value.
+
+    b : str, optional
+        Another value.
+
+    secret : str, optional
+        A value that is not recorded.
+    """
+
+    _protected_attributes = frozenset({"a"})
+    _redacted_arguments = ("secret",)
+
+    @_recorded_init
+    def __init__(self, a: int, b: str = "b", secret: str | None = None) -> None:
+        self.a = a
+        self.b = b
+        if secret is not None:
+            self.secret = secret
+        self.change(1)  # internal, not recorded
+        return
+
+    @_recorded_call
+    def change(self, amount: int, scale: int = 1) -> None:
+        """
+        Change the object.
+
+        Parameters
+        ----------
+        amount : int
+            How much to change.
+
+        scale : int, optional
+            Scale of the change.
+        """
+        self.a = self.a + amount * scale  # internal, not recorded
+        return
+
+    @classmethod
+    @_recorded_constructor
+    def from_b(cls, b: str) -> "_Toy":
+        """
+        Construct from a value of ``b``.
+
+        Parameters
+        ----------
+        b : str
+            The value.
+
+        Returns
+        -------
+        _Toy
+            The object.
+        """
+        return cls(0, b=b)
+
+
+class _SubToy(_Toy):
+    """
+    Subclass of a recorded object for testing.
+
+    Parameters
+    ----------
+    c : float
+        A value.
+    """
+
+    @_recorded_init
+    def __init__(self, c: float) -> None:
+        super().__init__(a=0)
+        self.c = c
+        return
+
+
+class _Outer(_Recorded):
+    """
+    Recorded object holding another, for testing.
+
+    Parameters
+    ----------
+    inner : object
+        The object held.
+    """
+
+    @_recorded_init
+    def __init__(self, inner: object) -> None:
+        self.inner = inner
+        return
+
+
+@pytest.fixture(scope="session")
+def recorded_toy() -> Generator[type[_Toy], None, None]:
+    """
+    Provide a recorded (and lockable) class for testing records.
+
+    Yields
+    ------
+    type
+        The class, see :class:`_Toy`.
+    """
+    yield _Toy
+
+
+@pytest.fixture(scope="session")
+def recorded_subtoy() -> Generator[type[_SubToy], None, None]:
+    """
+    Provide a subclass of a recorded class for testing records.
+
+    Yields
+    ------
+    type
+        The class, see :class:`_SubToy`.
+    """
+    yield _SubToy
+
+
+@pytest.fixture(scope="session")
+def recorded_outer() -> Generator[type[_Outer], None, None]:
+    """
+    Provide a recorded class holding another object, for testing nested records.
+
+    Yields
+    ------
+    type
+        The class, see :class:`_Outer`.
+    """
+    yield _Outer

@@ -12,6 +12,7 @@ from typing import Generic, TypeVar, Union, cast
 import numpy as np
 import astropy.units as U
 from astropy.coordinates import CartesianRepresentation, SkyCoord, SpectralCoord
+from martini._recording import _Recorded, _suppress_recording
 
 # The types of per-particle fields (``None`` if not set). Scalars (one value for all
 # particles) are also allowed.
@@ -212,6 +213,12 @@ class _Lockable(object):
             and self.__dict__.get("_owner") is not None
         ):
             self._check_unlocked(action=f"set '{name}' of")
+        if name in self._protected_attributes and isinstance(self, _Recorded):
+            # record a change made by the user (not internally), see martini._recording:
+            self._record_assignment(name, value)
+            with _suppress_recording():
+                super().__setattr__(name, value)
+            return
         super().__setattr__(name, value)
 
     @property
@@ -246,10 +253,11 @@ class _Lockable(object):
         if self._owner is None or self._locked:
             return
         owner = self._owner()
-        if isinstance(owner, _Lockable):
-            owner._release()  # also releases this object
-        else:
-            self._release()
+        with _suppress_recording():
+            if isinstance(owner, _Lockable):
+                owner._release()  # also releases this object
+            else:
+                self._release()
 
     def _check_unlocked(self, action: str) -> None:
         """
@@ -286,16 +294,17 @@ class _Lockable(object):
         RuntimeError
             If the object is already locked by another object.
         """
-        self._release_if_stale()
-        if self._owner is not None:
-            if self._owner() is owner:
-                return
-            raise RuntimeError(
-                f"This {self._lock_message_name} is already in use by a "
-                f"{type(self._owner()).__name__} object. {_LOCKED_HINT}"
-            )
-        self._acquire()
-        self._owner = weakref.ref(owner)
+        with _suppress_recording():
+            self._release_if_stale()
+            if self._owner is not None:
+                if self._owner() is owner:
+                    return
+                raise RuntimeError(
+                    f"This {self._lock_message_name} is already in use by a "
+                    f"{type(self._owner()).__name__} object. {_LOCKED_HINT}"
+                )
+            self._acquire()
+            self._owner = weakref.ref(owner)
 
     def _acquire(self) -> None:
         """Prepare the object to be locked (nothing to do by default)."""
@@ -319,7 +328,8 @@ class _Lockable(object):
             raise RuntimeError(
                 f"The {self._lock_message_name} is not locked by this object."
             )
-        self._release()
+        with _suppress_recording():
+            self._release()
 
     def _release(self) -> None:
         """Unlock the object."""

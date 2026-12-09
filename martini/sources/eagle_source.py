@@ -7,6 +7,7 @@ Facilitates working with EAGLE simulations as input.
 import numpy as np
 from scipy.spatial.transform import Rotation
 from .sph_source import SPHSource
+from .._recording import _recorded_init
 from .._util import (
     deprecated_args,
     _position_from_deprecated_args,
@@ -104,10 +105,14 @@ class EAGLESource(SPHSource):
         If True, the SQL query submitted to the EAGLE database is printed.
     """
 
+    # credentials are not recorded:
+    _redacted_arguments = ("db_key",)
+
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
     )
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         *,

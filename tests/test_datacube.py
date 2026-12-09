@@ -493,11 +493,6 @@ class TestDataCube:
         m.convolve_beam()
         assert dc._array.dtype == cube_dtype
 
-    def test_repr(self, dc_zeros):
-        """Check that string representation is informative."""
-        assert "Quantity" in str(dc_zeros)
-        assert "Jy / pix2" in str(dc_zeros)
-
     def test_n_px_deprecated(self):
         """Check that the old n_px_x and n_px_y arguments are deprecated."""
         with pytest.warns(
@@ -749,13 +744,12 @@ class TestDataCubeFromWCS:
                 match="Input WCS did not specify 'SPECSYS'",
             ):
                 dc = DataCube.from_wcs(hdr_wcs)
-        elif hdr_wcs.wcs.specsys == "BARYCENT":
+        else:  # the sample headers have SPECSYS unset or BARYCENT
+            assert hdr_wcs.wcs.specsys == "BARYCENT"
             with pytest.warns(
                 UserWarning, match="Assuming ICRS barycentric reference system."
             ):
                 dc = DataCube.from_wcs(hdr_wcs)
-        else:
-            dc = DataCube.from_wcs(hdr_wcs)
         assert dc.stokes_axis == (hdr_wcs.naxis == 4)
         centre_coords = hdr_wcs.all_pix2world(
             [[n_px // 2 + (1 + n_px % 2) / 2 for n_px in hdr_wcs.pixel_shape]],

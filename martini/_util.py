@@ -3,7 +3,18 @@
 from warnings import warn
 import contextlib
 import functools
-from typing import Any, Generator, Mapping, Callable, ParamSpec, TypeVar, Protocol
+import inspect
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generator,
+    Mapping,
+    Callable,
+    ParamSpec,
+    TypeVar,
+    Protocol,
+    Union,
+)
 import numpy as np
 import astropy.units as U
 from astropy.coordinates import (
@@ -14,6 +25,10 @@ from astropy.coordinates import (
     UnitSphericalDifferential,
     UnitSphericalCosLatDifferential,
 )
+
+if TYPE_CHECKING:
+    from swiftgalaxy import SWIFTGalaxy
+    from swiftsimio import cosmo_array
 
 try:
     import numba
@@ -217,7 +232,9 @@ def deprecated_args(
     new name is a key of ``combine``, the old arguments that map to it are passed (by
     their old names) as keyword arguments to the corresponding callable, which returns
     the value of the new argument. Old arguments can also be replaced by several new
-    arguments, named by a tuple: the callable then returns a tuple of their values.
+    arguments, named by a tuple: the callable then returns a tuple of their values. A
+    callable that also needs other arguments of the decorated function names them among
+    its parameters, and receives their values (if given in the call).
 
     Parameters
     ----------
@@ -254,6 +271,13 @@ def deprecated_args(
         )
         def h(part, fraction):
             return
+
+        @deprecated_args(
+            {"total": "fraction"},
+            combine={"fraction": lambda total, whole: total / whole},
+        )
+        def k(whole, fraction):
+            return
     """
     combine = {} if combine is None else combine
 
@@ -261,6 +285,17 @@ def deprecated_args(
         return (new,) if isinstance(new, str) else new
 
     def decorator(func: Callable[P, R]) -> Callable[P, R]:  # numpydoc ignore=GL08
+        signature = inspect.signature(func)
+        # arguments of func that each combining callable also needs:
+        func_args = {
+            new: [
+                name
+                for name in inspect.signature(combiner).parameters
+                if name in signature.parameters and name not in kwarg_map
+            ]
+            for new, combiner in combine.items()
+        }
+
         @functools.wraps(func)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:  # numpydoc ignore=GL08
             new_kwargs: dict[str, Any] = {}
@@ -287,6 +322,13 @@ def deprecated_args(
                             f"Keyword argument '{name}' cannot be combined with the "
                             f"deprecated {', '.join(repr(k) for k in old_kwargs)}."
                         )
+                if func_args[new]:
+                    call_args = signature.bind_partial(*args, **new_kwargs).arguments
+                    old_kwargs.update(
+                        (name, call_args[name])
+                        for name in func_args[new]
+                        if name in call_args
+                    )
                 values = combine[new](**old_kwargs)
                 if isinstance(new, str):
                     new_kwargs[new] = values
@@ -372,6 +414,29 @@ def _gas_masses_from_HI_masses(
         The gas masses (the HI masses) and HI fraction (1).
     """
     return mHI_g, 1.0
+
+
+def _HI_fractions_from_HI_masses(
+    _mHI_g: Union["cosmo_array", U.Quantity[U.Msun]], galaxy: "SWIFTGalaxy"
+) -> U.Quantity[U.dimensionless_unscaled]:
+    """
+    Replace the deprecated ``_mHI_g`` argument with HI mass fractions.
+
+    Parameters
+    ----------
+    _mHI_g : ~swiftsimio.objects.cosmo_array or ~astropy.units.Quantity
+        Particle HI masses, with dimensions of mass.
+
+    galaxy : ~swiftgalaxy.reader.SWIFTGalaxy
+        The galaxy, whose ``galaxy.gas.masses`` are the particle gas masses.
+
+    Returns
+    -------
+    ~astropy.units.Quantity
+        Particle HI mass fractions (of the gas mass).
+    """
+    mHI_g = _mHI_g.to_astropy() if hasattr(_mHI_g, "to_astropy") else _mHI_g
+    return (mHI_g / galaxy.gas.masses.to_astropy()).to(U.dimensionless_unscaled)
 
 
 # deprecated HI masses, replaced by gas masses and HI fractions:

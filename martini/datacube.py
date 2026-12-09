@@ -19,6 +19,12 @@ from ._util import (
     _validate_position,
 )
 from ._locking import _Lockable
+from ._recording import (
+    _Recorded,
+    _recorded_init,
+    _recorded_call,
+    _recorded_constructor,
+)
 
 
 _supported_specsys = frame_transform_graph.get_names()
@@ -48,7 +54,7 @@ def _validate_specsys(specsys: str) -> str:
     return specsys
 
 
-class DataCube(_Lockable):
+class DataCube(_Recorded, _Lockable):
     """
     Handles creation and management of the data cube itself.
 
@@ -177,6 +183,7 @@ class DataCube(_Lockable):
         combine={"position": _position_from_deprecated_args},
     )
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         *,
@@ -336,6 +343,7 @@ class DataCube(_Lockable):
         self._cube_data = value
 
     @classmethod
+    @_recorded_constructor
     def from_wcs(cls, input_wcs: WCS, specsys: str | None = None) -> Self:
         """
         Create a DataCube from a World Coordinate System (WCS).
@@ -835,6 +843,7 @@ class DataCube(_Lockable):
         """
         return self._pad_dec
 
+    @_recorded_call
     def add_pad(self, pad: tuple[int, int]) -> None:
         """
         Resize the cube to add a padding region in the spatial direction.
@@ -890,6 +899,7 @@ class DataCube(_Lockable):
             ...,
         ]
 
+    @_recorded_call
     def drop_pad(self) -> None:
         """
         Remove the padding added using :meth:`~martini.datacube.DataCube.add_pad`.
@@ -978,6 +988,9 @@ class DataCube(_Lockable):
         copy._cube_data = (
             self._cube_data.copy() if self._cube_data is not None else None
         )
+        # configured as this cube, so described the same way:
+        copy.__dict__["_init_record"] = self.__dict__.get("_init_record")
+        copy.__dict__["_records"] = list(self.__dict__.get("_records", []))
         return copy
 
     def save_state(self, filename: str, overwrite: bool = False) -> None:
@@ -1043,6 +1056,7 @@ class DataCube(_Lockable):
         return
 
     @classmethod
+    @_recorded_constructor
     def load_state(cls, filename: str) -> Self:
         """
         Initialize a :class:`~martini.datacube.DataCube` from a state saved.
@@ -1110,17 +1124,6 @@ class DataCube(_Lockable):
             D._wcs = saved_wcs
         return D
 
-    def __repr__(self) -> str:
-        """
-        Print the contents of the data cube array itself.
-
-        Returns
-        -------
-        str
-            Text representation of the :attr:`~martini.datacube.DataCube._cube_data`.
-        """
-        return self._cube_data.__repr__() if self._cube_data is not None else ""
-
 
 class _GlobalProfileDataCube(DataCube):
     """
@@ -1151,6 +1154,7 @@ class _GlobalProfileDataCube(DataCube):
     """
 
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         *,
