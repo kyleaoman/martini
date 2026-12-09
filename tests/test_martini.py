@@ -2447,7 +2447,7 @@ class TestContextManager:
                 call()
         with pytest.raises(RuntimeError, match="already released"):
             with m:
-                pass
+                pass  # pragma: no cover
         assert m.datacube._array.sum() != 0
 
     @pytest.mark.parametrize(
