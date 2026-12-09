@@ -6,6 +6,7 @@ import pytest
 import numpy as np
 import astropy.units as U
 from astropy.coordinates import SkyCoord
+from astropy.io import fits
 from scipy.spatial.transform import Rotation
 from martini import L_coords
 from martini.martini import Martini
@@ -21,6 +22,7 @@ from martini.sph_kernels import (
 )
 from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
 from martini._logging import _ProgressLogger, _format_duration
+from martini._writers import _add_log_history
 from martini._recording import (
     _Recorded,
     _format_value,
@@ -812,9 +814,55 @@ class TestMartiniLogging:
         # resetting the noise generator on release is internal:
         assert ".reset_rng()" not in str(noise)
 
+    @pytest.mark.parametrize("output", ("cube", "beam"))
+    def test_fits_history(self, m_init, tmp_path, output):
+        """Check that FITS files record the log so far in HISTORY cards."""
+        m_init.insert_source_in_cube(progressbar=False)
+        filename = tmp_path / f"{output}.fits"
+        if output == "cube":
+            m_init.write_fits(filename)
+        else:
+            m_init.write_beam_fits(filename)
+        history = list(fits.getheader(filename)["HISTORY"])
+        assert all(len(card) <= 72 and card.isascii() for card in history)
+        assert "CONFIGURATION AND OPERATIONS RECORD" in history[1]
+        assert "Martini(" in history
+        assert ".insert_source_in_cube(" in history
+        assert f".write_{'fits' if output == 'cube' else 'beam_fits'}(" in history
+        # the cards hold the log up to writing (except characters FITS cannot hold),
+        # wrapped only at whitespace or long words:
+        log = m_init._logger.full_log().replace(" \N{COCKTAIL GLASS}", "")
+        written = "".join("".join(history).split())
+        assert "".join(log.split()).startswith(written)
+        assert "Launched MARTINI" in history[0]
+
     def test_global_profile(self, gp):
         """Check the configuration and operations of GlobalProfile."""
         lines = gp._logger.full_log().splitlines()
         assert lines[2] == "GlobalProfile("
         assert "    n_channels=16," in lines
         assert ".insert_source_in_spectrum(" in gp._logger.operations
+
+
+class TestLogHistory:
+    """Test recording the log in HISTORY cards of FITS headers."""
+
+    def test_wrap(self):
+        """Check that long lines are wrapped, with the continuation indented."""
+        header = fits.Header()
+        line = "  position=" + ", ".join(f"value{i}" for i in range(20))
+        _add_log_history(header, f"short\n\n{line}")
+        history = list(header["HISTORY"])
+        assert history[:2] == ["short", ""]
+        assert all(len(card) <= 72 for card in history)
+        assert history[2].startswith("  position=value0, ")
+        assert all(card.startswith("      value") for card in history[3:])
+        assert " ".join(card.strip() for card in history[2:]) == line.strip()
+
+    def test_non_ascii(self):
+        """Check that characters FITS headers cannot hold are removed."""
+        header = fits.Header()
+        _add_log_history(
+            header, "[12:00:00] \N{COCKTAIL GLASS} Launched \N{COCKTAIL GLASS}"
+        )
+        assert list(header["HISTORY"]) == ["[12:00:00] Launched"]

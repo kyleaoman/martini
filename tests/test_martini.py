@@ -683,12 +683,19 @@ class TestMartini:
         # without native FITS types, everything is written without streaming:
         monkeypatch.setattr(martini.martini, "_FITS_BITPIX", {})
         m.write_fits(tmp_path / "astropy.fits", dtype=dtype)
-        diff = fits.FITSDiff(
-            str(tmp_path / "streamed.fits"),
-            str(tmp_path / "astropy.fits"),
-            ignore_keywords=["DATE-OBS", "MJD-OBS"],
-        )
-        assert diff.identical, diff.report()
+        with (
+            fits.open(tmp_path / "streamed.fits") as streamed,
+            fits.open(tmp_path / "astropy.fits") as written,
+        ):
+            # the log (HISTORY) of each file goes up to its own writing:
+            for hdul, n_writes in ((streamed, 1), (written, 2)):
+                assert list(hdul[0].header["HISTORY"]).count(".write_fits(") == n_writes
+            for hdul in (streamed, written):
+                hdul[0].header.remove("HISTORY", remove_all=True)
+            diff = fits.FITSDiff(
+                streamed, written, ignore_keywords=["DATE-OBS", "MJD-OBS"]
+            )
+            assert diff.identical, diff.report()
 
     def test_fits_overwrite(self, m_init, tmp_path):
         """Check that existing FITS files are only replaced if requested."""

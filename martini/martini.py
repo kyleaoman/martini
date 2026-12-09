@@ -56,6 +56,7 @@ from martini._recording import (
 from martini._writers import (
     _cube_fits_header,
     _beam_fits_header,
+    _add_log_history,
     _cube_fits_data,
     _beam_fits_data,
     _write_idia,
@@ -1985,6 +1986,8 @@ class Martini(_BaseMartini):
         """
         Output the data cube to a FITS-format file.
 
+        The log of the run is recorded in ``HISTORY`` cards of the header.
+
         Parameters
         ----------
         filename : str
@@ -2018,6 +2021,7 @@ class Martini(_BaseMartini):
             step.end = f"Wrote FITS file {filename}"
 
             header = _cube_fits_header(self._datacube, self.beam, obj_name)
+            _add_log_history(header, self._logger.full_log())
 
             # flip axes to write
             data = _cube_fits_data(self._datacube)
@@ -2057,7 +2061,8 @@ class Martini(_BaseMartini):
         Output the beam to a FITS-format file.
 
         The beam is written to file, with pixel sizes, coordinate system, etc.
-        similar to those used for the :class:`~martini.datacube.DataCube`.
+        similar to those used for the :class:`~martini.datacube.DataCube`. The log of the
+        run is recorded in ``HISTORY`` cards of the header.
 
         Parameters
         ----------
@@ -2085,10 +2090,9 @@ class Martini(_BaseMartini):
             filename = str(filename)
             filename = filename if filename[-5:] == ".fits" else filename + ".fits"
             step.end = f"Wrote FITS file {filename}"
-            hdu = fits.PrimaryHDU(
-                header=_beam_fits_header(self._datacube, self.beam),
-                data=_beam_fits_data(self.beam),
-            )
+            header = _beam_fits_header(self._datacube, self.beam)
+            _add_log_history(header, self._logger.full_log())
+            hdu = fits.PrimaryHDU(header=header, data=_beam_fits_data(self.beam))
             hdu.writeto(filename, overwrite=overwrite)
 
             return

@@ -7,6 +7,8 @@ and writes HDF5 files following the IDIA schema used by the CARTA image viewer
 (https://github.com/CARTAvis/fits2idia).
 """
 
+import re
+import textwrap
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 import numpy as np
@@ -21,6 +23,9 @@ from warnings import warn
 
 if TYPE_CHECKING:
     import h5py
+
+# characters in the value of a HISTORY card:
+_HISTORY_WIDTH = 72
 
 # version of the IDIA schema written:
 _IDIA_SCHEMA_VERSION = "0.3"
@@ -102,6 +107,39 @@ def _cube_fits_header(
     header.append(("SPECSYS", wcs_header["SPECSYS"]))
     header.append(("RESTFRQ", wcs_header["RESTFRQ"]))
     return header
+
+
+def _add_log_history(header: fits.Header, log: str) -> None:
+    """
+    Record a log in ``HISTORY`` cards of a FITS header, one or more cards per line.
+
+    Characters that FITS headers cannot hold (non-printable or non-ASCII, e.g. emoji) are
+    removed, each with one adjacent space. Lines longer than a card are wrapped, with the
+    continuation indented 4 spaces more than the line.
+
+    Parameters
+    ----------
+    header : ~astropy.io.fits.Header
+        The header, the cards are appended at its end.
+
+    log : str
+        The log, one entry per line.
+    """
+    for line in log.splitlines():
+        line = re.sub(r" ?[^\x20-\x7e]", "", line)
+        if len(line) <= _HISTORY_WIDTH:
+            header.add_history(line)
+            continue
+        indent = line[: len(line) - len(line.lstrip(" "))]
+        for piece in textwrap.wrap(
+            line,
+            _HISTORY_WIDTH,
+            subsequent_indent=indent + "    ",
+            break_long_words=True,
+            break_on_hyphens=False,
+        ):
+            header.add_history(piece)
+    return
 
 
 def _beam_fits_header(datacube: DataCube, beam: _BaseBeam) -> fits.Header:
