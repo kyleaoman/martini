@@ -425,6 +425,36 @@ class TestSPHSource:
         assert U.allclose(placed.xyz.T, displaced_positions)
         assert U.allclose(placed.differentials["s"].d_xyz.T, displaced_velocities)
 
+    def test_set_position_and_h(self, s):
+        """Check that velocities follow a new position or h, which are recorded."""
+        s.position = SkyCoord(
+            10 * U.deg, 20 * U.deg, distance=30 * U.Mpc, radial_velocity=50 * U.km / U.s
+        )
+        assert U.isclose(s.distance, 30 * U.Mpc)
+        assert U.isclose(s.vhubble, 0.7 * 100 * 30 * U.km / U.s)
+        assert U.isclose(s.vsys, s.vhubble + 50 * U.km / U.s)
+        s.h = 0.5
+        assert U.isclose(s.vhubble, 0.5 * 100 * 30 * U.km / U.s)
+        assert U.isclose(s.vsys, s.vhubble + 50 * U.km / U.s)
+        records = [line for line in str(s).splitlines() if line.startswith(".")]
+        assert records[-2].startswith(".position = <SkyCoord")
+        assert records[-1] == ".h = 0.5"
+        with pytest.raises(AttributeError):
+            s.vsys = 0 * U.km / U.s  # derived, not set
+
+    def test_set_position_validated(self, s):
+        """Check that a new position is checked like one given at construction."""
+        galactic = SkyCoord(
+            l=30 * U.deg, b=10 * U.deg, distance=3 * U.Mpc, frame=Galactic()
+        )
+        s.position = galactic
+        assert isinstance(s.position.frame, ICRS)
+        assert U.isclose(s.position.separation(galactic), 0 * U.deg, atol=1e-9 * U.deg)
+        before = str(s)
+        with pytest.raises(ValueError, match="must include a distance"):
+            s.position = SkyCoord(10 * U.deg, 20 * U.deg)
+        assert str(s) == before  # the failed assignment is not recorded
+
     def test_init_skycoords_leaves_source(self, s):
         """Check that initialising skycoords does not change the particle coordinates."""
         initial_xyz = s.coordinates_g.xyz.copy()
@@ -2915,6 +2945,13 @@ class TestSourceLocking:
         assert getattr(missing, field) is None
         with pytest.raises(ValueError, match="only some have"):
             CombinedSource([single_particle_source(**{field: None}), array])
+
+    def test_combined_position_not_set(self, combined_source):
+        """Check that the estimated position of a combined source cannot be set."""
+        before = str(combined_source)
+        with pytest.raises(AttributeError, match="set their positions instead"):
+            combined_source.position = combined_source.sources[0].position
+        assert str(combined_source) == before
 
     def test_combined_failed_lock_releases(self, single_particle_source):
         """Check that a combined source that fails to lock releases its sources."""

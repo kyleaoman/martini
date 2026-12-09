@@ -571,6 +571,26 @@ class CombinedSource(SPHSource):
             self.ra, self.dec, distance=self.distance, frame=self.coordinate_frame
         )
 
+    @position.setter
+    def position(self, position: SkyCoord) -> None:
+        """
+        Refuse to set the position, which is estimated from the combined sources.
+
+        Parameters
+        ----------
+        position : ~astropy.coordinates.SkyCoord
+            The position.
+
+        Raises
+        ------
+        AttributeError
+            Always: set the positions of the combined sources instead.
+        """
+        raise AttributeError(
+            "The position of a CombinedSource is estimated from the combined sources, "
+            "set their positions instead."
+        )
+
     def _init_sky_position(self) -> None:
         """
         Estimate the sky position of the combined sources.

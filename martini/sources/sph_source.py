@@ -377,8 +377,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
             "los_distance_pixcoords",
             "specsys_velocities",
             "position",
-            "vhubble",
-            "vsys",
             "h",
             "input_mass",
         )
@@ -423,11 +421,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
     _los_distance_pixcoords: U.Quantity[U.pix] | None
     _specsys_velocities: U.Quantity[U.km / U.s] | None
     h: float
-    position: SkyCoord
+    _position: SkyCoord
     _coordinate_affine_transform: np.ndarray
     _velocity_affine_transform: np.ndarray
-    vhubble: U.Quantity[U.km / U.s]
-    vsys: U.Quantity[U.km / U.s]
     input_mass: U.Quantity[U.Msun]
 
     @deprecated_args(
@@ -534,8 +530,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 EmptySourceWarning,
             )
 
-        self.vhubble = (self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1) * self.distance
-        self.vsys = self.vhubble + self.vpeculiar
         self._coordinate_affine_transform = np.eye(4)
         self._velocity_affine_transform = np.eye(4)
         self.rotate(rotation=rotation, L_coords=L_coords)  # complains if both not None
@@ -729,6 +723,34 @@ class SPHSource(_Recorded, _ParticleCarrier):
         )
 
     @property
+    def position(self) -> SkyCoord:
+        """
+        Position of the source centroid, including its distance and any velocity.
+
+        Positions set in a frame other than an RA and Dec frame are transformed to
+        :class:`~astropy.coordinates.ICRS` (see
+        :class:`~martini.sources.sph_source.SPHSource`).
+
+        Returns
+        -------
+        ~astropy.coordinates.SkyCoord
+            The position.
+        """
+        return self._position
+
+    @position.setter
+    def position(self, position: SkyCoord) -> None:
+        """
+        Set the position of the source centroid, after checking it.
+
+        Parameters
+        ----------
+        position : ~astropy.coordinates.SkyCoord
+            The position, including a distance.
+        """
+        self._position = _validate_position(position, source=True)
+
+    @property
     def ra(self) -> U.Quantity[U.deg]:
         """
         Right ascension of the source centroid.
@@ -777,6 +799,30 @@ class SPHSource(_Recorded, _ParticleCarrier):
         if "s" not in self.position.data.differentials:
             return 0.0 * U.km / U.s
         return U.Quantity(self.position.radial_velocity).to(U.km / U.s)
+
+    @property
+    def vhubble(self) -> U.Quantity[U.km / U.s]:
+        """
+        Hubble flow velocity at the distance of the source centroid.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of velocity.
+        """
+        return (self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1) * self.distance
+
+    @property
+    def vsys(self) -> U.Quantity[U.km / U.s]:
+        """
+        Systemic velocity of the source centroid: Hubble flow plus peculiar velocity.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of velocity.
+        """
+        return self.vhubble + self.vpeculiar
 
     @property
     def coordinate_frame(self) -> BaseRADecFrame:
