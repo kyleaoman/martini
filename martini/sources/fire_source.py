@@ -11,6 +11,7 @@ from ..L_coords import L_coords
 from astropy import units as U, constants as C
 from astropy.coordinates import SkyCoord
 from .sph_source import SPHSource
+from .._recording import _recorded_init
 from .._util import (
     deprecated_args,
     _position_from_deprecated_args,
@@ -106,6 +107,7 @@ class FIRESource(SPHSource):
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
     )
+    @_recorded_init
     def __init__(
         self,
         *,

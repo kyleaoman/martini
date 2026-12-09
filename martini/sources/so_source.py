@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Union
 import astropy.units as U
 from astropy.coordinates import SkyCoord
 from .sph_source import SPHSource
+from .._recording import _recorded_init
 from .._util import (
     deprecated_args,
     _position_from_deprecated_args,
@@ -89,6 +90,7 @@ class SOSource(SPHSource):
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
     )
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         *,

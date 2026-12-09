@@ -140,6 +140,39 @@ class TestDeprecatedArgs:
             with pytest.raises(TypeError, match="'fraction' cannot be combined"):
                 g(total=3, fraction=0.5)
 
+    def test_combine_with_call_args(self):
+        """Check that a combining callable can use other arguments of the call."""
+
+        @deprecated_args(
+            {"total": "fraction"},
+            combine={"fraction": lambda total, whole=None: (total, whole)},
+        )
+        def g(whole, fraction=None):
+            """
+            Return the arguments received, for testing.
+
+            Parameters
+            ----------
+            whole : object
+                Argument also passed to the combining callable.
+
+            fraction : object, optional
+                Argument combined from ``total`` and ``whole``.
+
+            Returns
+            -------
+            tuple
+                The arguments.
+            """
+            return whole, fraction
+
+        for args, kwargs in (((2,), {}), ((), {"whole": 2})):
+            with pytest.warns(DeprecationWarning, match="'total' is deprecated"):
+                assert g(*args, **kwargs, total=1) == (2, (1, 2))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            assert g(2, fraction=3) == (2, 3)
+
     def test_mixed_raises(self):
         """Check that a new argument cannot be mixed with old ones combined into it."""
         with pytest.warns(DeprecationWarning):

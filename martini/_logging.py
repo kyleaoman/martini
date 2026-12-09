@@ -54,6 +54,11 @@ class _ProgressLogger:
     deeply nested the step is within enclosing steps. All messages are recorded in
     :attr:`records`, and printed unless ``quiet``.
 
+    Separately, a record of the configuration and the operations carried out (e.g. calls
+    of methods) is kept, without timestamps, in :attr:`operations`. The full log
+    (:meth:`full_log`) lists these first, after a timestamped opening message, followed
+    by the timestamped messages.
+
     Parameters
     ----------
     indent : str
@@ -63,15 +68,91 @@ class _ProgressLogger:
     ----------
     records : list
         All messages logged, as they were (or would have been) printed.
+
+    operations : list
+        Records of the configuration and operations, line by line.
     """
 
     records: list[str]
+    operations: list[str]
 
     def __init__(self, indent: str = "  ") -> None:
         self._indent = indent
         self._depth = 0
         self.records = []
+        self.operations = []
+        self._opening: list[str] = []
+        self._messages_heading = ""
         return
+
+    @staticmethod
+    def _timestamp() -> str:
+        """
+        Get the current wall-clock time, formatted to prefix messages.
+
+        Returns
+        -------
+        str
+            The time, as ``[HH:MM:SS]``.
+        """
+        return datetime.now().strftime("[%H:%M:%S]")
+
+    def open(self, title: str, *operations: str, quiet: bool = False) -> None:
+        """
+        Start the log with a title and the record of the configuration.
+
+        Prints (unless ``quiet``) the timestamped title, the heading of the record of the
+        configuration and operations, the given records of the configuration (without
+        timestamps), and the heading of the timestamped messages that follow.
+
+        Parameters
+        ----------
+        title : str
+            The opening message.
+
+        *operations : str
+            Lines of the record of the configuration.
+
+        quiet : bool
+            If ``True``, record without printing.
+        """
+        timestamp = self._timestamp()
+        self._opening = [
+            f"{timestamp} {title}",
+            f"{timestamp} CONFIGURATION AND OPERATIONS RECORD",
+        ]
+        self._messages_heading = f"{timestamp} LOG MESSAGES"
+        self.operations.extend(operations)
+        if not quiet:
+            print(*self._opening, *operations, self._messages_heading, sep="\n")
+        return
+
+    def record_operation(self, *lines: str) -> None:
+        """
+        Add lines to the record of the configuration and operations (not printed).
+
+        Parameters
+        ----------
+        *lines : str
+            The lines of the record.
+        """
+        self.operations.extend(lines)
+        return
+
+    def full_log(self) -> str:
+        """
+        Get the full log.
+
+        Returns
+        -------
+        str
+            The opening message, the record of the configuration and operations, and
+            the timestamped messages, one per line.
+        """
+        lines = self._opening + self.operations
+        if self._messages_heading:
+            lines.append(self._messages_heading)
+        return "\n".join(lines + self.records)
 
     def message(self, *lines: str, quiet: bool = False, extra_indent: int = 0) -> None:
         """
@@ -88,7 +169,7 @@ class _ProgressLogger:
         extra_indent : int
             Additional levels of indentation (e.g. to show details below a message).
         """
-        timestamp = datetime.now().strftime("[%H:%M:%S]")
+        timestamp = self._timestamp()
         prefix = self._indent * (self._depth + extra_indent)
         for line in lines:
             record = f"{timestamp} {prefix}{line}"

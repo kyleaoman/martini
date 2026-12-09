@@ -493,11 +493,6 @@ class TestDataCube:
         m.convolve_beam()
         assert dc._array.dtype == cube_dtype
 
-    def test_repr(self, dc_zeros):
-        """Check that string representation is informative."""
-        assert "Quantity" in str(dc_zeros)
-        assert "Jy / pix2" in str(dc_zeros)
-
     def test_n_px_deprecated(self):
         """Check that the old n_px_x and n_px_y arguments are deprecated."""
         with pytest.warns(

@@ -4,12 +4,15 @@ Provides the :class:`~martini.sources.swiftgalaxy_source.SWIFTGalaxySource` clas
 Facilitates working with SWIFT simulations as input.
 """
 
+import numpy as np
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING, Union
 from .sph_source import SPHSource
+from .._recording import _recorded_init
 from .._util import (
     deprecated_args,
     _position_from_deprecated_args,
+    _HI_fractions_from_HI_masses,
     _SOURCE_POSITION_ARGS,
 )
 from ..L_coords import L_coords
@@ -67,15 +70,23 @@ class SWIFTGalaxySource(SPHSource):
         ``L_coords=L_coords(incl=0 * U.deg, pa=270 * U.deg, az_rot=0 * U.deg)``. These
         example values are the defaults. Cannot be used at the same time as ``rotation``.
 
-    _fHI_g : ~swiftsimio.objects.cosmo_array, optional
-        If the ``galaxy`` does not provide ``galaxy.gas.atomic_hydrogen_masses``, provide
-        the particle HI mass fractions here.
+    fHI_g : ~numpy.ndarray or float, optional
+        Particle HI mass fraction (of the gas mass), per particle or a single value for
+        all particles. By default, the fractions are calculated from
+        ``galaxy.gas.atomic_hydrogen_masses`` and ``galaxy.gas.masses``. Provide them here
+        if the ``galaxy`` does not have ``galaxy.gas.atomic_hydrogen_masses`` (e.g.
+        because the snapshot gives the HI content in another form).
     """
 
     @deprecated_args(
-        _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
+        {"_mHI_g": "fHI_g", **_SOURCE_POSITION_ARGS},
+        combine={
+            "position": _position_from_deprecated_args,
+            "fHI_g": _HI_fractions_from_HI_masses,
+        },
     )
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         # forward ref inside Union: quantity_input parses a bare string as a unit
@@ -84,17 +95,15 @@ class SWIFTGalaxySource(SPHSource):
         position: SkyCoord | None = None,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
-        _fHI_g: U.Quantity[U.dimensionless_unscaled] | None = None,
+        fHI_g: np.ndarray | float | None = None,
     ) -> None:
         assert galaxy is not None
         h = galaxy.metadata.cosmology.h
         m_g = galaxy.gas.masses.to_astropy()
-        fHI_g = (
-            (galaxy.gas.atomic_hydrogen_masses / galaxy.gas.masses).to_astropy()
-            << U.dimensionless_unscaled
-            if _fHI_g is None
-            else _fHI_g
-        )
+        if fHI_g is None:
+            fHI_g = (
+                galaxy.gas.atomic_hydrogen_masses / galaxy.gas.masses
+            ).to_astropy() << U.dimensionless_unscaled
         # SWIFT guarantees smoothing lengths are 2x kernel std
         # We should convert the 2x std of the kernel intrinsically used in the simulation
         # to the FWHM of the same kernel. For this we need to detect which kernel was

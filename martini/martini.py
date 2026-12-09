@@ -16,6 +16,7 @@ import numpy as np
 import astropy.units as U
 from astropy.io import fits
 from astropy.coordinates import Angle
+from .__version__ import __version__
 from .__version__ import __version__ as martini_version
 import warnings
 from warnings import warn
@@ -46,6 +47,12 @@ from martini._util import (
     _plan_segments,
 )
 from martini._logging import _ProgressLogger
+from martini._recording import (
+    _Recorded,
+    _recorded_init,
+    _recorded_call,
+    _suppress_recording,
+)
 from martini._writers import (
     _cube_fits_header,
     _beam_fits_header,
@@ -76,7 +83,8 @@ try:
         )
 except (subprocess.CalledProcessError, FileNotFoundError):  # pragma: no cover
     gc = b""
-else:
+_git_commit = gc.strip().decode()
+if _git_commit:
     martini_version = martini_version + "_commit_" + gc.strip().decode()
 
 
@@ -246,7 +254,7 @@ def _requires_locked(
     return wrapper
 
 
-class _BaseMartini:
+class _BaseMartini(_Recorded):
     """
     Common methods for the core Martini class and related classes.
 
@@ -340,6 +348,7 @@ class _BaseMartini:
     # _BaseSPHKernel._init_sm_ranges):
     _kernel_ndim: int = 2
 
+    @_recorded_init
     def __init__(
         self,
         *,
@@ -366,6 +375,28 @@ class _BaseMartini:
         except BaseException:
             self._release_components()
             raise
+        self._logger.open(
+            "\N{COCKTAIL GLASS} Launched MARTINI "
+            f"v{__version__}{f' (commit {_git_commit})' if _git_commit else ''}"
+            " \N{COCKTAIL GLASS}",
+            *repr(self).splitlines(),
+            quiet=self.quiet,
+        )
+        return
+
+    def _on_record(self, record: str) -> None:
+        """
+        Add a recorded call (e.g. of ``insert_source_in_cube``) to the log.
+
+        It is added to the record of the configuration and operations of the log (see
+        :meth:`~martini._logging._ProgressLogger.full_log`), not printed.
+
+        Parameters
+        ----------
+        record : str
+            The record of the call.
+        """
+        self._logger.record_operation(*record.splitlines())
         return
 
     def _lock_components(self) -> None:
@@ -557,15 +588,18 @@ class _BaseMartini:
         smoothing lengths in pixels are evaluated, and particles that cannot contribute
         are pruned. Later insertions use the same padding, so these are kept.
         """
-        self.reset()
-        if self._source_prepared:
-            return
-        self.source._init_skycoords()
-        self.source._init_pixcoords(self._datacube, n_px_los=self._n_px_los)
-        self.sph_kernel._init_sm_lengths(source=self.source, datacube=self._datacube)
-        self.sph_kernel._init_sm_ranges(ndim=self._kernel_ndim)
-        self._prune_particles(**self._prune_kwargs)
-        self._source_prepared = True
+        with _suppress_recording():  # internal changes to the data cube and source
+            self.reset()
+            if self._source_prepared:
+                return
+            self.source._init_skycoords()
+            self.source._init_pixcoords(self._datacube, n_px_los=self._n_px_los)
+            self.sph_kernel._init_sm_lengths(
+                source=self.source, datacube=self._datacube
+            )
+            self.sph_kernel._init_sm_ranges(ndim=self._kernel_ndim)
+            self._prune_particles(**self._prune_kwargs)
+            self._source_prepared = True
 
     def _prune_particles(
         self,
@@ -1329,6 +1363,7 @@ class _BaseMartini:
         return
 
     @_requires_locked
+    @_recorded_call
     def reset(self) -> None:
         """
         Re-initialize the :class:`~martini.datacube.DataCube` with zero-values.
@@ -1726,6 +1761,7 @@ class Martini(_BaseMartini):
             print(f"Wrote demo hdf5 output to {hdf5file}.")
     """
 
+    @_recorded_init
     def __init__(
         self,
         *,
@@ -1750,6 +1786,7 @@ class Martini(_BaseMartini):
         return
 
     @_requires_locked
+    @_recorded_call
     def insert_source_in_cube(
         self,
         skip_validation: bool = False,
@@ -1800,6 +1837,7 @@ class Martini(_BaseMartini):
         return
 
     @_requires_locked
+    @_recorded_call
     def convolve_beam(self) -> None:
         """Convolve the beam and data cube."""
         if self.beam is None:
@@ -1848,6 +1886,7 @@ class Martini(_BaseMartini):
         return
 
     @_requires_locked
+    @_recorded_call
     def add_noise(self) -> None:
         """
         Insert noise into the data cube.
@@ -1914,6 +1953,7 @@ class Martini(_BaseMartini):
         return
 
     @_requires_locked
+    @_recorded_call
     def write_fits(
         self,
         filename: str,
@@ -1986,6 +2026,7 @@ class Martini(_BaseMartini):
             return
 
     @_requires_locked
+    @_recorded_call
     def write_beam_fits(
         self,
         filename: str,
@@ -2032,6 +2073,7 @@ class Martini(_BaseMartini):
             return
 
     @_requires_locked
+    @_recorded_call
     def write_hdf5(
         self,
         filename: str,
@@ -2255,6 +2297,7 @@ class GlobalProfile(_BaseMartini):
     _target_name = "spectrum"
 
     @U.quantity_input
+    @_recorded_init
     def __init__(
         self,
         *,
@@ -2366,6 +2409,7 @@ class GlobalProfile(_BaseMartini):
         )
 
     @_requires_locked
+    @_recorded_call
     def insert_source_in_spectrum(
         self, mem_lim_GB: float = 4.0, quiet: bool | None = None
     ) -> None:
@@ -2600,6 +2644,7 @@ class GlobalProfile(_BaseMartini):
         return self._datacube.channel_width
 
     @_requires_locked
+    @_recorded_call
     def reset(self) -> None:
         """
         Re-initialize the spectrum with zero-values.
