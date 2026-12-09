@@ -379,7 +379,7 @@ class _BaseMartini(_Recorded):
             "\N{COCKTAIL GLASS} Launched MARTINI "
             f"v{__version__}{f' (commit {_git_commit})' if _git_commit else ''}"
             " \N{COCKTAIL GLASS}",
-            *repr(self).splitlines(),
+            *str(self).splitlines(),
             quiet=self.quiet,
         )
         return

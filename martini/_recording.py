@@ -2,8 +2,9 @@
 Record how modules are configured and used to assist with reproducibility.
 
 Modules (sources, data cubes, beams, etc.) record the arguments of their construction and
-the public calls and attribute assignments that change them. Their representation
-(:func:`repr`) lists these in the style of the code that made them, e.g.
+the public calls and attribute assignments that change them. Their string form
+(:func:`str`, e.g. ``print(source)``) lists these in the style of the code that made
+them, e.g.
 
 ::
 
@@ -153,7 +154,7 @@ def _format_value(value: object, indent: str = "") -> str:
     """
     match value:
         case _Recorded():
-            return repr(value).replace("\n", "\n" + indent)
+            return str(value).replace("\n", "\n" + indent)
         case None:
             return "None"
         case bool() | np.bool_():
@@ -265,13 +266,14 @@ def _bound_arguments(
 
 class _Recorded:
     """
-    Mixin recording how a module is constructed and changed, shown by :func:`repr`.
+    Mixin recording how a module is constructed and changed, shown by :func:`str`.
 
     Constructors are recorded with :func:`_recorded_init` (or
     :func:`_recorded_constructor`), changing methods with :func:`_recorded_call`, and
     assignments with :meth:`_record_assignment`. Calls are formatted by
-    :meth:`_call_record`. The representation of the object lists the construction
-    followed by the changes, in the style of code.
+    :meth:`_call_record`. The string form of the object lists the construction
+    followed by the changes, in the style of code (its :func:`repr` is the default,
+    short one).
     """
 
     # arguments whose values are not recorded (e.g. passwords):
@@ -365,7 +367,7 @@ class _Recorded:
             return
         self._add_record(f".{name} = {_format_value(value)}")
 
-    def __repr__(self) -> str:
+    def __str__(self) -> str:
         """
         Describe the construction of the object and the changes made to it since.
 

@@ -1865,7 +1865,7 @@ class TestSWIFTGalaxySource:
 
     def test_record(self, swift_galaxy):
         """Check the record of the construction of the source."""
-        text = repr(SWIFTGalaxySource(swift_galaxy, position=self.position))
+        text = str(SWIFTGalaxySource(swift_galaxy, position=self.position))
         assert text.startswith("SWIFTGalaxySource(\n    galaxy=SWIFTGalaxy at ")
         assert "EagleSingleVirtual.hdf5" in text
         assert "    fHI_g=None,\n" in text

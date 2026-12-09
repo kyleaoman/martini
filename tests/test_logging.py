@@ -119,14 +119,18 @@ class TestFullLog:
         logger.message("a message")
         lines = capsys.readouterr().out.splitlines()
         assert re.match(log_timestamp + "Hello$", lines[0])
-        assert re.match(
-            log_timestamp + "CONFIGURATION AND OPERATIONS RECORD$", lines[1]
-        )
+        # only the configuration is printed at the opening:
+        assert re.match(log_timestamp + "CONFIGURATION RECORD$", lines[1])
         assert lines[2:4] == ["Config(", ")"]
         assert re.match(log_timestamp + "LOG MESSAGES$", lines[4])
         assert re.match(log_timestamp + "a message$", lines[5])
         assert logger.operations == ["Config(", ")"]
         assert logger.records == lines[5:]
+        # the full log also lists operations recorded later:
+        full = logger.full_log().splitlines()
+        assert full[0] == lines[0]
+        assert re.match(log_timestamp + "CONFIGURATION AND OPERATIONS RECORD$", full[1])
+        assert full[2:] == lines[2:]
 
     def test_record_operation(self, capsys, log_timestamp):
         """Check that operations are recorded, not printed, and listed in the log."""
@@ -264,7 +268,7 @@ class TestFormatValue:
     def test_nested(self, recorded_outer, recorded_toy):
         """Check that recorded objects are nested and indented."""
         outer = recorded_outer(inner=recorded_toy(1))
-        assert repr(outer) == (
+        assert str(outer) == (
             '_Outer(\n    inner=_Toy(\n        a=1,\n        b="b",\n'
             "        secret=None,\n    ),\n)"
         )
@@ -272,7 +276,7 @@ class TestFormatValue:
     def test_nested_list(self, recorded_outer, recorded_toy):
         """Check that lists of recorded objects put each on its own lines."""
         outer = recorded_outer(inner=[recorded_toy(1), recorded_toy(2)])
-        assert repr(outer) == (
+        assert str(outer) == (
             "_Outer(\n"
             "    inner=[\n"
             "        _Toy(\n"
@@ -296,7 +300,7 @@ class TestRecording:
     def test_init(self, recorded_toy):
         """Check that construction is recorded with defaults filled in."""
         assert (
-            repr(recorded_toy(2)) == '_Toy(\n    a=2,\n    b="b",\n    secret=None,\n)'
+            str(recorded_toy(2)) == '_Toy(\n    a=2,\n    b="b",\n    secret=None,\n)'
         )
 
     def test_no_arguments(self):
@@ -307,7 +311,7 @@ class TestRecording:
             def __init__(self) -> None:  # numpydoc ignore=GL08
                 return
 
-        assert repr(Empty()) == "Empty()"
+        assert str(Empty()) == "Empty()"
 
     def test_variable_arguments(self):
         """Check the record of variable positional and keyword arguments."""
@@ -319,7 +323,7 @@ class TestRecording:
             ) -> None:  # numpydoc ignore=GL08
                 return
 
-        assert repr(Variable(1, 2, mode="x")) == (
+        assert str(Variable(1, 2, mode="x")) == (
             'Variable(\n    *values[0]=1,\n    *values[1]=2,\n    mode="x",\n)'
         )
 
@@ -333,33 +337,38 @@ class TestRecording:
             ) -> None:  # numpydoc ignore=GL08
                 return
 
-        assert repr(Private(1, _internal=2, b=3, _hidden=4)) == (
+        assert str(Private(1, _internal=2, b=3, _hidden=4)) == (
             "Private(\n    a=1,\n    b=3,\n)"
         )
 
     def test_unrecorded(self):
-        """Check the representation of an object whose construction is not recorded."""
+        """Check the string form of an object whose construction is not recorded."""
 
         class Unrecorded(_Recorded):  # numpydoc ignore=GL08
             pass
 
-        assert repr(Unrecorded()) == "Unrecorded(<not recorded>)"
+        assert str(Unrecorded()) == "Unrecorded(<not recorded>)"
+
+    def test_repr_default(self, recorded_toy):
+        """Check that the record is not the repr, which stays short (the default)."""
+        toy = recorded_toy(2)
+        assert repr(toy) == object.__repr__(toy)
 
     def test_redacted(self, recorded_toy):
         """Check that redacted arguments are not recorded."""
-        text = repr(recorded_toy(2, secret="password"))
+        text = str(recorded_toy(2, secret="password"))
         assert "password" not in text
         assert 'secret="<redacted>"' in text
 
     def test_subclass(self, recorded_subtoy):
         """Check that only the outermost __init__ of a subclass chain is recorded."""
-        assert repr(recorded_subtoy(0.5)) == "_SubToy(\n    c=0.5,\n)"
+        assert str(recorded_subtoy(0.5)) == "_SubToy(\n    c=0.5,\n)"
 
     def test_call(self, recorded_toy):
         """Check that calls are recorded with defaults, internal changes are not."""
         toy = recorded_toy(2)
         toy.change(3)
-        assert repr(toy).splitlines()[5:] == [
+        assert str(toy).splitlines()[5:] == [
             ".change(",
             "    amount=3,",
             "    scale=1,",
@@ -371,27 +380,27 @@ class TestRecording:
         toy = recorded_toy(2)
         toy.a = 5
         toy.b = "c"  # not protected, not recorded
-        assert repr(toy).splitlines()[5:] == [".a = 5"]
+        assert str(toy).splitlines()[5:] == [".a = 5"]
 
     def test_constructor(self, recorded_toy):
         """Check that construction by a class method replaces the record."""
         toy = recorded_toy.from_b("x")
-        assert repr(toy) == '_Toy.from_b(\n    b="x",\n)'
+        assert str(toy) == '_Toy.from_b(\n    b="x",\n)'
 
     def test_constructor_internal(self, recorded_outer, recorded_toy):
         """Check that a class method called within a recorded operation is internal."""
         outer = recorded_outer(inner=None)
         with _suppress_recording():
             toy = recorded_toy.from_b("x")
-        assert repr(toy).startswith("_Toy(")
-        assert repr(outer) == "_Outer(\n    inner=None,\n)"
+        assert str(toy).startswith("_Toy(")
+        assert str(outer) == "_Outer(\n    inner=None,\n)"
 
     def test_recorded_at_call_time(self, recorded_outer):
         """Check that later changes to arguments do not change records."""
         values = np.zeros(3)
         outer = recorded_outer(inner=values)
         values[:] = 1
-        assert "[0., 0., 0.]" in repr(outer)
+        assert "[0., 0., 0.]" in str(outer)
 
     def test_depth_restored(self, recorded_toy):
         """Check that recording resumes after a failing recorded operation."""
@@ -400,7 +409,7 @@ class TestRecording:
             toy.change(None)
         assert not _recording_is_suppressed()
         toy.change(1)
-        assert repr(toy).count(".change(") == 2
+        assert str(toy).count(".change(") == 2
 
     def test_on_record(self, recorded_toy):
         """Check that new records are passed to the hook."""
@@ -427,7 +436,7 @@ class TestModuleRecords:
                 dec=2 * U.deg,
                 distance=3 * U.Mpc,
             )
-        text = repr(source)
+        text = str(source)
         assert text.startswith("SPHSource(\n")
         assert "    position=<SkyCoord (ICRS)" in text
         assert "    ra=" not in text
@@ -440,7 +449,7 @@ class TestModuleRecords:
                 **particles_without(many_particle_source.keywords, "m_g", "fHI_g"),
                 mHI_g=np.ones(100) * 1e4 * U.Msun,
             )
-        text = repr(source)
+        text = str(source)
         assert "    m_g=<Quantity shape=(100,) solMass" in text
         assert "    fHI_g=1" in text
         assert "mHI_g" not in text
@@ -448,8 +457,8 @@ class TestModuleRecords:
     def test_source_rotation_in_init(self, many_particle_source):
         """Check that the rotation applied in construction is not recorded as a call."""
         source = many_particle_source(rotation=Rotation.identity())
-        assert "    rotation=Rotation.from_matrix(" in repr(source)
-        assert ".rotate(" not in repr(source)
+        assert "    rotation=Rotation.from_matrix(" in str(source)
+        assert ".rotate(" not in str(source)
 
     def test_source_calls(self, many_particle_source):
         """Check that transformations, masks and assignments of a source are recorded."""
@@ -459,7 +468,7 @@ class TestModuleRecords:
         source.boost(np.array([0, 0, 1]) * U.km / U.s)
         source.T_g = source.T_g * 2
         source.apply_mask(np.arange(source.npart) < 50)
-        records = [line for line in repr(source).splitlines() if line[0] == "."]
+        records = [line for line in str(source).splitlines() if line[0] == "."]
         assert records == [
             ".rotate(",
             ".translate(",
@@ -467,7 +476,7 @@ class TestModuleRecords:
             ".T_g = <Quantity shape=(100,) K [20000., ..., 20000.]>",
             ".apply_mask(",
         ]
-        assert "    translation_vector=[1., 0., 0.] kpc," in repr(source)
+        assert "    translation_vector=[1., 0., 0.] kpc," in str(source)
 
     def test_source_affine_transformations(self, many_particle_source, tmp_path):
         """Check that loading transformations is recorded (not each transformation)."""
@@ -476,7 +485,7 @@ class TestModuleRecords:
         source.save_current_affine_transformations(tmp_path / "transforms.npy")
         other = many_particle_source()
         other.load_affine_transformations(tmp_path / "transforms.npy")
-        records = [line for line in repr(other).splitlines() if line[0] == "."]
+        records = [line for line in str(other).splitlines() if line[0] == "."]
         assert records == [".load_affine_transformations("]
 
     def test_from_coordinates_in_frame(self, placed_source):
@@ -488,30 +497,30 @@ class TestModuleRecords:
             m_g=placed_source.m_g,
             fHI_g=1.0,
         )
-        text = repr(source)
+        text = str(source)
         assert text.startswith("SPHSource.from_coordinates_in_frame(\n")
         assert "    coordinates=<SkyCoord shape=(100,) frame=icrs xyz=" in text
         assert "    h=0.7," in text
 
     def test_combined_source(self, combined_source):
         """Check that a combined source records its sources, and its own masks."""
-        text = repr(combined_source)
+        text = str(combined_source)
         assert text.startswith("CombinedSource(\n    sources=[\n        SPHSource(\n")
         combined_source.apply_mask(np.ones(combined_source.npart, dtype=bool))
         combined_source.T_g = combined_source.T_g
-        assert repr(combined_source).splitlines()[-4:-1] == [
+        assert str(combined_source).splitlines()[-4:-1] == [
             ".apply_mask(",
             "    mask=<ndarray shape=(200,) bool [True, ..., True]>,",
             ")",
         ]
         assert (
-            repr(combined_source)
+            str(combined_source)
             .splitlines()[-1]
             .startswith(".T_g = <Quantity shape=(200,) K [")
         )
         # calls made through the combined source are internal to its components:
         for source in combined_source.sources:
-            assert repr(source).splitlines()[-1] == ")"
+            assert str(source).splitlines()[-1] == ")"
 
     @pytest.mark.parametrize(
         "make, expected",
@@ -551,12 +560,12 @@ class TestModuleRecords:
     )
     def test_modules(self, make, expected):
         """Check records of kernels, beams, noise and spectral models."""
-        assert repr(make()) == expected
+        assert str(make()) == expected
 
     def test_kernel_internal_kernels(self):
         """Check that kernels made inside an adaptive kernel have their own records."""
         kernel = CubicSplineKernel()
-        assert [repr(k) for k in kernel.kernels] == [
+        assert [str(k) for k in kernel.kernels] == [
             "_CubicSplineKernel()",
             "DiracDeltaKernel(\n    size_in_fwhm=1.0,\n)",
             "_GaussianKernel(\n    truncate=6.0,\n)",
@@ -564,19 +573,19 @@ class TestModuleRecords:
 
     def test_datacube(self, dc_zeros_basic):
         """Check the record of a data cube, and of padding."""
-        text = repr(dc_zeros_basic)
+        text = str(dc_zeros_basic)
         assert text.startswith("DataCube(\n    n_px_ra=")
         assert "    cube_dtype=numpy.float64,\n" in text
         dc_zeros_basic.add_pad((2, 2))
         dc_zeros_basic.drop_pad()
-        assert repr(dc_zeros_basic).endswith(
+        assert str(dc_zeros_basic).endswith(
             ")\n.add_pad(\n    pad=(2, 2),\n)\n.drop_pad()"
         )
 
     def test_datacube_from_wcs(self, dc_wcs):
         """Check the record of a data cube made from a WCS."""
         datacube = DataCube.from_wcs(dc_wcs.wcs, specsys="icrs")
-        text = repr(datacube)
+        text = str(datacube)
         assert text.startswith("DataCube.from_wcs(\n    input_wcs=")
         assert text.endswith('    specsys="icrs",\n)')
 
@@ -585,22 +594,22 @@ class TestModuleRecords:
         dc_zeros_basic.add_pad((2, 2))
         dc_zeros_basic.save_state(tmp_path / "state.hdf5")
         loaded = DataCube.load_state(tmp_path / "state.hdf5")
-        assert repr(loaded).startswith("DataCube.load_state(\n    filename=")
-        assert ".add_pad(" not in repr(loaded)
+        assert str(loaded).startswith("DataCube.load_state(\n    filename=")
+        assert ".add_pad(" not in str(loaded)
 
     def test_datacube_copy(self, dc_zeros_basic):
         """Check that a copy of a data cube has the same records, independently."""
         dc_zeros_basic.add_pad((2, 2))
         copy = dc_zeros_basic.copy()
-        assert repr(copy) == repr(dc_zeros_basic)
+        assert str(copy) == str(dc_zeros_basic)
         copy.drop_pad()
-        assert ".drop_pad()" not in repr(dc_zeros_basic)
+        assert ".drop_pad()" not in str(dc_zeros_basic)
 
     def test_noise_reset_rng(self):
         """Check that resetting the random number generator is recorded."""
         noise = GaussianNoise(seed=3)
         noise.reset_rng()
-        assert repr(noise).endswith(")\n.reset_rng()")
+        assert str(noise).endswith(")\n.reset_rng()")
 
 
 class TestMartiniMessages:
@@ -681,7 +690,7 @@ class TestMartiniLogging:
         assert "    sph_kernel=_GaussianKernel(" in lines
         assert "    spectral_model=GaussianSpectrum(" in lines
         heading = next(i for i, line in enumerate(lines) if "LOG MESSAGES" in line)
-        assert lines[2:heading] == repr(m_init).splitlines()
+        assert lines[2:heading] == str(m_init).splitlines()
         assert lines[heading + 1 :] == m_init._logger.records
 
     def test_operations(self, m_init, tmp_path, h5py):
@@ -704,11 +713,11 @@ class TestMartiniLogging:
             ".reset()",
         ]
         assert "    progressbar=False," in m_init._logger.operations
-        # repr lists the same configuration and operations:
-        assert repr(m_init).splitlines() == m_init._logger.operations
+        # str lists the same configuration and operations:
+        assert str(m_init).splitlines() == m_init._logger.operations
         # components' internal changes (padding, kernel initialization) not recorded:
-        assert ".add_pad(" not in repr(m_init.datacube)
-        assert ".init_kernel(" not in repr(m_init.beam)
+        assert ".add_pad(" not in str(m_init.datacube)
+        assert ".init_kernel(" not in str(m_init.beam)
 
     def test_operations_not_printed(self, m_init, capsys, log_timestamp):
         """Check that operations are recorded but not printed among messages."""
@@ -731,6 +740,7 @@ class TestMartiniLogging:
         )
         lines = capsys.readouterr().out.splitlines()
         assert "Launched MARTINI" in lines[0]
+        assert re.match(log_timestamp + "CONFIGURATION RECORD$", lines[1])
         assert lines[2] == "Martini("
         assert any(re.match(log_timestamp + "LOG MESSAGES$", line) for line in lines)
 
@@ -769,7 +779,7 @@ class TestMartiniLogging:
             ".add_noise()"
         ]
         # resetting the noise generator on release is internal:
-        assert ".reset_rng()" not in repr(noise)
+        assert ".reset_rng()" not in str(noise)
 
     def test_global_profile(self, gp):
         """Check the configuration and operations of GlobalProfile."""

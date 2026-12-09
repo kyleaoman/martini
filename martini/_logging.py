@@ -81,8 +81,8 @@ class _ProgressLogger:
         self._depth = 0
         self.records = []
         self.operations = []
-        self._opening: list[str] = []
-        self._messages_heading = ""
+        self._title = ""  # timestamped opening message, empty until opened
+        self._opened_at = ""
         return
 
     @staticmethod
@@ -102,8 +102,9 @@ class _ProgressLogger:
         Start the log with a title and the record of the configuration.
 
         Prints (unless ``quiet``) the timestamped title, the heading of the record of the
-        configuration and operations, the given records of the configuration (without
-        timestamps), and the heading of the timestamped messages that follow.
+        configuration, the given records of the configuration (without timestamps), and
+        the heading of the timestamped messages that follow. Operations recorded later
+        are added to the record in the full log (see :meth:`full_log`), not printed.
 
         Parameters
         ----------
@@ -116,15 +117,17 @@ class _ProgressLogger:
         quiet : bool
             If ``True``, record without printing.
         """
-        timestamp = self._timestamp()
-        self._opening = [
-            f"{timestamp} {title}",
-            f"{timestamp} CONFIGURATION AND OPERATIONS RECORD",
-        ]
-        self._messages_heading = f"{timestamp} LOG MESSAGES"
+        self._opened_at = self._timestamp()
+        self._title = f"{self._opened_at} {title}"
         self.operations.extend(operations)
         if not quiet:
-            print(*self._opening, *operations, self._messages_heading, sep="\n")
+            print(
+                self._title,
+                f"{self._opened_at} CONFIGURATION RECORD",
+                *operations,
+                f"{self._opened_at} LOG MESSAGES",
+                sep="\n",
+            )
         return
 
     def record_operation(self, *lines: str) -> None:
@@ -149,10 +152,17 @@ class _ProgressLogger:
             The opening message, the record of the configuration and operations, and
             the timestamped messages, one per line.
         """
-        lines = self._opening + self.operations
-        if self._messages_heading:
-            lines.append(self._messages_heading)
-        return "\n".join(lines + self.records)
+        if not self._title:  # not opened, only messages
+            return "\n".join(self.records)
+        return "\n".join(
+            [
+                self._title,
+                f"{self._opened_at} CONFIGURATION AND OPERATIONS RECORD",
+                *self.operations,
+                f"{self._opened_at} LOG MESSAGES",
+                *self.records,
+            ]
+        )
 
     def message(self, *lines: str, quiet: bool = False, extra_indent: int = 0) -> None:
         """
