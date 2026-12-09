@@ -411,7 +411,24 @@ class TestRecording:
             toy.change(None)
         assert not _recording_is_suppressed()
         toy.change(1)
-        assert str(toy).count(".change(") == 2
+        assert str(toy).count(".change(") == 1  # the failed call is not recorded
+
+    def test_failed_not_recorded(self, many_particle_source, m_init):
+        """Check that calls and assignments that fail are not recorded."""
+        source = many_particle_source()
+        before = str(source)
+        with pytest.raises(AttributeError):
+            source.mHI_g = source.mHI_g  # read-only
+        with pytest.raises(ValueError):
+            source.rotate(rotation=Rotation.identity(), L_coords=L_coords())
+        assert str(source) == before
+        # changes to components in use by a Martini object fail:
+        before = str(m_init.source)
+        with pytest.raises(RuntimeError, match="in use"):
+            m_init.source.translate(np.ones(3) * U.kpc)
+        with pytest.raises(RuntimeError, match="in use"):
+            m_init.source.T_g = m_init.source.T_g
+        assert str(m_init.source) == before
 
     def test_on_record(self, recorded_toy):
         """Check that new records are passed to the hook."""
@@ -792,6 +809,17 @@ class TestMartiniLogging:
         assert capsys.readouterr().out == ""
         assert m._logger.operations[0] == "Martini("
         assert "    quiet=True," in m._logger.operations
+
+    def test_failed_not_recorded(self, m_init, tmp_path):
+        """Check that a failed call is withdrawn from the record and the log."""
+        operations = list(m_init._logger.operations)
+        record = str(m_init)
+        with pytest.raises(OSError):
+            m_init.write_fits(tmp_path / "missing_directory" / "cube.fits")
+        assert m_init._logger.operations == operations
+        assert str(m_init) == record
+        m_init.write_fits(tmp_path / "cube.fits")
+        assert m_init._logger.operations.count(".write_fits(") == 1
 
     def test_released_not_recorded(self, single_particle_source, default_datacube):
         """Check that a call on a released Martini fails without being recorded."""

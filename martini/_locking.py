@@ -214,9 +214,8 @@ class _Lockable(object):
         ):
             self._check_unlocked(action=f"set '{name}' of")
         if name in self._protected_attributes and isinstance(self, _Recorded):
-            # record a change made by the user (not internally), see martini._recording:
-            self._record_assignment(name, value)
-            with _suppress_recording():
+            # record a change made by the user (unless it fails):
+            with self._recording(self._assignment_record(name, value)):
                 super().__setattr__(name, value)
             return
         super().__setattr__(name, value)

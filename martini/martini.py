@@ -453,6 +453,18 @@ class _BaseMartini(_Recorded):
         self._logger.record_operation(*record.splitlines())
         return
 
+    def _on_withdraw_record(self, record: str) -> None:
+        """
+        Remove a withdrawn record (of a call that failed) from the log.
+
+        Parameters
+        ----------
+        record : str
+            The record of the call.
+        """
+        self._logger.withdraw_operation(*record.splitlines())
+        return
+
     def _lock_components(self) -> None:
         """
         Lock the components (source, data cube, beam, noise, SPH kernel) for use.

@@ -142,6 +142,19 @@ class _ProgressLogger:
         self.operations.extend(lines)
         return
 
+    def withdraw_operation(self, *lines: str) -> None:
+        """
+        Remove the latest lines added to the record of configuration and operations.
+
+        Parameters
+        ----------
+        *lines : str
+            The lines, which must be the latest lines of the record.
+        """
+        assert self.operations[len(self.operations) - len(lines) :] == list(lines)
+        del self.operations[len(self.operations) - len(lines) :]
+        return
+
     def full_log(self) -> str:
         """
         Get the full log.
