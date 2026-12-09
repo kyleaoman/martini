@@ -93,13 +93,15 @@ class DataCube(_Recorded, _Lockable):
         the :class:`~astropy.coordinates.ICRS` frame. Any distance or velocity of the
         position is ignored, so the position of a source can be used directly (e.g.
         ``position=source.position``). The frame of the position is that of the World
-        Coordinate System (WCS) associated with the data cube. Positions given in a
-        frame other than an RA and Dec frame (e.g.
-        :class:`~astropy.coordinates.Galactic`) are transformed to
-        :class:`~astropy.coordinates.ICRS`. Recommended frames are
-        :class:`~astropy.coordinates.GCRS`, :class:`~astropy.coordinates.ICRS`,
-        :class:`~astropy.coordinates.HCRS`, :class:`~astropy.coordinates.LSRK`,
-        :class:`~astropy.coordinates.LSRD` or :class:`~astropy.coordinates.LSR`.
+        Coordinate System (WCS) associated with the data cube, for example
+        :class:`~astropy.coordinates.ICRS`, :class:`~astropy.coordinates.FK5` or
+        :class:`~astropy.coordinates.FK4`. Positions in frames that a WCS cannot
+        represent, either other than RA and Dec (e.g.
+        :class:`~astropy.coordinates.Galactic`) or defined by an origin of velocities
+        (e.g. :class:`~astropy.coordinates.GCRS`, :class:`~astropy.coordinates.HCRS` or
+        :class:`~astropy.coordinates.LSRK`, as recommended for sources), are transformed
+        to :class:`~astropy.coordinates.ICRS`. The spectral reference frame is set
+        separately, by ``specsys``.
 
     stokes_axis : bool, optional
         Whether the datacube should be initialized with a Stokes' axis.
@@ -203,7 +205,7 @@ class DataCube(_Recorded, _Lockable):
         self.stokes_axis = stokes_axis
         if position is None:
             position = SkyCoord(0.0 * U.deg, 0.0 * U.deg, frame=ICRS())
-        self.position = _validate_position(position)
+        self.position = _validate_position(position, wcs=True)
         self.specsys = _validate_specsys(specsys)
         self._cube_data = None
         self.cube_dtype = cube_dtype

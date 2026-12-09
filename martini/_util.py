@@ -17,6 +17,7 @@ from typing import (
 )
 import numpy as np
 import astropy.units as U
+from astropy.wcs.utils import celestial_frame_to_wcs
 from astropy.coordinates import (
     SkyCoord,
     ICRS,
@@ -448,7 +449,9 @@ _SOURCE_MASS_COMBINE: dict[str | tuple[str, ...], Callable[..., Any]] = {
 }
 
 
-def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:
+def _validate_position(
+    position: SkyCoord, source: bool = False, wcs: bool = False
+) -> SkyCoord:
     """
     Check a position and get it in an RA and Dec frame.
 
@@ -468,6 +471,15 @@ def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:
         and any velocity must include a radial velocity (with or without proper
         motions; proper motions alone are not enough). Otherwise (e.g. the position of
         a data cube), any distance and velocity are not checked.
+
+    wcs : bool, optional
+        If ``True``, the frame must be one that a World Coordinate System (WCS) can
+        represent (e.g. :class:`~astropy.coordinates.ICRS`,
+        :class:`~astropy.coordinates.FK5` or :class:`~astropy.coordinates.FK4`).
+        Positions in other RA and Dec frames (e.g. :class:`~astropy.coordinates.GCRS`,
+        :class:`~astropy.coordinates.HCRS` or :class:`~astropy.coordinates.LSRK`) are
+        then also transformed to :class:`~astropy.coordinates.ICRS`, without their
+        velocities (which cannot always be transformed, e.g. a radial velocity alone).
 
     Returns
     -------
@@ -504,6 +516,33 @@ def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:
                 "The velocity of the position of a source must include a radial "
                 "velocity (proper motions alone are not enough)."
             )
-    if isinstance(position.frame, BaseRADecFrame):
+    if isinstance(position.frame, BaseRADecFrame) and (
+        not wcs or _has_wcs(position.frame)
+    ):
         return position
+    if wcs:
+        position = SkyCoord(
+            position.frame.realize_frame(position.data.without_differentials())
+        )
     return position.transform_to(ICRS())
+
+
+def _has_wcs(frame: BaseRADecFrame) -> bool:
+    """
+    Check whether a World Coordinate System (WCS) can represent a coordinate frame.
+
+    Parameters
+    ----------
+    frame : ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
+        The frame.
+
+    Returns
+    -------
+    bool
+        ``True`` if :mod:`astropy` can make a WCS in the frame.
+    """
+    try:
+        celestial_frame_to_wcs(frame)
+    except ValueError:
+        return False
+    return True

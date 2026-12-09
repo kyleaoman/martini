@@ -4,7 +4,17 @@ import pytest
 import os
 import numpy as np
 from astropy import wcs
-from astropy.coordinates import FK5, ICRS, Galactic, Longitude, SkyCoord
+from astropy.coordinates import (
+    FK4,
+    FK5,
+    GCRS,
+    HCRS,
+    ICRS,
+    LSRK,
+    Galactic,
+    Longitude,
+    SkyCoord,
+)
 from astropy import units as U
 from martini import DataCube
 from martini.datacube import HIfreq
@@ -604,6 +614,62 @@ class TestDataCubePosition:
             (dc.n_px_ra - 1) / 2, (dc.n_px_dec - 1) / 2
         )
         assert U.isclose(centre.separation(position), 0 * U.deg, atol=1e-6 * U.arcsec)
+
+    @pytest.mark.parametrize("frame", (GCRS(), HCRS(), LSRK()))
+    def test_frame_without_wcs(self, frame):
+        """Check that RA and Dec frames that a WCS cannot represent become ICRS."""
+        # e.g. the position of a source, which may be in such a frame:
+        position = SkyCoord(
+            10 * U.deg,
+            20 * U.deg,
+            distance=3 * U.Mpc,
+            radial_velocity=50 * U.km / U.s,
+            frame=frame,
+        )
+        dc = DataCube(**self._SIZE, position=position)
+        assert isinstance(dc.position.frame, ICRS)
+        assert dc.wcs.wcs.radesys == "ICRS"
+        # the velocity is ignored (only a radial velocity cannot be transformed):
+        expected = SkyCoord(
+            position.frame.realize_frame(position.data.without_differentials())
+        ).transform_to(ICRS())
+        centre = dc.wcs.celestial.pixel_to_world(
+            (dc.n_px_ra - 1) / 2, (dc.n_px_dec - 1) / 2
+        )
+        assert U.isclose(centre.separation(expected), 0 * U.deg, atol=1e-6 * U.arcsec)
+
+    @pytest.mark.parametrize("frame", (GCRS(), HCRS(), LSRK()))
+    def test_source_frame_without_wcs(
+        self, frame, single_particle_source, default_datacube, mock_martini
+    ):
+        """Check inserting a source in such a frame, with the cube at its position."""
+        source = single_particle_source(
+            position=SkyCoord(
+                10 * U.deg,
+                20 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=0 * U.km / U.s,
+                frame=frame,
+            )
+        )
+        datacube = default_datacube(
+            position=source.position, spectral_centre=source.vsys
+        )
+        m = mock_martini(source, datacube)
+        m.insert_source_in_cube(progressbar=False)
+        # the particle is at the centre of the (even-sized) cube:
+        image = m.datacube._array.sum(axis=2).value
+        peak = np.unravel_index(np.argmax(image), image.shape)
+        assert set(peak) <= {datacube.n_px_ra // 2 - 1, datacube.n_px_ra // 2}
+
+    @pytest.mark.parametrize("frame", (ICRS(), FK5(equinox="J1975"), FK4()))
+    def test_frame_with_wcs(self, frame):
+        """Check that RA and Dec frames that a WCS can represent are kept."""
+        dc = DataCube(
+            **self._SIZE, position=SkyCoord(10 * U.deg, 20 * U.deg, frame=frame)
+        )
+        assert dc.position.frame.is_equivalent_frame(frame)
+        assert np.allclose(dc.wcs.wcs.crval[:2], [10, 20])
 
     def test_read_only_attributes(self):
         """Check that the position-derived attributes cannot be set."""
