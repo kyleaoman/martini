@@ -751,9 +751,9 @@ class _BaseMartini(_Recorded):
             )
             spectral_reject_conditions = (
                 (
-                    self.source.pixcoords[2] + spectral_extent * U.pix < 0 * U.pix,
+                    self.source.pixcoords[2] + spectral_extent * U.pix < -0.5 * U.pix,
                     self.source.pixcoords[2] - spectral_extent * U.pix
-                    > self._datacube.n_channels * U.pix,
+                    > (self._datacube.n_channels - 0.5) * U.pix,
                 )
                 if spectral
                 else tuple()

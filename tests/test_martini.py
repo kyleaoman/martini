@@ -1210,45 +1210,62 @@ class TestMartini:
         mom0 = m._datacube._array.sum(axis=2)
         assert [tuple(px) for px in np.argwhere(mom0 > 0)] == [expected_px]
 
-    @pytest.mark.parametrize("x_px", (-0.4, 3.4))
-    def test_dirac_delta_near_cube_edge_not_pruned(self, single_particle_source, x_px):
+    @pytest.mark.parametrize(
+        "x_px, z_px", ((-0.4, 3.0), (3.4, 3.0), (1.0, -0.4), (1.0, 7.4))
+    )
+    def test_dirac_delta_near_cube_edge_not_pruned(
+        self, single_particle_source, x_px, z_px
+    ):
         """
         Check that Dirac-delta particles inside edge pixels of the cube are not pruned.
 
-        A Dirac-delta particle within half a pixel of the outer edge of the cube
-        contributes to the edge pixel and must survive spatial pruning, although its
-        smoothing length is much smaller than a pixel.
+        A Dirac-delta particle (a Dirac-delta kernel, and a Dirac-delta spectrum) within
+        half a pixel of the outer edge of the cube along the RA axis or the spectral axis
+        contributes to the edge pixel or channel and must survive spatial and spectral
+        pruning, although its smoothing length and line width are much smaller than a
+        pixel and a channel.
         """
         px_size = 10 * U.arcsec
         distance = 3 * U.Mpc
+        channel_width = 4 * U.km / U.s
         px_kpc = (px_size * distance).to_value(U.kpc, U.dimensionless_angles())
+        vsys = single_particle_source().vsys
+        # channel centres are at integer spectral pixel coordinates, decreasing with
+        # velocity from 3.5 at vsys:
         source = single_particle_source(
             xyz_g=U.Quantity([[0, -(x_px - 1.5) * px_kpc, -0.25 * px_kpc]], U.kpc),
             hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
+            position=SkyCoord(
+                0 * U.deg,
+                0 * U.deg,
+                distance=distance,
+                radial_velocity=(3.5 - z_px) * channel_width,
+            ),
         )
         datacube = DataCube(
             n_px_ra=4,
             n_px_dec=4,
             n_channels=8,
             px_size=px_size,
-            channel_width=4 * U.km / U.s,
-            spectral_centre=source.vsys,
+            channel_width=channel_width,
+            spectral_centre=vsys,
             position=SkyCoord(0 * U.deg, 0 * U.deg),
         )
         m = _BaseMartini(
             source=source,
             datacube=datacube,
             sph_kernel=DiracDeltaKernel(),
-            spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
+            spectral_model=DiracDeltaSpectrum(),
             quiet=True,
         )
         m._prepare_insertion()
         assert m.source.npart == 1
         assert U.isclose(m.source.pixcoords[0, 0], x_px * U.pix, atol=1e-3 * U.pix)
+        assert U.isclose(m.source.pixcoords[2, 0], z_px * U.pix, atol=1e-3 * U.pix)
         m._insert_source_in_cube(skip_validation=True)
-        mom0 = m._datacube._array.sum(axis=2)
-        assert [tuple(px) for px in np.argwhere(mom0 > 0)] == [(round(x_px), 1)]
+        assert [tuple(px) for px in np.argwhere(m._datacube._array.value > 0)] == [
+            (round(x_px), 1, round(z_px))
+        ]
 
     def test_prune_keeps_kernels_touching_region(self):
         """
