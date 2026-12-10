@@ -315,6 +315,11 @@ def deprecated_args(
                     if new in combine:
                         to_combine.setdefault(new, {})[k] = v
                         continue
+                    if names(new)[0] in kwargs:
+                        raise TypeError(
+                            f"Keyword argument '{names(new)[0]}' cannot be combined "
+                            f"with the deprecated '{k}'."
+                        )
                     new_kwargs[names(new)[0]] = v
                     continue
                 new_kwargs[k] = v

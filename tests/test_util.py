@@ -201,10 +201,13 @@ class TestDeprecatedArgs:
             assert g(2, fraction=3) == (2, 3)
 
     def test_mixed_raises(self):
-        """Check that a new argument cannot be mixed with old ones combined into it."""
+        """Check that a new argument cannot be mixed with old ones replaced by it."""
         with pytest.warns(FutureWarning):
             with pytest.raises(TypeError, match="'xy' cannot be combined"):
                 self.f(xy=3, x=1)
+        with pytest.warns(FutureWarning):  # (renamed)
+            with pytest.raises(TypeError, match="'new' cannot be combined.*'old'"):
+                self.f(new=3, old=1)
 
 
 class TestPositionHelpers:
