@@ -351,7 +351,7 @@ class TestSPHSource:
         """Check that coordinates rotate before translation to observed position."""
         xyz_g = np.arange(3).reshape((1, 3)) * U.kpc
         vxyz_g = np.arange(3).reshape((1, 3)) * U.km / U.s
-        mHI_g = np.zeros(3) * U.Msun
+        mHI_g = np.zeros(1) * U.Msun
         s = SPHSource(
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
@@ -388,7 +388,7 @@ class TestSPHSource:
         # avoid 0 values to check vhubble per particle works:
         xyz_g = np.arange(1, 4).reshape((1, 3)) * U.kpc
         vxyz_g = np.arange(1, 4).reshape((1, 3)) * U.km / U.s
-        mHI_g = np.ones(3) * U.Msun
+        mHI_g = np.ones(1) * U.Msun
         s = SPHSource(
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
@@ -2963,8 +2963,8 @@ class TestSourceLocking:
 
     def test_particle_field_on_class(self):
         """Check that the particle fields are descriptors on the class."""
-        assert SPHSource.m_g.name == "m_g"
-        assert SPHSource.m_g._private_name == "_m_g"
+        assert SPHSource.skycoords.name == "skycoords"
+        assert SPHSource.skycoords._private_name == "_skycoords"
 
     def test_combined_pixcoords_need_skycoords(self, combined_source, dc_zeros_basic):
         """Check that combined pixel coordinates need the sky coordinates first."""
@@ -3025,6 +3025,21 @@ class TestGasMasses:
                 m.insert_source_in_cube(progressbar=False)
                 cubes.append(m.datacube._array.copy())
         assert U.allclose(cubes[0], cubes[1], rtol=1e-12)
+        # also when set, and in each field's unit:
+        source.m_g = m_g.to(unit)
+        assert source.m_g.unit == U.Msun and U.allclose(source.m_g, m_g)
+        for field, value in (("T_g", 1e4 * U.K), ("hsm_g", 1e3 * U.pc)):
+            setattr(source, field, value)
+        assert source.hsm_g.unit == U.kpc and U.isclose(source.hsm_g, 1 * U.kpc)
+        before = str(source)
+        for field, value in (
+            ("m_g", m_g.value),
+            ("T_g", 1 * U.Msun),
+            ("hsm_g", 1 * U.K),
+        ):
+            with pytest.raises((TypeError, U.UnitsError)):  # no unit, or wrong unit
+                setattr(source, field, value)
+        assert str(source) == before  # rejected values are not recorded
 
     def test_scalar_gas_mass(self, particles_without):
         """Check that a single gas mass and HI fraction give per-particle HI masses."""
@@ -3036,6 +3051,20 @@ class TestGasMasses:
         assert source.mHI_g.shape == (100,)
         assert U.allclose(source.mHI_g, 0.5e4 * U.Msun)
         assert U.isclose(source.input_mass, 100 * 0.5e4 * U.Msun)
+        # set fields need a single value or one per particle, like when given:
+        for field, value in (
+            ("m_g", np.ones(99) * U.Msun),
+            ("fHI_g", np.ones(101)),
+            ("T_g", np.ones((100, 2)) * U.K),
+            ("hsm_g", np.ones(3) * U.kpc),
+        ):
+            with pytest.raises(ValueError, match=f"{field} must have one value per"):
+                setattr(source, field, value)
+        with pytest.raises(TypeError):
+            source.m_g = None  # not optional
+        source.T_g = None  # optional
+        with pytest.raises(ValueError, match="coordinates_g must have one value per"):
+            source.coordinates_g = source.coordinates_g[:50]
 
     @pytest.mark.parametrize(
         "masses, match",
@@ -3079,6 +3108,9 @@ class TestGasMasses:
                 m_g=np.ones(100) * U.Msun,
                 fHI_g=fHI_g,
             )
+        source = SPHSource(**_MANY_PARTICLES)
+        with pytest.warns(UserWarning, match="outside the range"):
+            source.fHI_g = fHI_g  # also when set
 
     def test_mHI_g_read_only(self):
         """Check that the HI masses cannot be set (set m_g and fHI_g instead)."""

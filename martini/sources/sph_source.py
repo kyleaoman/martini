@@ -7,7 +7,7 @@ Enables working with any SPH or similar simulation as input.
 from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Self, cast
 from astropy.coordinates import (
     BaseRADecFrame,
     ICRS,
@@ -382,11 +382,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
         )
     )
 
-    T_g = _ParticleField["U.Quantity[U.K] | None"]()
-    m_g = _ParticleField["U.Quantity[U.Msun]"]()
-    fHI_g = _ParticleField["np.ndarray | float"]()
-    hsm_g = _ParticleField["U.Quantity[U.kpc] | None"]()
-    coordinates_g = _ParticleField[CartesianRepresentation]()
     skycoords = _ParticleField["SkyCoord | None"]()
     spectralcoords = _ParticleField["SpectralCoord | None"]()
     pixcoords = _ParticleField["U.Quantity[U.pix]"]()
@@ -506,20 +501,14 @@ class SPHSource(_Recorded, _ParticleCarrier):
             vxyz_g = vxyz_g.T
         self.position = position
         self.h = h
-        self.T_g = T_g
+        # the coordinates first, they set the particle count:
         self.coordinates_g = CartesianRepresentation(
             xyz_g,
             xyz_axis=1,
             differentials={"s": CartesianDifferential(vxyz_g, xyz_axis=1)},
         )
-        fHI_g = U.Quantity(fHI_g, U.dimensionless_unscaled).value
-        if not np.all((np.asarray(fHI_g) >= 0) & (np.asarray(fHI_g) <= 1)):
-            warn(
-                f"{self.__class__.__name__}: some HI fractions (fHI_g) are outside the "
-                "range [0, 1] (or NaN).",
-                UserWarning,
-            )
-        self.m_g = m_g.to(U.Msun)
+        self.T_g = T_g
+        self.m_g = m_g
         self.fHI_g = fHI_g
         self.input_mass = self.mHI_g.sum()
         self.hsm_g = hsm_g
@@ -539,6 +528,178 @@ class SPHSource(_Recorded, _ParticleCarrier):
         self.los_distance_pixcoords = None
         self.specsys_velocities = None
         return
+
+    def _check_particle_shape(self, name: str, shape: tuple[int, ...]) -> None:
+        """
+        Check that a per-particle field has one value per particle, or a single value.
+
+        Parameters
+        ----------
+        name : str
+            The name of the field.
+
+        shape : tuple
+            The shape of the value set for the field.
+
+        Raises
+        ------
+        ValueError
+            If the value is neither a single value nor one value per particle.
+        """
+        n = self._coordinates_g.size
+        if shape not in ((), (n,)):
+            raise ValueError(
+                f"{name} must have one value per particle ({n}) or a single value, got "
+                f"shape {shape}."
+            )
+
+    @property
+    def coordinates_g(self) -> CartesianRepresentation:
+        """
+        Particle coordinates, with velocities (differential ``"s"``).
+
+        Returns
+        -------
+        ~astropy.coordinates.CartesianRepresentation
+            The coordinates of the (possibly pruned) particles.
+        """
+        return self._active_view(self._coordinates_g)
+
+    @coordinates_g.setter
+    def coordinates_g(self, value: CartesianRepresentation) -> None:
+        """
+        Set the particle coordinates, keeping the number of particles.
+
+        Parameters
+        ----------
+        value : ~astropy.coordinates.CartesianRepresentation
+            The coordinates, with velocities (differential ``"s"``).
+        """
+        if "_coordinates_g" in self.__dict__:  # (the first coordinates set the count)
+            self._check_particle_shape("coordinates_g", value.shape)
+        self._coordinates_g = value
+
+    @property
+    def T_g(self) -> U.Quantity[U.K] | None:
+        """
+        Particle temperatures.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of temperature, of the
+            (possibly pruned) particles, or ``None``.
+        """
+        return self._active_view(self._T_g)
+
+    @T_g.setter
+    @U.quantity_input
+    def T_g(self, value: U.Quantity[U.K] | None) -> None:
+        """
+        Set the particle temperatures.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of temperature, one per
+            particle or a single value.
+        """
+        if value is not None:
+            value = value.to(U.K)
+            self._check_particle_shape("T_g", value.shape)
+        self._T_g = value
+
+    @property
+    def m_g(self) -> U.Quantity[U.Msun]:
+        """
+        Particle gas masses.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass, of the (possibly
+            pruned) particles, or a single value.
+        """
+        return self._active_view(self._m_g)
+
+    @m_g.setter
+    @U.quantity_input
+    def m_g(self, value: U.Quantity[U.Msun]) -> None:
+        """
+        Set the particle gas masses.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass, one per particle
+            or a single value.
+        """
+        value = value.to(U.Msun)
+        self._check_particle_shape("m_g", value.shape)
+        self._m_g = value
+
+    @property
+    def fHI_g(self) -> np.ndarray | float:
+        """
+        Particle HI mass fractions (of the gas mass).
+
+        Returns
+        -------
+        ~numpy.ndarray or float
+            The fractions of the (possibly pruned) particles, or a single value.
+        """
+        return cast(np.ndarray | float, self._active_view(self._fHI_g))
+
+    @fHI_g.setter
+    def fHI_g(self, value: np.ndarray | float) -> None:
+        """
+        Set the particle HI mass fractions (of the gas mass).
+
+        Parameters
+        ----------
+        value : ~numpy.ndarray or float
+            The fractions (dimensionless), one per particle or a single value. A warning
+            is given if any are outside the range [0, 1].
+        """
+        value = U.Quantity(value, U.dimensionless_unscaled).value
+        self._check_particle_shape("fHI_g", np.shape(value))
+        if not np.all((np.asarray(value) >= 0) & (np.asarray(value) <= 1)):
+            warn(
+                f"{self.__class__.__name__}: some HI fractions (fHI_g) are outside the "
+                "range [0, 1] (or NaN).",
+                UserWarning,
+            )
+        self._fHI_g = value
+
+    @property
+    def hsm_g(self) -> U.Quantity[U.kpc] | None:
+        """
+        Particle SPH smoothing lengths.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of length, of the
+            (possibly pruned) particles, or a single value, or ``None``.
+        """
+        return self._active_view(self._hsm_g)
+
+    @hsm_g.setter
+    @U.quantity_input
+    def hsm_g(self, value: U.Quantity[U.kpc] | None) -> None:
+        """
+        Set the particle SPH smoothing lengths.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of length, one per particle
+            or a single value.
+        """
+        if value is not None:
+            value = value.to(U.kpc)
+            self._check_particle_shape("hsm_g", value.shape)
+        self._hsm_g = value
 
     @property
     def mHI_g(self) -> U.Quantity[U.Msun]:
