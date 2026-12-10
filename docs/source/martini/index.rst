@@ -232,7 +232,7 @@ Acceleration and parallelization
 New in ``v3``, many of the core routines are now implemented with :mod:`numba`
 "just-in-time" compiled code. It is strongly recommended to install :mod:`numba`.
 :mod:`martini` will still function without :mod:`numba` acceleration but will be
-a factor of several slower. If you do not have :mod:`numba` installed, the code will
+many times slower. If you do not have :mod:`numba` installed, the code will
 produce a warning to remind you.
 
 In addition to being "accelerated" with :mod:`numba`, several critical segments also
