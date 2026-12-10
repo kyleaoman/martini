@@ -2043,7 +2043,7 @@ class TestParallel:
     def test_kernel_without_compiled_integral(
         self, many_particle_source, dc_zeros, monkeypatch
     ):
-        """Check that a kernel without a compiled integral is an error with numba."""
+        """Check that a kernel without a compiled integral falls back to numpy."""
         m = Martini(
             source=many_particle_source(),
             datacube=dc_zeros,
@@ -2058,13 +2058,16 @@ class TestParallel:
         monkeypatch.setattr(
             m.sph_kernel, "_scalar_kernel_integral", None, raising=False
         )
-        with pytest.raises(ValueError, match="_scalar_kernel_integral"):
+        assert m.sph_kernel._numba_kernel_arrays() is None
+        # with or without numba, the kernel weights are evaluated with numpy:
+        for numba_enabled in (True, False):
+            m.reset()
+            m._numba_enabled = numba_enabled
             m.insert_source_in_cube(progressbar=False)
-        # without numba the (uncompiled) fallback still works:
-        m.reset()
-        m._numba_enabled = False
-        m.insert_source_in_cube(progressbar=False)
-        assert U.allclose(m.datacube._array, expected_result)
+            assert U.allclose(m.datacube._array, expected_result)
+            assert any(
+                "Evaluating kernel weights..." in record for record in m._logger.records
+            )
 
     def test_insert_without_overlaps(self, m_init):
         """Check that a batch of particles outside of the cube leaves it unchanged."""

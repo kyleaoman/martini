@@ -1231,17 +1231,10 @@ class _BaseMartini(_Recorded):
         quiet : bool
             If ``True``, suppress output to stdout.
         """
-        weight_and_insert = self._numba_enabled
-        kernel_arrays = None
-        if weight_and_insert:
-            kernel_arrays = self.sph_kernel._numba_kernel_arrays()
-            if kernel_arrays is None:
-                raise ValueError(
-                    f"The SPH kernel {type(self.sph_kernel).__name__} has no compiled "
-                    "kernel integral (`_scalar_kernel_integral`), which is required when "
-                    "'numba' is available. See the kernels in `martini.sph_kernels` for "
-                    "examples."
-                )
+        kernel_arrays = (
+            self.sph_kernel._numba_kernel_arrays() if self._numba_enabled else None
+        )
+        weight_and_insert = kernel_arrays is not None
         log = self._logger
         self.sph_kernel._confirm_validation(noraise=skip_validation, quiet=quiet)
 

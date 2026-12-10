@@ -280,14 +280,14 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
     return a boolean array with ``True`` for particles which pass validation, and
     ``False`` otherwise.
 
-    When :mod:`numba` is available, classes must also provide two static methods
-    ``_scalar_kernel(dx, dy, dz, size, h, p0, p1)`` and
-    ``_scalar_kernel_integral(dx, dy, h, p0, p1)``. The first should evaluates the same
-    kernel as :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel` for a single
+    Optionally (for speed and memory efficiency when :mod:`numba` is available), classes
+    can also provide two static methods ``_scalar_kernel(dx, dy, dz, size, h, p0, p1)``
+    and ``_scalar_kernel_integral(dx, dy, h, p0, p1)``. The first should evaluate the
+    same kernel as :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel` for a single
     particle and grid cell (offsets ``dx``, ``dy``, ``dz`` from the cell centre to the
     particle, cell side length ``size`` and smoothing length ``h``, rescaled as in
     :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`, all in the same units, kernel
-    parameters ``p0``, ``p1`` from ``_numba_params``). The second shoud evaluate the same
+    parameters ``p0``, ``p1`` from ``_numba_params``). The second should evaluate the same
     integral as :meth:`~martini.sph_kernels._BaseSPHKernel._kernel_integral` for a single
     particle-pixel pair (offsets ``dx``, ``dy`` and smoothing length ``h`` in pixels,
     kernel parameters ``p0``, ``p1`` from ``_numba_params``). Both must be compilable
