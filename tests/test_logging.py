@@ -21,7 +21,7 @@ from martini.sph_kernels import (
     _GaussianKernel,
 )
 from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
-from martini._logging import _ProgressLogger, _format_duration
+from martini._logging import _ProgressLogger
 from martini._writers import _add_log_history, _log_history_lines
 from martini._recording import (
     _Recorded,
@@ -30,23 +30,6 @@ from martini._recording import (
     _suppress_recording,
     _recording_is_suppressed,
 )
-
-
-class TestFormatDuration:
-    """Test formatting of durations."""
-
-    @pytest.mark.parametrize(
-        "seconds, expected",
-        (
-            (0.12345, "00:00:00.1235"),
-            (3723.5, "01:02:03.5000"),
-            (90061.0, "25:01:01.0000"),
-            (360123.5, "100:02:03.5000"),  # wider than 2 digits for hours
-        ),
-    )
-    def test_format(self, seconds, expected):
-        """Check the HH:MM:SS.ffff format, including more than 24 hours."""
-        assert _format_duration(seconds) == expected
 
 
 class TestProgressLogger:
@@ -74,11 +57,12 @@ class TestProgressLogger:
         assert re.match(log_timestamp + "  inside", lines[1])
         assert re.match(log_timestamp + "  Inner...", lines[2])
         assert re.match(
-            log_timestamp + r"  Inner finished, took \d\d:\d\d:\d\d\.\d{4} on 2 cores$",
+            log_timestamp
+            + r"  Inner finished, took \d+:\d\d:\d\d(\.\d{6})? on 2 cores$",
             lines[3],
         )
         assert re.match(
-            log_timestamp + r"Outer done, took \d\d:\d\d:\d\d\.\d{4}$", lines[4]
+            log_timestamp + r"Outer done, took \d+:\d\d:\d\d(\.\d{6})?$", lines[4]
         )
         assert len(lines) == 5
 

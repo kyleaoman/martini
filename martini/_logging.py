@@ -3,26 +3,7 @@
 import contextlib
 import time
 from collections.abc import Generator
-from datetime import datetime
-
-
-def _format_duration(seconds: float) -> str:
-    """
-    Format a duration as ``HH:MM:SS.ffff``.
-
-    Parameters
-    ----------
-    seconds : float
-        The duration in seconds.
-
-    Returns
-    -------
-    str
-        The formatted duration (hours may exceed 24).
-    """
-    hours, remainder = divmod(seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    return f"{int(hours):02d}:{int(minutes):02d}:{seconds:07.4f}"
+from datetime import datetime, timedelta
 
 
 class _Step:
@@ -237,7 +218,7 @@ class _ProgressLogger:
         finally:
             # restore indentation even if the step fails (then no end message is logged)
             self._depth -= 1
-        elapsed = _format_duration(time.perf_counter() - start_time)
+        elapsed = timedelta(seconds=time.perf_counter() - start_time)
         annotation = f" {step.annotation}" if step.annotation else ""
         self.message(f"{step.end}, took {elapsed}{annotation}", quiet=quiet)
         return
