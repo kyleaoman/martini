@@ -21,6 +21,7 @@ from astropy.coordinates import (
 from astropy import units as U
 from martini import DataCube
 from martini.datacube import HIfreq
+from martini.__version__ import __version__
 from conftest import _random_datacube
 from martini import Martini
 from martini.beams import GaussianBeam
@@ -387,6 +388,24 @@ class TestDataCube:
         check_wcs_match(dc.wcs, loaded.wcs)
         # a reloaded cube can itself be saved:
         loaded.save_state(str(tmp_path / "resave.hdf5"))
+
+    @pytest.mark.parametrize("saved_version", ("0.0.1", None))
+    def test_load_state_other_version(
+        self, dc_zeros_basic, tmp_path, h5py, saved_version
+    ):
+        """Check that only states saved by this version of martini can be loaded."""
+        filename = str(tmp_path / "savestate.hdf5")
+        dc_zeros_basic.save_state(filename)
+        with h5py.File(filename, "r") as f:
+            assert f["_array"].attrs["martini_version"] == __version__
+        with h5py.File(filename, "r+") as f:
+            if saved_version is None:  # saved before the version was recorded
+                del f["_array"].attrs["martini_version"]
+            else:
+                f["_array"].attrs["martini_version"] = saved_version
+        expected = "unknown" if saved_version is None else saved_version
+        with pytest.raises(ValueError, match=f"saved by martini version {expected}"):
+            DataCube.load_state(filename)
 
     def test_init_with_mixed_spectral_centre_and_channel_width_units(
         self, frequency_channels

@@ -326,6 +326,9 @@ the cache file exists like this:
         m.convolve_beam()
         m.write_fits("my_mock.fits")
 
+Note that :meth:`~martini.datacube.DataCube.load_state` will only load files created by
+the same version of :mod:`martini`.
+
 A data cube passed to :class:`~martini.martini.Martini` keeps any data that it contains,
 so a re-created data cube can be given a different noise realization or beam than the one
 originally used. Inserting a source discards any data in the data cube (with a warning),

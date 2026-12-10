@@ -26,6 +26,7 @@ from ._util import (
     _validate_position,
 )
 from ._locking import _Lockable
+from .__version__ import __version__
 from ._recording import (
     _Recorded,
     _recorded_init,
@@ -1099,8 +1100,9 @@ class DataCube(_Recorded, _Lockable):
         Write the :class:`~martini.datacube.DataCube` state to file for re-use.
 
         The state can be re-initialized (see
-        :meth:`~martini.datacube.DataCube.load_state`). Note that :mod:`h5py` must be
-        installed for use. NOT for outputting mock observations, for this see
+        :meth:`~martini.datacube.DataCube.load_state`) by the same version of
+        :mod:`martini`. Note that :mod:`h5py` must be installed for use. NOT for
+        outputting mock observations, for this see
         :meth:`~martini.martini.Martini.write_fits` and
         :meth:`~martini.martini.Martini.write_hdf5`.
 
@@ -1153,6 +1155,7 @@ class DataCube(_Recorded, _Lockable):
             f["_array"].attrs["_freq_channel_mode"] = int(self._freq_channel_mode)
             f["_array"].attrs["stokes_axis"] = self.stokes_axis
             f["_array"].attrs["specsys"] = self.specsys
+            f["_array"].attrs["martini_version"] = __version__
             if isinstance(self.obstime, Time):
                 f["_array"].attrs["obstime"] = self.obstime.isot
                 f["_array"].attrs["obstime_scale"] = self.obstime.scale
@@ -1169,7 +1172,8 @@ class DataCube(_Recorded, _Lockable):
 
         Note that :mod:`h5py` must be installed for use. Note that ONLY the
         :class:`~martini.datacube.DataCube` state is restored, other modules and their
-        configurations are not affected.
+        configurations are not affected. Only states saved by the same version of
+        :mod:`martini` can be loaded.
 
         Parameters
         ----------
@@ -1181,6 +1185,11 @@ class DataCube(_Recorded, _Lockable):
         ~martini.datacube.DataCube
             A suitably initialized :class:`~martini.datacube.DataCube` object.
 
+        Raises
+        ------
+        ValueError
+            If the state was saved by another version of :mod:`martini`.
+
         See Also
         --------
         martini.datacube.DataCube.save_state
@@ -1188,6 +1197,14 @@ class DataCube(_Recorded, _Lockable):
         import h5py
 
         with h5py.File(filename, mode="r") as f:
+            # (files saved before the version was recorded have none):
+            saved_version = f["_array"].attrs.get("martini_version", "unknown")
+            if saved_version != __version__:
+                raise ValueError(
+                    f"The state in {filename} was saved by martini version "
+                    f"{saved_version}, and can only be loaded by that version (running "
+                    f"version: {__version__})."
+                )
             n_px_ra = f["_array"].attrs["n_px_ra"]
             n_px_dec = f["_array"].attrs["n_px_dec"]
             n_channels = f["_array"].attrs["n_channels"]
@@ -1204,8 +1221,7 @@ class DataCube(_Recorded, _Lockable):
             dec = f["_array"].attrs["dec"] * U.Unit(f["_array"].attrs["dec_unit"])
             stokes_axis = bool(f["_array"].attrs["stokes_axis"])
             cube_dtype = np.dtype(f["_array"].attrs["cube_dtype"]).type
-            # files saved by older versions lack "specsys", fall back to default:
-            specsys = str(f["_array"].attrs.get("specsys", "icrs"))
+            specsys = str(f["_array"].attrs["specsys"])
             obstime = str(f["_array"].attrs["obstime"])
             if obstime != "now":
                 obstime = Time(obstime, scale=f["_array"].attrs["obstime_scale"])
