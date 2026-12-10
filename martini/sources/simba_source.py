@@ -133,7 +133,7 @@ class SimbaSource(SPHSource):
         with h5py.File(snapFile, "r") as f:
             a = f["Header"].attrs["Time"]
             h = f["Header"].attrs["HubbleParam"]
-            lbox = f["Header"].attrs["BoxSize"] / h * U.kpc
+            lbox = f["Header"].attrs["BoxSize"] * a / h * U.kpc  # physical
             gas = f["PartType0"]
             abundances = gas["Metallicity"][()]
             if abundances.shape[1] == 11:
@@ -177,8 +177,7 @@ class SimbaSource(SPHSource):
             vcent = f["galaxy_data/vel"][()][gmask][0] * np.sqrt(a) * U.km / U.s
 
         particles["xyz_g"] -= cop
-        particles["xyz_g"][particles["xyz_g"] > lbox / 2.0] -= lbox
-        particles["xyz_g"][particles["xyz_g"] < -lbox / 2.0] += lbox
+        particles["xyz_g"] = (particles["xyz_g"] + lbox / 2) % lbox - lbox / 2
         particles["vxyz_g"] -= vcent
 
         mask = np.zeros(particles["xyz_g"].shape[0], dtype=bool)

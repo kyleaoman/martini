@@ -147,16 +147,18 @@ class MagneticumSource(SPHSource):
 
         # I guess I should allow rescaling of radius to get fore/background
 
+        if (haloID is not None) and (subhaloID is not None):
+            raise ValueError("Provide haloID or subhaloID, not both.")
         if (haloID is not None) or (subhaloID is not None) or (groupFile is not None):
             if (
                 (haloPosition is not None)
                 or (haloVelocity is not None)
                 or (haloRadius is not None)
             ):
-                raise
-        else:
-            if (haloID is not None) and (subhaloID is not None):
-                raise
+                raise ValueError(
+                    "Provide either haloID or subhaloID (with groupFile), or "
+                    "haloPosition, haloVelocity and haloRadius, not both."
+                )
 
         if (haloID is not None) or (subhaloID is not None):
             f = GadgetFile(groupFile)

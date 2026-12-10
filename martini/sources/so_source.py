@@ -4,6 +4,7 @@ Provides the :class:`~martini.sources.so_source.SOSource` class.
 Enables using the :mod:`simobj` interface to simulations.
 """
 
+import contextlib
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING, Union
 import astropy.units as U
@@ -110,41 +111,31 @@ class SOSource(SPHSource):
             raise ValueError(
                 "martini.source.SOSource: Provide SO_args or SO_instance, not both."
             )
-        elif self._SO_args is not None:
-            with SimObj(**self._SO_args) as SO:
-                particles = {
-                    "T_g": SO.T_g,
-                    "m_g": SO.m_g,
-                    "fHI_g": SO.mHI_g / SO.m_g,
-                    "xyz_g": SO.xyz_g,
-                    "vxyz_g": SO.vxyz_g,
-                    "hsm_g": SO.hsm_g * self.rescale_hsm_g,
-                }
-                super().__init__(
-                    position=position,
-                    rotation=rotation,
-                    L_coords=L_coords,
-                    h=SO.h,
-                    **particles,
-                )
-        elif SO_instance is not None:
+        if self._SO_args is None and SO_instance is None:
+            raise ValueError(
+                "martini.sources.SOSource: Provide one of SO_args or SO_instance."
+            )
+        # a SimObj opened from SO_args is closed after use, a given instance is not:
+        context = (
+            SimObj(**self._SO_args)
+            if self._SO_args is not None
+            else contextlib.nullcontext(SO_instance)
+        )
+        with context as SO:
+            assert SO is not None  # (checked above)
             particles = {
-                "T_g": SO_instance.T_g,
-                "m_g": SO_instance.m_g,
-                "fHI_g": SO_instance.mHI_g / SO_instance.m_g,
-                "xyz_g": SO_instance.xyz_g,
-                "vxyz_g": SO_instance.vxyz_g,
-                "hsm_g": SO_instance.hsm_g,
+                "T_g": SO.T_g,
+                "m_g": SO.m_g,
+                "fHI_g": SO.mHI_g / SO.m_g,
+                "xyz_g": SO.xyz_g,
+                "vxyz_g": SO.vxyz_g,
+                "hsm_g": SO.hsm_g * self.rescale_hsm_g,
             }
             super().__init__(
                 position=position,
                 rotation=rotation,
                 L_coords=L_coords,
-                h=SO_instance.h,
+                h=SO.h,
                 **particles,
-            )
-        else:
-            raise ValueError(
-                "martini.sources.SOSource: Provide one of SO_args or SO_instance."
             )
         return

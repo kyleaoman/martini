@@ -261,7 +261,8 @@ class TNGSource(SPHSource):
                 sub = api_get(sub_api_path, api_key=api_key)
                 assert isinstance(sub, dict)
                 haloID = sub["grnr"]
-                np.save(grnr_file, haloID)
+                if cutout_dir is not None:
+                    np.save(grnr_file, haloID)
                 data_sub["SubhaloPos"] = np.array([sub[f"pos_{ax}"] for ax in "xyz"])
                 data_sub["SubhaloVel"] = np.array([sub[f"vel_{ax}"] for ax in "xyz"])
                 cutout_api_path = (
@@ -437,7 +438,8 @@ class TNGSource(SPHSource):
         hsm_g = 2.5 * r_cell * find_fwhm(_CubicSplineKernel().kernel)
         xyz_centre = data_sub["SubhaloPos"] * (a / h) << U.kpc
         xyz_g -= xyz_centre
-        vxyz_centre = data_sub["SubhaloVel"] * np.sqrt(a) << U.km / U.s
+        # (SubhaloVel is a peculiar velocity already, unlike the particle Velocities)
+        vxyz_centre = data_sub["SubhaloVel"] << U.km / U.s
         vxyz_g -= vxyz_centre
 
         super().__init__(

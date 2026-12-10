@@ -175,7 +175,7 @@ class EAGLESource(SPHSource):
             eagle_data = EagleSnapshot(snapFile)
             region = np.vstack((centre - subBoxSize, centre + subBoxSize)).T.flatten()
             eagle_data.select_region(*region)
-            lbox = f["/Header"].attrs["BoxSize"] * U.Mpc / h
+            lbox = f["/Header"].attrs["BoxSize"] * U.Mpc * a / h  # physical
             fH = f["/RuntimePars"].attrs["InitAbundance_Hydrogen"]
             fHe = f["/RuntimePars"].attrs["InitAbundance_Helium"]
             proton_mass = f["/Constants"].attrs["PROTONMASS"] * U.g
@@ -230,8 +230,8 @@ class EAGLESource(SPHSource):
             particles[k] = v[mask]
 
         particles["xyz_g"] -= cop
-        particles["xyz_g"][particles["xyz_g"] > lbox / 2.0] -= lbox.to(U.kpc)
-        particles["xyz_g"][particles["xyz_g"] < -lbox / 2.0] += lbox.to(U.kpc)
+        lbox = lbox.to(U.kpc)
+        particles["xyz_g"] = (particles["xyz_g"] + lbox / 2) % lbox - lbox / 2
         particles["vxyz_g"] -= vcent
 
         super().__init__(
