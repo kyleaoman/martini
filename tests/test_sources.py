@@ -2121,11 +2121,14 @@ class TestCombinedSource:
     def test_unsupported_operations(self, combined_source, tmp_path_factory):
         """Check that unsupported function calls raise."""
         tp = tmp_path_factory.mktemp("transforms")
-        with pytest.raises(NotImplementedError, match="Rotate individual sources"):
+        before_combining = "individual sources before combining them"
+        with pytest.raises(NotImplementedError, match=f"Rotate the {before_combining}"):
             combined_source.rotate(Rotation.from_matrix(np.eye(3)))
-        with pytest.raises(NotImplementedError, match="Translate individual sources"):
+        with pytest.raises(
+            NotImplementedError, match=f"Translate the {before_combining}"
+        ):
             combined_source.translate(np.ones(3) * U.kpc)
-        with pytest.raises(NotImplementedError, match="Translate individual sources"):
+        with pytest.raises(NotImplementedError, match=f"Boost the {before_combining}"):
             combined_source.boost(np.ones(3) * U.km / U.s)
         with pytest.raises(NotImplementedError, match="Current rotation not available"):
             combined_source.current_rotation
@@ -2262,8 +2265,15 @@ class TestCombinedSource:
         first_spectralcoords = combined_source.spectralcoords
         first_pixcoords = combined_source.pixcoords
         first_los_distance_pixcoords = combined_source.los_distance_pixcoords
-        combined_source.sources[0].translate(np.array([0, 10, 0]) * U.kpc)
-        combined_source.sources[0].boost(np.array([10, 0, 0]) * U.km / U.s)
+        # changed through the combined source (its sources cannot be changed directly):
+        coordinates = translate(
+            combined_source.coordinates_g, np.array([0, 10, 0]) * U.kpc
+        )
+        combined_source.coordinates_g = coordinates.with_differentials(
+            translate_d(
+                coordinates.differentials["s"], np.array([10, 0, 0]) * U.km / U.s
+            )
+        )
         combined_source._init_skycoords()
         dc_zeros.add_pad((2, 3))
         combined_source._init_pixcoords(dc_zeros, n_px_los=10)
@@ -2345,37 +2355,32 @@ class TestCombinedSource:
         combined_source.los_distance_pixcoords = None
         assert combined_source.los_distance_pixcoords is None
 
-    def test_input_fields_follow_sources(self, combined_source):
-        """Check that the combined input fields follow changes to the sources."""
-        # read all combined fields before modifying the sources:
-        for field in ("T_g", "m_g", "fHI_g", "mHI_g", "hsm_g", "coordinates_g"):
-            getattr(combined_source, field)
+    def test_sources_cannot_change(self, combined_source):
+        """Check that combined sources only change through the combined source."""
         source = combined_source.sources[0]
-        source.translate(np.array([1, 2, 3]) * U.kpc)
-        source.rotate(Rotation.from_euler("x", 30, degrees=True))
-        source.boost(np.array([10, 0, 0]) * U.km / U.s)
-        source.T_g = 2 * source.T_g
-        source.m_g = 2 * source.m_g
-        source.fHI_g = 0.5
-        source.hsm_g = 2 * source.hsm_g
-        for field in ("T_g", "m_g", "mHI_g", "hsm_g"):
-            assert U.allclose(
-                getattr(combined_source, field),
-                np.concatenate([getattr(s, field) for s in combined_source.sources]),
-            )
+        before = str(combined_source)
+        for change in (
+            lambda: source.translate(np.array([1, 2, 3]) * U.kpc),
+            lambda: source.rotate(Rotation.from_euler("x", 30, degrees=True)),
+            lambda: source.boost(np.array([10, 0, 0]) * U.km / U.s),
+            lambda: source.apply_mask(np.ones(source.npart, dtype=bool)),
+            lambda: setattr(source, "T_g", None),  # (fields can't become inconsistent)
+            lambda: setattr(source, "m_g", 2 * source.m_g),
+        ):
+            with pytest.raises(
+                RuntimeError, match="before creating the CombinedSource"
+            ):
+                change()
+        with pytest.raises(RuntimeError, match="already in use by a CombinedSource"):
+            CombinedSource([source])
+        assert str(combined_source) == before  # the record still describes the sources
+        # changes through the combined source reach its sources, and are recorded:
+        combined_source.m_g = 2 * combined_source.m_g
         assert U.allclose(
-            combined_source.coordinates_g.xyz,
-            np.hstack([s.coordinates_g.xyz for s in combined_source.sources]),
+            combined_source.m_g,
+            np.concatenate([s.m_g for s in combined_source.sources]),
         )
-        assert U.allclose(
-            combined_source.coordinates_g.differentials["s"].d_xyz,
-            np.hstack(
-                [
-                    s.coordinates_g.differentials["s"].d_xyz
-                    for s in combined_source.sources
-                ]
-            ),
-        )
+        assert str(combined_source).splitlines()[-1].startswith(".m_g = ")
 
     @pytest.mark.parametrize(
         "field, unit", [("T_g", U.K), ("m_g", U.Msun), ("hsm_g", U.kpc)]
@@ -2833,28 +2838,27 @@ class TestSourceLocking:
         plt.close(figure)
 
     def test_combined_locks_sources(self, combined_source):
-        """Check that locking a combined source locks the sources it combines."""
-        combined_source._lock(owner := _Owner())
+        """Check that a combined source locks its sources from its creation."""
         for source in combined_source.sources:
-            assert source._locked
-            with pytest.raises(RuntimeError, match="in use by a CombinedSource"):
-                source.rotate(Rotation.from_euler("x", 30, degrees=True))
+            assert source._owner() is combined_source and source._locked
+        assert not combined_source._locked
+        combined_source._lock(owner := _Owner())
+        combined_source._unlock(owner)
+        # (unlocking the combined source does not release its sources)
+        for source in combined_source.sources:
+            assert source._owner() is combined_source
             with pytest.raises(RuntimeError, match="in use by a CombinedSource"):
                 source._lock(_Owner())
-        combined_source._unlock(owner)
-        for source in combined_source.sources:
-            assert not source._locked
-            source.rotate(Rotation.from_euler("x", 30, degrees=True))
 
-    def test_combined_lock_rollback(self, combined_source):
-        """Check that a combined source is not locked if one of its sources is in use."""
-        first, second = combined_source.sources
+    def test_combined_lock_rollback(self, single_particle_source):
+        """Check that sources are not combined if one of them is in use."""
+        first, second = single_particle_source(), single_particle_source()
         second._lock(other := _Owner())
         with pytest.raises(RuntimeError, match="in use by a _Owner"):
-            combined_source._lock(_Owner())
-        assert not combined_source._locked
+            CombinedSource([first, second])
         assert not first._locked
         assert second._owner() is other
+        first.rotate(Rotation.from_euler("x", 30, degrees=True))  # usable
 
     def test_combined_prune_leaves_sources(self, combined_source):
         """Check that pruning a combined source prunes its own copy of the particles."""
@@ -2896,19 +2900,23 @@ class TestSourceLocking:
         assert U.allclose(combined_source.skycoords.ra, ra[mask])
         assert U.allclose(combined_source.los_distance_pixcoords, los[mask])
 
-    def test_combined_deleted_owner_releases(self, combined_source):
-        """Check that sources locked through a combined source are released with it."""
+    def test_combined_deleted_owner_releases(self, single_particle_source):
+        """Check deleting the owner of a combined source, then the combined source."""
+        first = single_particle_source()
+        combined = CombinedSource([first, single_particle_source()])
         owner = _Owner()
-        combined_source._lock(owner)
-        first = combined_source.sources[0]
+        combined._lock(owner)
         del owner
         gc.collect()
+        assert not combined._locked
+        combined._lock(new_owner := _Owner())  # the stale lock is released
+        assert combined._owner() is new_owner
+        assert first._owner() is combined  # still held by the combined source
+        combined._unlock(new_owner)
+        del combined
+        gc.collect()
         assert not first._locked
-        first.rotate(Rotation.from_euler("x", 30, degrees=True))
-        assert not combined_source._has_storage
-        new_owner = _Owner()  # kept alive, so the source stays locked
-        combined_source._lock(new_owner)
-        assert first._locked
+        first.rotate(Rotation.from_euler("x", 30, degrees=True))  # usable again
 
     def test_combined_preview_remaining(self, combined_source):
         """Check that a pruned combined source previews only the remaining particles."""
@@ -2952,26 +2960,6 @@ class TestSourceLocking:
         with pytest.raises(AttributeError, match="set their positions instead"):
             combined_source.position = combined_source.sources[0].position
         assert str(combined_source) == before
-
-    def test_combined_failed_lock_releases(self, single_particle_source):
-        """Check that a combined source that fails to lock releases its sources."""
-        sources = [single_particle_source(), single_particle_source()]
-        combined = CombinedSource(sources)
-        # set after combining, so the fields cannot be combined on locking:
-        sources[1].T_g = None
-        owner = _Owner()
-        with pytest.raises(ValueError, match="only some have T_g"):
-            combined._lock(owner)
-        assert combined._owner is None
-        for source in sources:
-            assert source._owner is None
-            source.translate(np.zeros(3) * U.kpc)  # usable (not locked)
-        # once fixed, the combined source can be locked and released:
-        sources[1].T_g = sources[0].T_g
-        combined._lock(owner)
-        assert all(source._owner() is combined for source in sources)
-        combined._unlock(owner)
-        assert all(source._owner is None for source in sources)
 
     def test_particle_field_on_class(self):
         """Check that the particle fields are descriptors on the class."""

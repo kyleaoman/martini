@@ -472,6 +472,10 @@ straightforward to combine with:
     source3 = SPHSource(...)
     source = CombinedSource(sources=[source1, source2, source3])
 
+The individual sources are locked by the combined source as soon as they are combined, for
+as long as it exists: set them up (e.g. rotate, translate or mask them) before combining
+them.
+
 The resulting datacube is identical to making individual datacubes from the constituent
 sources and summing them. Some log messages, however, may be more approximate than usual,
 e.g. if the individual sources have very different distances the estimated HI mass in the

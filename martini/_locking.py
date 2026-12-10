@@ -7,7 +7,9 @@ uses, so that they cannot be changed while in use. Modules with per-particle pro
 restore them when released.
 """
 
+import contextlib
 import weakref
+from collections.abc import Generator
 from typing import Generic, TypeVar, Union, cast
 import numpy as np
 import astropy.units as U
@@ -187,7 +189,8 @@ class _Lockable(object):
     methods that would change the object should call
     :meth:`~martini._locking._Lockable._check_unlocked` first. The object that locked
     it is referenced weakly: if it is deleted without releasing the lock, the lock is
-    released the next time the object is locked or changed.
+    released the next time the object is locked or changed. The object that locked it
+    can still change it, see :meth:`~martini._locking._Lockable._changes_by_owner`.
     """
 
     # what the class is called in messages:
@@ -225,38 +228,55 @@ class _Lockable(object):
         """
         Whether the object is locked (used by another object).
 
-        An object locked by another lockable object (e.g. a source combined in a
-        :class:`~martini.sources.combined_source.CombinedSource`) is locked only while
-        that object is locked.
-
         Returns
         -------
         bool
-            ``True`` if the object that locked this one still exists (and is locked
-            itself, if it is lockable).
+            ``True`` if the object that locked this one still exists.
         """
-        owner = None if self._owner is None else self._owner()
-        if owner is None:
-            return False
-        if isinstance(owner, _Lockable):
-            return owner._locked
-        return True
+        return self._owner is not None and self._owner() is not None
 
     def _release_if_stale(self) -> None:
-        """
-        Release the lock if the object that locked this one no longer uses it.
-
-        This happens if that object was deleted (or, if it is lockable, released) without
-        releasing this one.
-        """
+        """Release the lock if the object that locked this one was deleted."""
         if self._owner is None or self._locked:
             return
-        owner = self._owner()
         with _suppress_recording():
-            if isinstance(owner, _Lockable):
-                owner._release()  # also releases this object
-            else:
-                self._release()
+            self._release()
+
+    def _hint_for_locked(self) -> str:
+        """
+        Get the advice given in errors about the object being locked.
+
+        Returns
+        -------
+        str
+            The advice of the object that locked this one (its ``_locked_hint``
+            attribute), or the default advice (use a ``with`` block).
+        """
+        owner = None if self._owner is None else self._owner()
+        return getattr(owner, "_locked_hint", _LOCKED_HINT)
+
+    @contextlib.contextmanager
+    def _changes_by_owner(self, owner: object) -> Generator[None, None, None]:
+        """
+        Let the object that locked this one change it, within this block.
+
+        Parameters
+        ----------
+        owner : object
+            The object that locked this one.
+
+        Yields
+        ------
+        None
+            Nothing.
+        """
+        assert self._owner is not None and self._owner() is owner
+        owner_ref = self._owner
+        self._owner = None
+        try:
+            yield
+        finally:
+            self._owner = owner_ref
 
     def _check_unlocked(self, action: str) -> None:
         """
@@ -276,7 +296,7 @@ class _Lockable(object):
         if self._owner is not None:
             raise RuntimeError(
                 f"Cannot {action} a {self._lock_message_name} that is in use by a "
-                f"{type(self._owner()).__name__} object. {_LOCKED_HINT}"
+                f"{type(self._owner()).__name__} object. {self._hint_for_locked()}"
             )
 
     def _lock(self, owner: object) -> None:
@@ -300,7 +320,7 @@ class _Lockable(object):
                     return
                 raise RuntimeError(
                     f"This {self._lock_message_name} is already in use by a "
-                    f"{type(self._owner()).__name__} object. {_LOCKED_HINT}"
+                    f"{type(self._owner()).__name__} object. {self._hint_for_locked()}"
                 )
             self._acquire()
             self._owner = weakref.ref(owner)

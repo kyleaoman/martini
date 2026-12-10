@@ -1159,29 +1159,46 @@ def empty_source(
         The source and a boolean that is ``True`` if the source has a particle that should
         contribute to the data cube.
     """
-    # 500 km/s puts the particle well outside the 64 km/s bandwidth of the cube made by
-    # _default_martini (and the spectrum of _default_global_profile):
-    pruned_away = single_particle_source(
-        position=SkyCoord(
-            0 * U.deg, 0 * U.deg, distance=3 * U.Mpc, radial_velocity=500 * U.km / U.s
+
+    def pruned_away() -> SPHSource:
+        """
+        Make a source with a particle outside the band of the test cubes.
+
+        Returns
+        -------
+        ~martini.sources.sph_source.SPHSource
+            The source. 500 km/s puts the particle well outside the 64 km/s bandwidth of
+            the cube made by _default_martini (and the spectrum of
+            _default_global_profile).
+        """
+        return single_particle_source(
+            position=SkyCoord(
+                0 * U.deg,
+                0 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=500 * U.km / U.s,
+            )
         )
-    )
+
+    # made only for the requested kind, since a source can only be combined once:
     yield {
-        "no_particles": (no_particle_source, False),
-        "pruned_away": (pruned_away, False),
-        "combined_no_particles": (
+        "no_particles": lambda: (no_particle_source, False),
+        "pruned_away": lambda: (pruned_away(), False),
+        "combined_no_particles": lambda: (
             CombinedSource([no_particle_source, _no_particle_source()]),
             False,
         ),
-        "combined_pruned_away": (
-            CombinedSource([pruned_away, no_particle_source]),
+        "combined_pruned_away": lambda: (
+            CombinedSource([pruned_away(), no_particle_source]),
             False,
         ),
-        "combined_one_empty": (
-            CombinedSource([no_particle_source, single_particle_source(), pruned_away]),
+        "combined_one_empty": lambda: (
+            CombinedSource(
+                [no_particle_source, single_particle_source(), pruned_away()]
+            ),
             True,
         ),
-    }[request.param]
+    }[request.param]()
 
 
 @pytest.fixture(scope="function")

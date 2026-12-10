@@ -169,15 +169,20 @@ class CombinedSource(SPHSource):
 
     Notes
     -----
-    While the combined source is locked (used by a :mod:`martini` object), the sources
-    that it combines are locked too. The combined source then holds its own copy of the
-    combined particle properties, which are pruned (see
-    :class:`~martini.sources.sph_source.SPHSource`), while the combined sources are not
-    changed.
+    The sources are locked by the combined source as soon as they are combined, for as
+    long as the combined source exists. While the combined source is locked (used by a
+    :mod:`martini` object), it holds its own copy of the combined particle properties,
+    which are pruned (see :class:`~martini.sources.sph_source.SPHSource`), while the
+    combined sources are not changed.
     """
 
     # the order of the stored particles in the concatenation of the combined sources:
     _derived_fields = SPHSource._derived_fields + ("_particle_index",)
+    # advice in errors about the combined sources being locked:
+    _locked_hint = (
+        "Sources cannot be changed once combined: set them up (e.g. rotate, translate, "
+        "mask) before creating the CombinedSource."
+    )
 
     _distance: U.Quantity[U.Mpc] | None
     _ra: U.Quantity[U.deg] | None
@@ -216,6 +221,15 @@ class CombinedSource(SPHSource):
                 raise ValueError("All sources must have the same `coordinate_frame`.")
         for name in ("T_g", "hsm_g"):  # the optional fields
             _check_all_or_none(name, [getattr(source, name) for source in sources])
+        locked: list[SPHSource] = []
+        try:
+            for source in sources:
+                source._lock(self)
+                locked.append(source)
+        except BaseException:
+            for source in locked:
+                source._release()
+            raise
         self.sources = sources
         self.input_mass = np.sum(
             U.Quantity([source.input_mass for source in self.sources])
@@ -241,44 +255,22 @@ class CombinedSource(SPHSource):
         """
         Prepare the combined source to be locked.
 
-        The combined sources are locked by the combined source, and their particle
-        properties are combined into a copy held by the combined source.
-
-        Raises
-        ------
-        RuntimeError
-            If any of the combined sources is in use by another object.
+        The particle properties of the combined sources (which are locked by the combined
+        source since it was created) are combined into a copy held by the combined source.
         """
-        locked: list[SPHSource] = []
-        try:
-            for source in self.sources:
-                source._lock(self)
-                locked.append(source)
-            combined = {
-                name: self._concatenate_field(name)
-                for name in ("T_g", "m_g", "fHI_g", "hsm_g", "coordinates_g")
-            }
-        except BaseException:
-            # e.g. a source in use by another object, or fields that cannot be combined
-            for source in locked:
-                source._release()
-            raise
-        for name, value in combined.items():
-            setattr(self, "_" + name, value)
+        for name in ("T_g", "m_g", "fHI_g", "hsm_g", "coordinates_g"):
+            setattr(self, "_" + name, self._concatenate_field(name))
         if self._particle_index is None:
             self._particle_index = np.arange(self._coordinates_g.size)
         self._has_storage = True
 
     def _release(self) -> None:
-        """Unlock the combined source and the sources that it combines."""
+        """Unlock the combined source (the sources that it combines stay locked by it)."""
         super()._release()
         if self._has_storage:
             self._has_storage = False
             for name in self._base_fields:
                 setattr(self, name, None)
-        for source in self.sources:
-            if source._owner is not None and source._owner() is self:
-                source._release()
 
     def _concatenate_field(self, name: str) -> _ParticleData:
         """
@@ -791,12 +783,14 @@ class CombinedSource(SPHSource):
         """
         if np.ndim(value) == 0:
             for s in self.sources:
-                setattr(s, name, value)
+                with s._changes_by_owner(self):
+                    setattr(s, name, value)
             return
         if value.size != self.npart:
             raise ValueError(f"Wrong number of elements for {name}.")
         for s, source_slice in zip(self.sources, self._source_slices()):
-            setattr(s, name, value[source_slice])
+            with s._changes_by_owner(self):
+                setattr(s, name, value[source_slice])
 
     @property
     def T_g(self) -> U.Quantity[U.K] | None:
@@ -1159,7 +1153,8 @@ class CombinedSource(SPHSource):
         if mask.size != self.npart:
             raise ValueError("Mask must have same length as particle arrays.")
         for source, source_slice in zip(self.sources, self._source_slices()):
-            source.apply_mask(mask[source_slice])
+            with source._changes_by_owner(self):
+                source.apply_mask(mask[source_slice])
         # the combined coordinates are stored by the combined source:
         for name in self._derived_fields:
             setattr(self, name, _select_particles(getattr(self, name), mask))
@@ -1174,7 +1169,7 @@ class CombinedSource(SPHSource):
         Rotate the source.
 
         Not available for :class:`~martini.sources.combined_source.CombinedSource`,
-        rotate individual sources instead.
+        rotate the individual sources before combining them instead.
 
         Parameters
         ----------
@@ -1200,7 +1195,10 @@ class CombinedSource(SPHSource):
         NotImplementedError
             Always raises.
         """
-        raise NotImplementedError("Rotate individual sources, not CombinedSource.")
+        raise NotImplementedError(
+            "Rotate the individual sources before combining them, not the "
+            "CombinedSource."
+        )
 
     @U.quantity_input
     def translate(self, translation_vector: U.Quantity[U.kpc]) -> None:
@@ -1208,7 +1206,7 @@ class CombinedSource(SPHSource):
         Translate the source.
 
         Not available for :class:`~martini.sources.combined_source.CombinedSource`,
-        translate individual sources instead.
+        translate the individual sources before combining them instead.
 
         Parameters
         ----------
@@ -1221,7 +1219,10 @@ class CombinedSource(SPHSource):
         NotImplementedError
             Always raises.
         """
-        raise NotImplementedError("Translate individual sources, not CombinedSource.")
+        raise NotImplementedError(
+            "Translate the individual sources before combining them, not the "
+            "CombinedSource."
+        )
 
     @U.quantity_input
     def boost(self, boost_vector: U.Quantity[U.km / U.s]) -> None:
@@ -1229,7 +1230,7 @@ class CombinedSource(SPHSource):
         Apply an offset to the source velocity.
 
         Not available for :class:`~martini.sources.combined_source.CombinedSource`,
-        boost individual sources instead.
+        boost the individual sources before combining them instead.
 
         Parameters
         ----------
@@ -1243,7 +1244,10 @@ class CombinedSource(SPHSource):
         NotImplementedError
             Always raises.
         """
-        raise NotImplementedError("Translate individual sources, not CombinedSource.")
+        raise NotImplementedError(
+            "Boost the individual sources before combining them, not the "
+            "CombinedSource."
+        )
 
     @property
     def current_rotation(self) -> np.ndarray:
