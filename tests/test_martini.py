@@ -2203,6 +2203,10 @@ class TestBatched:
             assert mem_estimate[segment].sum() <= allowance
         with pytest.raises(ValueError, match="insufficient for a single particle"):
             _plan_segments(np.array([1.0, 4.0, 1.0]), allowance)
+        # no particles: no batches, unless not even an (empty) batch fits:
+        assert _plan_segments(np.array([]), allowance) == []
+        with pytest.raises(ValueError, match="insufficient for a single particle"):
+            _plan_segments(np.array([]), -1.0)
 
     def test_insufficient_memory(self, m_init):
         """Test that insufficient memory to process even one particle crashes."""

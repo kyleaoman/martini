@@ -1347,6 +1347,29 @@ def _balanced_blocks(weights: np.ndarray, n_blocks: int) -> np.ndarray:
     return np.unique(np.concatenate(([0], inner, [weights.size]))).astype(np.int64)
 
 
+def _check_finite(coords: np.ndarray, radii: np.ndarray) -> None:
+    """
+    Check that search coordinates are finite and radii are not NaN (they can be infinite).
+
+    Parameters
+    ----------
+    coords : ~numpy.ndarray
+        Search coordinates.
+
+    radii : ~numpy.ndarray
+        Search radii.
+
+    Raises
+    ------
+    ValueError
+        If any coordinate is not finite, or any radius is NaN.
+    """
+    if not np.all(np.isfinite(coords)):
+        raise ValueError("coords must be finite.")
+    if np.any(np.isnan(radii)):
+        raise ValueError("radii must not be NaN.")
+
+
 def _prepare_grid_inputs(
     grid_shape: Sequence[int],
     coords: np.ndarray,
@@ -1384,6 +1407,7 @@ def _prepare_grid_inputs(
         )
     if radii.shape != (coords.shape[0],):
         raise ValueError("radii must have one entry per row of coords.")
+    _check_finite(coords, radii)
     # Radii can be infinite (e.g. for martini.GlobalProfile). Cap them at a distance that
     # reaches every cell so that cell index ranges are finite:
     reach_all = np.sqrt(np.sum((np.abs(coords) + np.array(grid_shape)) ** 2, axis=1))
@@ -2051,6 +2075,7 @@ class Octree:
             raise ValueError("coords must have shape (N, 3).")
         if radii.shape != (coords.shape[0],):
             raise ValueError("radii must have one entry per row of coords.")
+        _check_finite(coords, radii)
         # Radii can be infinite, cap them at a distance that reaches every cell so that
         # the range of root nodes is finite:
         octree = self._octree

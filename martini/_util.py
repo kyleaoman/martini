@@ -175,15 +175,11 @@ def _plan_segments(mem_estimate: np.ndarray, allowance: float) -> list[slice]:
     Raises
     ------
     ValueError
-        If any single particle needs more memory than the allowance.
+        If any single particle needs more memory than the allowance, or the allowance is
+        negative (not even an empty batch fits).
     """
-    if np.any(mem_estimate > allowance):
+    if allowance < 0 or np.any(mem_estimate > allowance):
         raise ValueError("Memory allowance insufficient for a single particle.")
-    # Should always have a particle if we get here, but make very sure so we don't
-    # enter an infinite loop:
-    assert len(mem_estimate) > 0, (
-        "Particles processing in batches but no particles present, this is an error."
-    )
     segments = []
     segment_start = 0
     while segment_start < len(mem_estimate):

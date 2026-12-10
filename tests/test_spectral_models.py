@@ -177,9 +177,9 @@ class TestDiracDeltaSpectrum:
 
     @pytest.mark.parametrize("channel_mode", ("frequency", "velocity"))
     def test_eval_spectra(
-        self, single_particle_source, frequency_channels, channel_mode
+        self, single_particle_source, frequency_channels, channel_mode, dense_spectra
     ):
-        """Check that spectrum sums to expected flux."""
+        """Check that spectrum sums to expected flux, also for lines on channel edges."""
         source = single_particle_source(
             position=SkyCoord(0 * U.deg, 0 * U.deg, distance=1 * U.Mpc)
         )
@@ -209,6 +209,19 @@ class TestDiracDeltaSpectrum:
         )  # D=1Mpc
         flux = spectra.values.sum() * velocity_channel_width
         assert U.isclose(flux, expected_flux, rtol=1.0e-5)
+        # lines on (and within a few float32 steps of) each channel edge are in one
+        # channel each, also in single precision (rounded like the channel edges):
+        edges = datacube.velocity_channel_edges
+        inner = edges.to_value(U.km / U.s)[1:-1].astype(np.float32)
+        vmids = inner[:, np.newaxis] + np.arange(-3, 4) * np.spacing(inner)[:, None]
+        vmids = vmids.reshape(-1, 1) * U.km / U.s
+        for spec_dtype in (np.float32, np.float64):
+            for numba_enabled in (True, False):
+                model = DiracDeltaSpectrum(spec_dtype=spec_dtype)
+                model._numba_enabled = numba_enabled
+                spectra = model._eval_flat_spectra(edges, vmids.astype(spec_dtype), {})
+                dense, _ = dense_spectra(spectra, datacube.n_channels)
+                assert np.array_equal(dense.value.sum(axis=1), np.ones(vmids.shape[0]))
 
     def test_half_width(self, single_particle_source):
         """Check that spectrum reports zero width."""

@@ -286,6 +286,15 @@ class TestUniformGridSearch:
             count_grid_intersections((10, 10, 10), coords, radii)
         with pytest.raises(ValueError, match="radii must have"):
             count_grid_intersections((10, 10), coords, radii[:-1])
+        # (the compiled and uncompiled searches would treat these differently):
+        nan_coords, nan_radii = coords.copy(), radii.copy()
+        nan_coords[0, 1] = np.nan
+        nan_radii[0] = np.nan
+        for search in (find_grid_intersections, count_grid_intersections):
+            with pytest.raises(ValueError, match="coords must be finite"):
+                search((10, 10), nan_coords, radii)
+            with pytest.raises(ValueError, match="radii must not be NaN"):
+                search((10, 10), coords, nan_radii)
 
     def test_without_numba_threads(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Check that the search runs without numba thread control."""
@@ -714,6 +723,14 @@ class TestOctreeSearch:
         bad_searches = (
             ((coords[:, :2], radii), "coords must"),
             ((coords, radii[:-1]), "radii must"),
+            (
+                (np.where(np.arange(3) == 0, np.inf, coords), radii),
+                "coords must be finite",
+            ),
+            (
+                (coords, np.where(np.arange(radii.size) == 0, np.nan, radii)),
+                "not be NaN",
+            ),
         )
         for args, message in bad_searches:
             with pytest.raises(ValueError, match=message):

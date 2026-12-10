@@ -344,6 +344,27 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             count.astype(np.int64),
         )
 
+    def _spec_dtype_edges(
+        self, channel_edges: U.Quantity[U.km / U.s]
+    ) -> U.Quantity[U.km / U.s]:
+        """
+        Get channel edges as used to evaluate spectra: in km/s, with type ``spec_dtype``.
+
+        Parameters
+        ----------
+        channel_edges : ~astropy.units.Quantity
+            Edges of the channels, with dimensions of velocity.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            The edges, in km/s, with type ``spec_dtype`` (a plain
+            :class:`~astropy.units.Quantity`).
+        """
+        return U.Quantity(
+            channel_edges.to_value(U.km / U.s), U.km / U.s, dtype=self.spec_dtype
+        )
+
     def _source_channel_intervals(
         self, source: SPHSource, datacube: DataCube
     ) -> tuple[np.ndarray, np.ndarray] | None:
@@ -375,7 +396,9 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
         if interval is None:
             return None
         return self._channel_intervals(
-            interval, datacube.velocity_channel_edges, vmids.shape[0]
+            interval,
+            self._spec_dtype_edges(datacube.velocity_channel_edges),
+            vmids.shape[0],
         )
 
     def _source_interval_extent(
@@ -453,16 +476,17 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             The spectra (dimensionless) over the channel interval of each row.
         """
         n_rows = vmids.shape[0]
+        edges = self._spec_dtype_edges(channel_edges)
         if channel_intervals is None:
             channel_intervals = self._channel_intervals(
-                self.evaluation_interval(vmids, extra_data), channel_edges, n_rows
+                self.evaluation_interval(vmids, extra_data), edges, n_rows
             )
         first, count = channel_intervals
         offset = np.zeros(n_rows + 1, dtype=np.int64)
         np.cumsum(count, out=offset[1:])
         values = self._eval_interval_spectra(
-            channel_edges[1:].astype(self.spec_dtype),
-            channel_edges[:-1].astype(self.spec_dtype),
+            edges[1:],
+            edges[:-1],
             vmids,
             extra_data,
             first,
