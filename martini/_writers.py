@@ -31,15 +31,13 @@ _HISTORY_WIDTH = 72
 
 # version of the IDIA schema written:
 _IDIA_SCHEMA_VERSION = "0.3"
-# FITS keywords that are not stored in IDIA files (HISTORY cards are stored as numbered
-# attributes, see _IDIA_HISTORY_PREFIX):
+# FITS keywords that are not stored in IDIA-format files (HISTORY cards are stored as
+# numbered attributes, see _IDIA_HISTORY_PREFIX):
 _IDIA_SKIPPED_KEYWORDS = frozenset(("COMMENT", ""))
-# prefix of the attributes (numbered from 1) storing HISTORY cards in IDIA files:
+# prefix of the attributes (numbered from 1) storing HISTORY cards in IDIA-format files:
 _IDIA_HISTORY_PREFIX = "MARTINI"
 # mipmaps are made until both image axes are at most twice this size:
 _IDIA_MIN_MIPMAP_SIZE = 128
-# image planes are chunked if both image axes are at least this size:
-_IDIA_CHUNK_SIZE = 512
 
 
 def _frame_cards(wcs_header: fits.Header) -> list[tuple[str, str | float]]:
@@ -287,7 +285,7 @@ def _beam_fits_data(beam: _BaseBeam) -> np.ndarray:
 
 def _idia_attribute(value: bool | int | float | str) -> np.generic:
     """
-    Convert a FITS header value to the value of an attribute in an IDIA file.
+    Convert a FITS header value to the value of an attribute in an IDIA-format file.
 
     The types match those written by ``fits2idia`` and read by CARTA: strings as
     fixed-length (ASCII) bytes, integers as 64-bit integers, floats as 64-bit floats and
@@ -311,12 +309,12 @@ def _idia_attribute(value: bool | int | float | str) -> np.generic:
         return np.int64(value)
     if isinstance(value, (float, np.floating)):
         return np.float64(value)
-    raise TypeError(f"Cannot store FITS header value {value!r} in an IDIA file.")
+    raise TypeError(f"Cannot store FITS header value {value!r} in an IDIA-format file.")
 
 
-def _idia_chunks(shape: tuple[int, ...]) -> tuple[int, ...] | None:
+def _idia_chunks(shape: tuple[int, ...]) -> tuple[int, ...]:
     """
-    Get the chunk shape of an image dataset in an IDIA file.
+    Get the chunk shape of an image dataset in an IDIA-format file: single image planes.
 
     Parameters
     ----------
@@ -325,13 +323,10 @@ def _idia_chunks(shape: tuple[int, ...]) -> tuple[int, ...] | None:
 
     Returns
     -------
-    tuple or None
-        Chunks of single image planes up to :data:`_IDIA_CHUNK_SIZE` square if both
-        image axes are at least that size, otherwise ``None`` (no chunking).
+    tuple
+        Chunks of single image planes (so that a channel map is read in one chunk).
     """
-    if shape[-2] >= _IDIA_CHUNK_SIZE and shape[-1] >= _IDIA_CHUNK_SIZE:
-        return (1,) * (len(shape) - 2) + (_IDIA_CHUNK_SIZE, _IDIA_CHUNK_SIZE)
-    return None
+    return (1,) * (len(shape) - 2) + tuple(shape[-2:])
 
 
 def _idia_planes(data: np.ndarray) -> Iterator[tuple[tuple[int, ...], np.ndarray]]:
@@ -360,7 +355,7 @@ def _write_idia(
     log: str | None = None,
 ) -> None:
     """
-    Write an image to an IDIA file.
+    Write an image to an IDIA-format file.
 
     The image is the dataset ``0/DATA`` (as float32), with the FITS header cards (except
     ``COMMENT`` cards) as attributes of the group ``0`` in the order of the header, after
@@ -407,16 +402,25 @@ def _write_idia(
     dataset = group.create_dataset(
         "DATA", shape=data.shape, dtype="<f4", chunks=_idia_chunks(data.shape)
     )
-    # write in planes to avoid copying the whole (transposed) array:
+    statistics = _IDIAStatistics(data.shape) if precompute else None
+    mipmaps = _create_idia_mipmaps(group, data.shape) if precompute else []
+    # one pass over the image planes (to avoid copying the whole, transposed, array):
     for index, plane in _idia_planes(data):
         dataset[index] = plane
+        if statistics is not None:
+            statistics.add_plane(index, plane)
+            for (_, mipmap), plane_mipmap in zip(
+                mipmaps, _plane_mipmaps(plane, mipmaps)
+            ):
+                mipmap[index] = plane_mipmap
     if log is not None:
         group.create_dataset("MartiniLog", data=log, dtype=h5py.string_dtype())
-    if precompute:
-        _write_idia_statistics(group, data)
-        _write_idia_mipmaps(group, data)
+    if statistics is not None:
         if data.ndim > 2 and data.shape[-3] > 1:
-            _write_idia_swizzled(group, data)
+            # a second pass, over spectra, for the cube histograms (which need the range
+            # of the whole cube) and the data with reversed axes:
+            _write_idia_swizzled(group, data, statistics)
+        statistics.write(group)
     return
 
 
@@ -485,9 +489,9 @@ def _histogram(values: np.ndarray, vmin: float, vmax: float, nbins: int) -> np.n
     return counts
 
 
-def _write_idia_statistics(group: "h5py.Group", data: np.ndarray) -> None:
+class _IDIAStatistics:
     """
-    Write the statistics of an image to an IDIA file, as ``fits2idia`` does.
+    Accumulate the statistics of an image for an IDIA-format file.
 
     Statistics of the finite values (``MIN``, ``MAX``, ``SUM``, ``SUM_SQ``), the number
     of non-finite values (``NAN_COUNT``) and histograms (``HISTOGRAM``) are written per
@@ -496,72 +500,129 @@ def _write_idia_statistics(group: "h5py.Group", data: np.ndarray) -> None:
 
     Parameters
     ----------
-    group : ~h5py.Group
-        The group ``0`` of the IDIA file.
-
-    data : ~numpy.ndarray
-        The image, with axes as in the dataset ``DATA``.
+    shape : tuple
+        The shape of the image, with axes as in the dataset ``DATA``.
     """
-    plane_shape = data.shape[-2:]
-    lead_shape = data.shape[:-2]  # (stokes, channel), (channel) or ()
-    nbins = int(max(np.sqrt(plane_shape[0] * plane_shape[1]), 2.0))
-    xy = {
-        name: np.zeros(lead_shape, dtype=np.float64)
-        for name in ("MIN", "MAX", "SUM", "SUM_SQ")
-    }
-    xy_nan = np.zeros(lead_shape, dtype=np.int64)
-    xy_hist = np.zeros(lead_shape + (nbins,), dtype=np.int64)
-    for index, plane in _idia_planes(data):
+
+    def __init__(self, shape: tuple[int, ...]) -> None:
+        self.plane_shape = shape[-2:]
+        self.lead_shape = shape[:-2]  # (stokes, channel), (channel) or ()
+        self.nbins = int(max(np.sqrt(self.plane_shape[0] * self.plane_shape[1]), 2.0))
+        self.xy = {
+            name: np.zeros(self.lead_shape, dtype=np.float64)
+            for name in ("MIN", "MAX", "SUM", "SUM_SQ")
+        }
+        self.xy_nan = np.zeros(self.lead_shape, dtype=np.int64)
+        self.xy_hist = np.zeros(self.lead_shape + (self.nbins,), dtype=np.int64)
+        self.cubes = len(shape) > 2 and shape[-3] > 1
+        if self.cubes:
+            self.cube_shape = self.lead_shape[:-1]
+            self.z = {
+                name: np.zeros(self.cube_shape + self.plane_shape, dtype=np.float64)
+                for name in ("MIN", "MAX", "SUM", "SUM_SQ")
+            }
+            self.z["MIN"][...] = np.inf
+            self.z["MAX"][...] = -np.inf
+            self.z_nan = np.zeros(self.cube_shape + self.plane_shape, dtype=np.int64)
+            self.xyz_hist = np.zeros(self.cube_shape + (self.nbins,), dtype=np.int64)
+
+    def add_plane(self, index: tuple[int, ...], plane: np.ndarray) -> None:
+        """
+        Add the statistics of an image plane (and its values per spectrum).
+
+        Parameters
+        ----------
+        index : tuple
+            The index of the plane along the leading axes.
+
+        plane : ~numpy.ndarray
+            The image plane (float32).
+        """
         (
-            xy["MIN"][index],
-            xy["MAX"][index],
-            xy["SUM"][index],
-            xy["SUM_SQ"][index],
-            xy_nan[index],
+            self.xy["MIN"][index],
+            self.xy["MAX"][index],
+            self.xy["SUM"][index],
+            self.xy["SUM_SQ"][index],
+            self.xy_nan[index],
         ) = _plane_statistics(plane)
-        xy_hist[index] = _histogram(plane, xy["MIN"][index], xy["MAX"][index], nbins)
-    _write_statistics_group(group, "XY", xy, xy_nan, xy_hist)
-    if data.ndim < 3 or data.shape[-3] == 1:
-        return
-    # per cube (along the leading Stokes axis, if any):
-    cube_shape = lead_shape[:-1]
-    xyz = {
-        # (fmin/fmax ignore NaN, the result is NaN if all are NaN)
-        "MIN": np.fmin.reduce(xy["MIN"], axis=-1),
-        "MAX": np.fmax.reduce(xy["MAX"], axis=-1),
-        "SUM": xy["SUM"].sum(axis=-1),
-        "SUM_SQ": xy["SUM_SQ"].sum(axis=-1),
-    }
-    xyz_nan = xy_nan.sum(axis=-1)
-    xyz_hist = np.zeros(cube_shape + (nbins,), dtype=np.int64)
-    z = {
-        name: np.zeros(cube_shape + plane_shape, dtype=np.float64)
-        for name in ("MIN", "MAX", "SUM", "SUM_SQ")
-    }
-    z["MIN"][...] = np.inf
-    z["MAX"][...] = -np.inf
-    z_nan = np.zeros(cube_shape + plane_shape, dtype=np.int64)
-    for index, plane in _idia_planes(data):
-        cube_index = index[:-1]
-        xyz_hist[cube_index] += _histogram(
-            plane, xyz["MIN"][cube_index], xyz["MAX"][cube_index], nbins
+        self.xy_hist[index] = _histogram(
+            plane, self.xy["MIN"][index], self.xy["MAX"][index], self.nbins
         )
+        if not self.cubes:
+            return
+        cube_index = index[:-1]
         finite = np.isfinite(plane)
         values = np.where(finite, plane, 0).astype(np.float64)
-        z["MIN"][cube_index] = np.where(
-            finite, np.minimum(z["MIN"][cube_index], values), z["MIN"][cube_index]
+        z_min, z_max = self.z["MIN"][cube_index], self.z["MAX"][cube_index]
+        np.minimum(z_min, values, out=z_min, where=finite)
+        np.maximum(z_max, values, out=z_max, where=finite)
+        self.z["SUM"][cube_index] += values
+        np.square(values, out=values)
+        self.z["SUM_SQ"][cube_index] += values
+        self.z_nan[cube_index] += ~finite
+
+    def cube_range(self, cube_index: tuple[int, ...]) -> tuple[float, float]:
+        """
+        Get the range of the finite values of a cube, once all planes are added.
+
+        Parameters
+        ----------
+        cube_index : tuple
+            The index of the cube (along the Stokes axis, if any).
+
+        Returns
+        -------
+        tuple
+            The minimum and maximum (NaN if there are no finite values).
+        """
+        # (fmin/fmax ignore NaN, the result is NaN if all are NaN)
+        return (
+            np.fmin.reduce(self.xy["MIN"][cube_index]),
+            np.fmax.reduce(self.xy["MAX"][cube_index]),
         )
-        z["MAX"][cube_index] = np.where(
-            finite, np.maximum(z["MAX"][cube_index], values), z["MAX"][cube_index]
+
+    def add_cube_histogram(
+        self, cube_index: tuple[int, ...], block: np.ndarray
+    ) -> None:
+        """
+        Add a block of a cube to the histogram of the cube.
+
+        Parameters
+        ----------
+        cube_index : tuple
+            The index of the cube (along the Stokes axis, if any).
+
+        block : ~numpy.ndarray
+            Values of the cube (float32), in any order.
+        """
+        self.xyz_hist[cube_index] += _histogram(
+            block, *self.cube_range(cube_index), self.nbins
         )
-        z["SUM"][cube_index] += values
-        z["SUM_SQ"][cube_index] += values**2
-        z_nan[cube_index] += ~finite
-    for name in ("MIN", "MAX"):
-        z[name][~np.isfinite(z[name])] = np.nan  # spectra without finite values
-    _write_statistics_group(group, "XYZ", xyz, xyz_nan, xyz_hist)
-    _write_statistics_group(group, "Z", z, z_nan, None)
-    return
+
+    def write(self, group: "h5py.Group") -> None:
+        """
+        Write the statistics.
+
+        Parameters
+        ----------
+        group : ~h5py.Group
+            The group ``0`` of the IDIA-format file.
+        """
+        _write_statistics_group(group, "XY", self.xy, self.xy_nan, self.xy_hist)
+        if not self.cubes:
+            return
+        xyz = {
+            "MIN": np.fmin.reduce(self.xy["MIN"], axis=-1),
+            "MAX": np.fmax.reduce(self.xy["MAX"], axis=-1),
+            "SUM": self.xy["SUM"].sum(axis=-1),
+            "SUM_SQ": self.xy["SUM_SQ"].sum(axis=-1),
+        }
+        for name in ("MIN", "MAX"):
+            self.z[name][~np.isfinite(self.z[name])] = np.nan  # no finite values
+        _write_statistics_group(
+            group, "XYZ", xyz, self.xy_nan.sum(axis=-1), self.xyz_hist
+        )
+        _write_statistics_group(group, "Z", self.z, self.z_nan, None)
 
 
 def _write_statistics_group(
@@ -572,12 +633,12 @@ def _write_statistics_group(
     histogram: np.ndarray | None,
 ) -> None:
     """
-    Write a group of statistics to an IDIA file.
+    Write a group of statistics to an IDIA-format file.
 
     Parameters
     ----------
     group : ~h5py.Group
-        The group ``0`` of the IDIA file.
+        The group ``0`` of the IDIA-format file.
 
     name : str
         The name of the statistics group (``"XY"``, ``"XYZ"`` or ``"Z"``).
@@ -635,65 +696,135 @@ def _idia_mipmap_levels(height: int, width: int) -> list[tuple[int, int, int]]:
             return levels
 
 
-def _write_idia_mipmaps(group: "h5py.Group", data: np.ndarray) -> None:
+def _create_idia_mipmaps(
+    group: "h5py.Group", shape: tuple[int, ...]
+) -> list[tuple[tuple[int, int], "h5py.Dataset"]]:
     """
-    Write the mipmaps of the image planes to an IDIA file, as ``fits2idia`` does.
+    Create the datasets of the mipmaps of the image planes.
 
     Each mipmap ``MipMaps/DATA/DATA_XY_<n>`` holds the means of the finite values in
-    blocks of n by n pixels of each image plane (NaN for blocks without finite values).
+    blocks of n by n pixels of each image plane (NaN for blocks without finite values),
+    see :func:`_plane_mipmaps`.
 
     Parameters
     ----------
     group : ~h5py.Group
-        The group ``0`` of the IDIA file.
+        The group ``0`` of the IDIA-format file.
 
-    data : ~numpy.ndarray
-        The image, with axes as in the dataset ``DATA``.
+    shape : tuple
+        The shape of the image, with axes as in the dataset ``DATA``.
+
+    Returns
+    -------
+    list
+        The shape of the mipmap of a plane and the dataset, for each level (in order of
+        increasing downsampling, by a factor of 2 at each level).
     """
-    height, width = data.shape[-2:]
-    for factor, mip_height, mip_width in _idia_mipmap_levels(height, width):
-        shape = data.shape[:-2] + (mip_height, mip_width)
+    mipmaps = []
+    for factor, mip_height, mip_width in _idia_mipmap_levels(*shape[-2:]):
+        mip_shape = shape[:-2] + (mip_height, mip_width)
         dataset = group.create_dataset(
             f"MipMaps/DATA/DATA_XY_{factor}",
-            shape=shape,
+            shape=mip_shape,
             dtype="<f4",
-            chunks=_idia_chunks(shape),
+            chunks=_idia_chunks(mip_shape),
         )
-        for index, plane in _idia_planes(data):
-            padded = np.full(
-                (mip_height * factor, mip_width * factor), np.nan, dtype=np.float64
-            )
-            padded[:height, :width] = plane
-            blocks = padded.reshape(mip_height, factor, mip_width, factor)
-            finite = np.isfinite(blocks)
-            counts = finite.sum(axis=(1, 3))
-            sums = np.where(finite, blocks, 0.0).sum(axis=(1, 3))
-            with np.errstate(invalid="ignore", divide="ignore"):
-                dataset[index] = np.where(counts > 0, sums / counts, np.nan)
-    return
+        mipmaps.append(((mip_height, mip_width), dataset))
+    return mipmaps
 
 
-def _write_idia_swizzled(group: "h5py.Group", data: np.ndarray) -> None:
+def _plane_mipmaps(
+    plane: np.ndarray, mipmaps: list[tuple[tuple[int, int], "h5py.Dataset"]]
+) -> Iterator[np.ndarray]:
     """
-    Write the image with reversed (spatial and spectral) axes to an IDIA file.
+    Make the mipmaps of an image plane, each from the sums and counts of the previous one.
 
-    As ``fits2idia`` does, the dataset is ``SwizzledData/ZYX`` (or ``ZYXW`` with a
-    Stokes axis), with axes (X, Y, channel) (after the Stokes axis, if any), and the
-    group is also linked as ``PermutedData``.
+    Parameters
+    ----------
+    plane : ~numpy.ndarray
+        The image plane (float32).
+
+    mipmaps : list
+        The shape of the mipmap of a plane and the dataset, for each level (see
+        :func:`_create_idia_mipmaps`).
+
+    Yields
+    ------
+    ~numpy.ndarray
+        The mipmap of each level: the means of the finite values in blocks of pixels
+        (NaN for blocks without finite values).
+    """
+    finite = np.isfinite(plane)
+    sums: np.ndarray = np.where(finite, plane, 0).astype(np.float64)
+    counts: np.ndarray = finite.astype(np.int64)
+    for (mip_height, mip_width), _ in mipmaps:
+        # sums of blocks of 2 by 2 of the previous level:
+        sums = _sum_blocks(sums, mip_height, mip_width)
+        counts = _sum_blocks(counts, mip_height, mip_width)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            yield np.where(counts > 0, sums / counts, np.nan)
+
+
+def _sum_blocks(level: np.ndarray, height: int, width: int) -> np.ndarray:
+    """
+    Sum blocks of 2 by 2 elements of an array (padded with zeros to even sizes).
+
+    Parameters
+    ----------
+    level : ~numpy.ndarray
+        The array (2D).
+
+    height : int
+        The number of blocks along the first axis.
+
+    width : int
+        The number of blocks along the second axis.
+
+    Returns
+    -------
+    ~numpy.ndarray
+        The sums, shape ``(height, width)``.
+    """
+    padded = np.pad(
+        level, ((0, 2 * height - level.shape[0]), (0, 2 * width - level.shape[1]))
+    )
+    return padded.reshape(height, 2, width, 2).sum(axis=(1, 3))
+
+
+def _write_idia_swizzled(
+    group: "h5py.Group", data: np.ndarray, statistics: _IDIAStatistics
+) -> None:
+    """
+    Write the image with reversed (spatial and spectral) axes to an IDIA-format file.
 
     Parameters
     ----------
     group : ~h5py.Group
-        The group ``0`` of the IDIA file.
+        The group ``0`` of the IDIA-format file.
 
     data : ~numpy.ndarray
         The image, with axes (channel, Y, X) or (Stokes, channel, Y, X).
+
+    statistics : _IDIAStatistics
+        The statistics, with all image planes added.
     """
     name = "ZYXW" if data.ndim == 4 else "ZYX"
-    shape = data.shape[:-3] + data.shape[-3:][::-1]
-    dataset = group.create_dataset(f"SwizzledData/{name}", shape=shape, dtype="<f4")
-    for index, plane in _idia_planes(data):
-        # index is (stokes, channel) or (channel,):
-        dataset[index[:-1] + (slice(None), slice(None), index[-1])] = plane.T
+    n_channels, height, width = data.shape[-3:]
+    shape = data.shape[:-3] + (width, height, n_channels)
+    dataset = group.create_dataset(
+        f"SwizzledData/{name}",
+        shape=shape,
+        dtype="<f4",
+        chunks=(1,) * (data.ndim - 3) + (1, 1, n_channels),  # single spectra
+    )
+    block_width = max(1, width // n_channels)  # blocks of about one image plane
+    for cube_index in np.ndindex(data.shape[:-3]):
+        for x0 in range(0, width, block_width):
+            block = np.asarray(
+                data[cube_index + (Ellipsis, slice(x0, x0 + block_width))],
+                dtype=np.float32,
+            )
+            statistics.add_cube_histogram(cube_index, block)
+            dataset[cube_index + (slice(x0, x0 + block_width),)] = block.T
     group["PermutedData"] = group["SwizzledData"]
     return

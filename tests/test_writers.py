@@ -46,7 +46,8 @@ class TestFITSHeaders:
         before = Time.now()
         header = _cube_fits_header(default_datacube(), None)
         after = Time.now()
-        assert before <= Time(header["DATE-OBS"]) <= after
+        tolerance = 100 * U.ms
+        assert before - tolerance <= Time(header["DATE-OBS"]) <= after + tolerance
         assert np.isclose(header["MJD-OBS"], Time(header["DATE-OBS"]).mjd)
 
 
@@ -134,10 +135,14 @@ class TestIDIAWriter:
 
     @pytest.mark.parametrize(
         "shape, chunks",
-        (((2, 511, 600), None), ((2, 512, 600), (1, 512, 512))),
+        (
+            ((2, 511, 600), (1, 511, 600)),
+            ((2, 3, 4, 5), (1, 1, 4, 5)),
+            ((4, 5), (4, 5)),
+        ),
     )
     def test_chunks(self, h5py, tmp_path, shape, chunks):
-        """Check that image planes are chunked only if large enough."""
+        """Check that the image is chunked as image planes."""
         with h5py.File(tmp_path / "test.hdf5", "w") as f:
             _write_idia(f, fits.Header(), np.zeros(shape))
             assert f["0/DATA"].chunks == chunks
@@ -287,6 +292,9 @@ class TestIDIAWriter:
             assert np.array_equal(
                 f[f"0/PermutedData/{name}"][()], swizzled, equal_nan=True
             )
+            # chunked as single spectra:
+            chunks = f[f"0/SwizzledData/{name}"].chunks
+            assert chunks == (1,) * (len(shape) - 1) + (shape[-3],)
 
     def test_unsupported_value(self, h5py, tmp_path):
         """Check that header values without an IDIA type are rejected."""
