@@ -2396,21 +2396,31 @@ class TestGlobalProfile:
             )
         )
 
-    def test_channel_modes(self, single_particle_source):
+    @pytest.mark.parametrize("channel_mode", ("frequency", "velocity"))
+    def test_channel_modes(
+        self, single_particle_source, frequency_channels, mass_percentages, channel_mode
+    ):
         """Check that channels have expected units in both modes (frequency, velocity)."""
         source = single_particle_source()
-        channel_width = 10 * U.km * U.s**-1
+        spectral_centre, channel_width = source.vsys, 10 * U.km * U.s**-1
+        if channel_mode == "frequency":
+            spectral_centre, channel_width = frequency_channels(
+                spectral_centre, channel_width
+            )
         m = GlobalProfile(
             source=source,
             spectral_model=GaussianSpectrum(sigma="thermal"),
             n_channels=32,
             channel_width=channel_width,
-            spectral_centre=source.vsys,
+            spectral_centre=spectral_centre,
         )
         expected_units = channel_width.unit
         # these will raise if there's a problem:
         m.channel_edges.to(expected_units)
         m.channel_mids.to(expected_units)
+        # the summary (not quiet) gives the mass in the spectrum in either mode:
+        m.insert_source_in_spectrum()
+        assert mass_percentages(m) == {"before": 100, "after": 100}
 
     def test_frequency_and_velocity_channels(self, gp):
         """Check that channels are available in both frequency and velocity units."""

@@ -54,6 +54,7 @@ from martini._recording import (
     _recorded_call,
     _suppress_recording,
 )
+from martini._unit_conversion import _spectrum_HI_mass
 from martini._writers import (
     _cube_fits_header,
     _beam_fits_header,
@@ -1412,18 +1413,10 @@ class _BaseMartini(_Recorded):
         inserted_flux_density = (np.sum(cube_no_pad) * self._datacube.px_size**2).to(
             U.Jy
         )
-        inserted_mass = (
-            2.36e5
-            * U.Msun
-            * self.source.distance.to_value(U.Mpc) ** 2
-            * np.sum(
-                (cube_no_pad.sum((0, 1)) * self._datacube.px_size**2)
-                .squeeze()
-                .to_value(U.Jy)
-                * np.abs(
-                    np.diff(self._datacube.velocity_channel_edges.to_value(U.km / U.s))
-                )
-            )
+        inserted_mass = _spectrum_HI_mass(
+            (cube_no_pad.sum((0, 1)) * self._datacube.px_size**2).squeeze().to(U.Jy),
+            self._datacube.velocity_channel_edges,
+            self.source.distance,
         )
         positive_pixels = self._datacube._array[self._datacube._array > 0]
         self._logger.message(
@@ -2555,12 +2548,10 @@ class GlobalProfile(_BaseMartini):
         if not quiet:
             # Need a slightly different calculation for a completely unresolved source.
             inserted_flux_density = self.spectrum.sum()
-            inserted_mass = (
-                2.36e5
-                * U.Msun
-                * self.source.distance.to_value(U.Mpc) ** 2
-                * inserted_flux_density.to_value(U.Jy)
-                * self._datacube.channel_width.to_value(U.km / U.s)
+            inserted_mass = _spectrum_HI_mass(
+                self.spectrum,
+                self._datacube.velocity_channel_edges,
+                self.source.distance,
             )
             self._logger.message(
                 f"Flux density in spectrum: {inserted_flux_density:.2e}",
