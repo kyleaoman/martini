@@ -180,12 +180,13 @@ def _plan_segments(mem_estimate: np.ndarray, allowance: float) -> list[slice]:
     """
     if allowance < 0 or np.any(mem_estimate > allowance):
         raise ValueError("Memory allowance insufficient for a single particle.")
+    cumulative = np.cumsum(mem_estimate)
     segments = []
     segment_start = 0
     while segment_start < len(mem_estimate):
-        cumsum = np.cumsum(mem_estimate[segment_start:])
-        segment_length = np.searchsorted(cumsum, allowance, side="right")
-        segment_end = segment_start + int(segment_length)
+        used = cumulative[segment_start - 1] if segment_start > 0 else 0.0
+        segment_end = int(np.searchsorted(cumulative, used + allowance, side="right"))
+        segment_end = max(segment_end, segment_start + 1)
         segments.append(slice(segment_start, segment_end))
         segment_start = segment_end
     return segments
