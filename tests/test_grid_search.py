@@ -204,11 +204,17 @@ class TestUniformGridSearch:
         )
         assert np.unique(gs.intersections).size == n
 
-    def test_empty_input_safe(self) -> None:
-        """Check that we get empty results for empty input."""
-        coords = np.empty((0, 2))
-        radii = np.empty((0,))
-        gs = find_grid_intersections((128, 128), coords, radii)
+    @pytest.mark.parametrize(
+        ("grid_shape", "n_coords"), (((128, 128), 0), ((0, 5), 1), ((5, 0), 1))
+    )
+    def test_empty_input_safe(self, grid_shape: tuple[int, int], n_coords: int) -> None:
+        """Check that we get empty results for no coordinates or an empty grid."""
+        coords = np.ones((n_coords, 2))
+        radii = np.full(n_coords, 2.0)
+        gs = find_grid_intersections(grid_shape, coords, radii)
+        assert np.array_equal(
+            count_grid_intersections(grid_shape, coords, radii), np.zeros(n_coords)
+        )
         assert gs.intersections.shape == (0,)
         assert gs.distances.shape == (0, 2)
         assert gs.cell_indices.shape == (0,)

@@ -1341,7 +1341,9 @@ def _balanced_blocks(weights: np.ndarray, n_blocks: int) -> np.ndarray:
     cumulative = np.cumsum(weights)
     total = cumulative[-1] if cumulative.size > 0 else 0
     targets = np.linspace(0, total, n_blocks + 1)[1:-1]
-    inner = np.searchsorted(cumulative, targets, side="left") + 1
+    inner = np.minimum(
+        np.searchsorted(cumulative, targets, side="left") + 1, weights.size
+    )
     return np.unique(np.concatenate(([0], inner, [weights.size]))).astype(np.int64)
 
 
