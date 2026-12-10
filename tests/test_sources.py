@@ -2620,17 +2620,29 @@ class TestCombinedSource:
     @pytest.mark.parametrize("prop", ("distance", "vsys"))
     def test_scalar_properties(self, combined_source, prop):
         """Check that distance and vsys are the mass-weighted mean of those of sources."""
-        masses = U.Quantity([source.mHI_g.sum() for source in combined_source.sources])
-        assert np.isclose(
-            getattr(combined_source, prop),
-            np.sum(
-                U.Quantity(
-                    [getattr(source, prop) for source in combined_source.sources]
-                )
-                * masses
-            )
-            / masses.sum(),
-        )
+
+        def expected():
+            """
+            Get the mass-weighted mean of the property of the sources.
+
+            Returns
+            -------
+            ~astropy.units.Quantity
+                The mean.
+            """
+            masses = U.Quantity([s.mHI_g.sum() for s in combined_source.sources])
+            values = U.Quantity([getattr(s, prop) for s in combined_source.sources])
+            return np.sum(values * masses) / masses.sum()
+
+        before = getattr(combined_source, prop)
+        assert np.isclose(before, expected())
+        # follows changes of the masses (made through the combined source):
+        n1 = combined_source.sources[0].npart
+        scale = np.ones(combined_source.npart)
+        scale[:n1] = 10
+        combined_source.m_g = combined_source.m_g * scale
+        assert np.isclose(getattr(combined_source, prop), expected())
+        assert not np.isclose(getattr(combined_source, prop), before)
 
 
 class _Owner:

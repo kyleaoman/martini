@@ -184,10 +184,6 @@ class CombinedSource(SPHSource):
         "mask) before creating the CombinedSource."
     )
 
-    _distance: U.Quantity[U.Mpc] | None
-    _ra: U.Quantity[U.deg] | None
-    _dec: U.Quantity[U.deg] | None
-    _vsys: U.Quantity[U.km / U.s] | None
     _coordinate_frame: BaseRADecFrame
     _has_storage: bool
     _particle_index: np.ndarray | None
@@ -197,10 +193,6 @@ class CombinedSource(SPHSource):
         self._owner = None
         self._n_active = None
         self._has_storage = False
-        self._distance = None
-        self._ra = None
-        self._dec = None
-        self._vsys = None
         for name in self._base_fields + self._derived_fields:
             setattr(self, name, None)
         for source in sources:
@@ -497,12 +489,10 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of length. The HI
             mass-weighted mean distance of the combined sources.
         """
-        if self._distance is None:
-            self._distance = np.average(
-                U.Quantity([source.distance for source in self.sources]),
-                weights=self._source_weights(),
-            )
-        return self._distance
+        return np.average(
+            U.Quantity([source.distance for source in self.sources]),
+            weights=self._source_weights(),
+        )
 
     @property
     @U.quantity_input
@@ -522,12 +512,10 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of speed. The HI
             mass-weighted mean systemic velocity of the combined sources.
         """
-        if self._vsys is None:
-            self._vsys = np.average(
-                U.Quantity([source.vsys for source in self.sources]),
-                weights=self._source_weights(),
-            )
-        return self._vsys
+        return np.average(
+            U.Quantity([source.vsys for source in self.sources]),
+            weights=self._source_weights(),
+        )
 
     @property
     def coordinate_frame(self) -> BaseRADecFrame:
@@ -583,12 +571,18 @@ class CombinedSource(SPHSource):
             "set their positions instead."
         )
 
-    def _init_sky_position(self) -> None:
+    def _sky_position(self) -> tuple[U.Quantity[U.deg], U.Quantity[U.deg]]:
         """
         Estimate the sky position of the combined sources.
 
         The position is the direction of the HI mass-weighted mean of the unit vectors
         pointing to each of the combined sources. Handles wrapping RA.
+
+        Returns
+        -------
+        tuple
+            The right ascension and declination (:class:`~astropy.units.Quantity`, with
+            dimensions of angle).
         """
         unit_vectors = np.array(
             [
@@ -601,8 +595,10 @@ class CombinedSource(SPHSource):
         mean_direction = CartesianRepresentation(
             np.average(unit_vectors, axis=0, weights=self._source_weights())
         ).represent_as(UnitSphericalRepresentation)
-        self._ra = U.Quantity(mean_direction.lon, U.deg)
-        self._dec = U.Quantity(mean_direction.lat, U.deg)
+        return (
+            U.Quantity(mean_direction.lon, U.deg),
+            U.Quantity(mean_direction.lat, U.deg),
+        )
 
     @property
     @U.quantity_input
@@ -621,9 +617,7 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of angle. The right
             ascension of the HI mass-weighted mean direction to the combined sources.
         """
-        if self._ra is None:
-            self._init_sky_position()
-        return self._ra
+        return self._sky_position()[0]
 
     @property
     @U.quantity_input
@@ -642,9 +636,7 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of angle. The declination of
             the HI mass-weighted mean direction to the combined sources.
         """
-        if self._dec is None:
-            self._init_sky_position()
-        return self._dec
+        return self._sky_position()[1]
 
     def preview(
         self,
