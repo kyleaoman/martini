@@ -1238,7 +1238,7 @@ if NUMBA_AVAILABLE:
         for i in prange(M):
             v = vmids[i, 0]
             for j in range(N):
-                t1 = 1.0 if (v - a[0, j]) >= 0.0 else 0.0
+                t1 = 1.0 if (v - a[0, j]) > 0.0 else 0.0
                 t2 = 1.0 if (b[0, j] - v) >= 0.0 else 0.0
                 spectra[i, j] = t1 * t2
         return spectra
@@ -1296,7 +1296,7 @@ if NUMBA_AVAILABLE:
             row_lower = lower[first[i] : first[i] + n]
             row_upper = upper[first[i] : first[i] + n]
             for k in range(n):
-                t1 = 1.0 if (v - row_lower[k]) >= 0.0 else 0.0
+                t1 = 1.0 if (v - row_lower[k]) > 0.0 else 0.0
                 t2 = 1.0 if (row_upper[k] - v) >= 0.0 else 0.0
                 row[k] = t1 * t2
         return spectra
@@ -1307,7 +1307,7 @@ class DiracDeltaSpectrum(_BaseSpectrum):
     Class implemeting a Dirac-delta model for the spectrum of the HI line.
 
     The line is modelled as a Dirac-delta function, centered at the particle
-    velocity.
+    velocity. Each channel includes its upper (but not its lower) edge in velocity.
 
     Parameters
     ----------
@@ -1330,7 +1330,7 @@ class DiracDeltaSpectrum(_BaseSpectrum):
         Get the (zero-width) interval at the line centres.
 
         The spectrum of each particle is then evaluated in the channel containing its
-        velocity only (or the two channels sharing an edge at its velocity).
+        velocity only.
 
         Parameters
         ----------
@@ -1470,7 +1470,7 @@ class DiracDeltaSpectrum(_BaseSpectrum):
 
         @U.quantity_input
         def term_in_place(
-            x1: U.Quantity[U.km / U.s], x2: U.Quantity[U.km / U.s]
+            x1: U.Quantity[U.km / U.s], x2: U.Quantity[U.km / U.s], at_zero: float
         ) -> U.dimensionless_unscaled:
             """
             Evaluate partial expression for spectrum, working in-place in memory.
@@ -1483,18 +1483,21 @@ class DiracDeltaSpectrum(_BaseSpectrum):
             x2 : ~astropy.units.Quantity
                 :class:`~astropy.units.Quantity`, with dimensions of velocity.
 
+            at_zero : float
+                The value where ``x1 == x2``.
+
             Returns
             -------
             ~astropy.units.Quantity
                 :class:`~astropy.units.Quantity` (dimensionless).
             """
             term = x1 - x2  # individually small, broadcast 2D array here
-            np.heaviside(term, 1.0, out=term)
+            np.heaviside(term, at_zero, out=term)
             term <<= U.dimensionless_unscaled
             return term
 
-        spectrum = term_in_place(vmids, a)
-        np.multiply(spectrum, term_in_place(b, vmids), out=spectrum)
+        spectrum = term_in_place(vmids, a, 0.0)
+        np.multiply(spectrum, term_in_place(b, vmids, 1.0), out=spectrum)
         return spectrum
 
     @U.quantity_input

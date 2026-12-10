@@ -447,9 +447,16 @@ class TestChannelIntervals:
             assert dense[~in_interval].max() < 0.5 * (1 - erf(truncate / np.sqrt(2)))
             assert not in_interval.all()
         if isinstance(spectral_model, DiracDeltaSpectrum):
-            # one channel, two on channel edges (none outside the band):
-            assert np.array_equal(spectra.length, dense.astype(bool).sum(axis=1))
+            # the channel interval is one channel, two for a line on a channel edge:
             assert spectra.length.max() == 2
+            # but a line is in one channel only, including its upper edge in velocity
+            # (channel j spans edges[j + 1], excluded, to edges[j], included), so none
+            # for a line on the lower edge of the band:
+            in_band = (vmids[:, 0] > edges[-1]) & (vmids[:, 0] <= edges[0])
+            assert np.array_equal(dense.sum(axis=1), in_band.astype(float))
+            assert dense[0, 0] == 1  # on edges[0], the upper edge of the band
+            assert dense[1, 10] == 1 and dense[1, 9] == 0  # on edges[10]
+            assert not dense[2].any()  # on edges[50], the lower edge of the band
 
     @pytest.mark.parametrize("truncate", (0, -1.0))
     def test_truncate_validation(self, truncate):
