@@ -237,6 +237,15 @@ class TestBaseBeam:
         reference.init_kernel(d)
         assert b.bmaj == reference.bmaj
         assert U.allclose(b.kernel, reference.kernel)
+        assert U.isclose(b.area, reference.area)
+
+    def test_area_follows_axes(self):
+        """Check that the beam area follows changes of the major and minor axes."""
+        beam = GaussianBeam(bmaj=20 * U.arcsec, bmin=10 * U.arcsec)
+        assert U.isclose(beam.area, np.pi * 20 * 10 * U.arcsec**2 / 4 / np.log(2))
+        beam.bmaj = 40 * U.arcsec
+        beam.bmin = 30 * U.arcsec
+        assert U.isclose(beam.area, np.pi * 40 * 30 * U.arcsec**2 / 4 / np.log(2))
 
 
 class _Owner:
@@ -252,7 +261,6 @@ class TestBeamLocking:
             ("bmaj", 10 * U.arcsec),
             ("bmin", 10 * U.arcsec),
             ("bpa", 10 * U.deg),
-            ("area", 10 * U.arcsec**2),
             ("truncate", 2.0),
         ),
     )
@@ -267,7 +275,7 @@ class TestBeamLocking:
         setattr(beam, name, value)  # allowed once released
         assert getattr(beam, name) == value
 
-    @pytest.mark.parametrize("name", ("kernel", "px_size", "vel", "ra", "dec"))
+    @pytest.mark.parametrize("name", ("kernel", "px_size", "vel", "ra", "dec", "area"))
     def test_derived_read_only(self, name):
         """Check that the values derived for a data cube cannot be set."""
         with pytest.raises(AttributeError):

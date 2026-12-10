@@ -61,12 +61,11 @@ class _BaseBeam(_Recorded, _Lockable):
 
     __metaclass__ = ABCMeta
     _lock_message_name = "beam"
-    _protected_attributes = frozenset(("bmaj", "bmin", "bpa", "area", "truncate"))
+    _protected_attributes = frozenset(("bmaj", "bmin", "bpa", "truncate"))
 
     _bmaj: U.Quantity[U.arcsec]
     _bmin: U.Quantity[U.arcsec]
     _bpa: U.Quantity[U.deg]
-    area: U.Quantity[U.arcsec**2]
     _px_size: U.Quantity[U.arcsec] | None = None
     _kernel: U.Quantity[U.dimensionless_unscaled] | None = None
     _vel: U.Quantity[U.km / U.s] | None = None
@@ -88,13 +87,23 @@ class _BaseBeam(_Recorded, _Lockable):
         self.bmaj = bmaj
         self.bmin = bmin if bmin is not None else bmaj
         self.bpa = bpa
-
-        # since bmaj, bmin are FWHM, need to include conversion to
-        # gaussian-equivalent width (2sqrt(2log2)sigma = FWHM), and then
-        # A = 2pi * sigma_maj * sigma_min = pi * b_maj * b_min / 4 / log2
-        self.area = (np.pi * self.bmaj * self.bmin) / 4 / np.log(2)
-
         return
+
+    @property
+    def area(self) -> U.Quantity[U.arcsec**2]:
+        r"""
+        Beam area (of the Gaussian with the same FWHM along the major and minor axes).
+
+        Since bmaj, bmin are FWHM, need to include conversion to Gaussian-equivalent
+        width (:math:`2 \sqrt{2 \ln 2} \sigma = {\rm FWHM}`), and then the area is
+        :math:`A=2\pi\sigma_{\rm maj}\sigma_{\rm min}=\pi b_{\rm maj}b_{\rm min}/(4\ln 2)`
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of solid angle.
+        """
+        return (np.pi * self.bmaj * self.bmin) / 4 / np.log(2)
 
     @property
     def bmaj(self) -> U.Quantity[U.arcsec]:
