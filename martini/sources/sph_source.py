@@ -149,7 +149,7 @@ def _datacube_coordinates(
     """
     skycoords_df_frame = skycoords.transform_to(datacube.coordinate_frame)
     spectralcoords_df_specsys = spectralcoords.with_observer_stationary_relative_to(
-        datacube.specsys
+        datacube._specsys_frame
     )
     specsys_velocities = spectralcoords_df_specsys.to_value(U.km / U.s) * (U.km / U.s)
     # pixels indexed from 0 (not like in FITS!) for better use with numpy

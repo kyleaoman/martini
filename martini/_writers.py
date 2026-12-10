@@ -42,6 +42,27 @@ _IDIA_MIN_MIPMAP_SIZE = 128
 _IDIA_CHUNK_SIZE = 512
 
 
+def _frame_cards(wcs_header: fits.Header) -> list[tuple[str, str | float]]:
+    """
+    Get the FITS header cards of the celestial reference frame of a WCS.
+
+    Parameters
+    ----------
+    wcs_header : ~astropy.io.fits.Header
+        The header of the World Coordinate System (WCS) of the data cube.
+
+    Returns
+    -------
+    list
+        The ``RADESYS`` card (e.g. ``"ICRS"``, ``"FK5"``) and, for frames with an
+        equinox (e.g. FK4 and FK5), the ``EQUINOX`` card.
+    """
+    cards: list[tuple[str, str | float]] = [("RADESYS", wcs_header["RADESYS"])]
+    if "EQUINOX" in wcs_header:
+        cards.append(("EQUINOX", wcs_header["EQUINOX"]))
+    return cards
+
+
 def _cube_fits_header(
     datacube: DataCube, beam: _BaseBeam | None, obj_name: str = "MOCK"
 ) -> fits.Header:
@@ -86,7 +107,7 @@ def _cube_fits_header(
         for key in ("CDELT", "CRPIX", "CRVAL", "CTYPE"):
             header.append((f"{key}4", wcs_header[f"{key}4"]))
         header.append(("CUNIT4", "PAR"))
-    header.append(("EPOCH", 2000))
+    header.extend(_frame_cards(wcs_header))
     header.append(("INSTRUME", "MARTINI", martini_version))
     header.append(("BSCALE", 1.0))
     header.append(("BZERO", 0.0))
@@ -103,8 +124,9 @@ def _cube_fits_header(
         header.append(("BPA", beam.bpa.to_value(U.deg)))
     header.append(("OBSERVER", "K. Oman"))
     header.append(("BUNIT", datacube_array_units.to_string("fits")))
-    header.append(("DATE-OBS", Time.now().to_value("fits")))
-    header.append(("MJD-OBS", Time.now().to_value("mjd")))
+    obstime = datacube.obstime if isinstance(datacube.obstime, Time) else Time.now()
+    header.append(("DATE-OBS", obstime.to_value("fits")))
+    header.append(("MJD-OBS", obstime.mjd))
     if beam is not None:
         header.append(("BMAJ", beam.bmaj.to_value(U.deg)))
         header.append(("BMIN", beam.bmin.to_value(U.deg)))
@@ -216,7 +238,7 @@ def _beam_fits_header(datacube: DataCube, beam: _BaseBeam) -> fits.Header:
     header.append(("BMIN", beam.bmin.to_value(U.deg)))
     header.append(("BPA", beam.bpa.to_value(U.deg)))
     header.append(("BTYPE", "beam    "))
-    header.append(("EPOCH", 2000))
+    header.extend(_frame_cards(wcs_header))
     header.append(("OBSERVER", "K. Oman"))
     # long names break fits format
     header.append(("OBJECT", "MOCKBEAM"))

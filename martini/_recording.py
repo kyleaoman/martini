@@ -29,6 +29,7 @@ from typing import Any, ParamSpec, TypeVar
 import numpy as np
 import astropy.units as U
 from astropy.coordinates import SkyCoord
+from astropy.time import Time
 from scipy.spatial.transform import Rotation
 
 P = ParamSpec("P")
@@ -188,6 +189,8 @@ def _format_value(value: object, indent: str = "") -> str:
             return _format_array(value, "", "ndarray")
         case Rotation():
             return f"Rotation.from_matrix({value.as_matrix().tolist()!r})"
+        case Time() if value.isscalar:
+            return f'Time("{value.isot}", scale="{value.scale}")'
         case _ if dataclasses.is_dataclass(value):  # an instance (types matched above)
             items = ", ".join(
                 f"{field.name}={_format_value(getattr(value, field.name), indent)}"

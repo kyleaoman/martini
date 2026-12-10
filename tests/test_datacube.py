@@ -2,9 +2,12 @@
 
 import pytest
 import os
+import warnings
 import numpy as np
+from astropy.time import Time
 from astropy import wcs
 from astropy.coordinates import (
+    frame_transform_graph,
     FK4,
     FK5,
     GCRS,
@@ -30,6 +33,7 @@ _INIT_OPTIONS = dict(
     stokes_axis=True,
     position=SkyCoord(0 * U.deg, 0 * U.deg, frame=FK5(equinox="J1975")),
     specsys="galactocentric",
+    obstime=Time("2026-03-20T00:00:00", scale="tt"),
     cube_dtype=np.float32,
 )
 
@@ -48,6 +52,10 @@ def _check_init_options_match(dc, other):
     """
     assert other.stokes_axis == dc.stokes_axis
     assert other.specsys == dc.specsys
+    if isinstance(dc.obstime, Time):
+        assert other.obstime == dc.obstime and other.obstime.scale == dc.obstime.scale
+    else:
+        assert other.obstime == dc.obstime == "now"
     assert type(other.coordinate_frame) is type(dc.coordinate_frame)
     assert other.coordinate_frame.is_equivalent_frame(dc.coordinate_frame)
     assert other.cube_dtype == dc.cube_dtype
@@ -683,6 +691,105 @@ class TestDataCubePosition:
                 setattr(dc, attr, value)
 
 
+class TestDataCubeObstime:
+    """Test the time of observation of a data cube."""
+
+    _SIZE = dict(
+        n_px_ra=4,
+        n_px_dec=4,
+        n_channels=4,
+        px_size=10 * U.arcsec,
+        channel_width=4 * U.km / U.s,
+    )
+
+    @pytest.mark.parametrize("specsys", ("icrs", "lsrk"))
+    def test_default(self, specsys):
+        """Check the default (time of writing), without warning for these frames."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            dc = DataCube(**self._SIZE, specsys=specsys)
+        assert dc.obstime == "now"
+        assert dc._specsys_frame == specsys
+
+    @pytest.mark.parametrize(
+        "obstime",
+        ("2026-03-20T00:00:00", Time("2026-03-20T00:00:00"), Time(61119, format="mjd")),
+    )
+    def test_set(self, obstime):
+        """Check that a time of observation is kept as a Time."""
+        dc = DataCube(**self._SIZE, obstime=obstime)
+        assert isinstance(dc.obstime, Time)
+        assert dc.obstime == Time(obstime)
+        assert "obstime=" in str(dc)
+
+    def test_invalid(self):
+        """Check that an invalid time of observation is rejected."""
+        with pytest.raises(ValueError):
+            DataCube(**self._SIZE, obstime="not a time")
+
+    def test_time_dependent_specsys_warns(self):
+        """Check the warning for a time-dependent specsys without a set time."""
+        with pytest.warns(UserWarning, match="specsys='gcrs' depend on the time"):
+            dc = DataCube(**self._SIZE, specsys="gcrs")
+        assert dc._specsys_frame == "gcrs"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            dc = DataCube(**self._SIZE, specsys="gcrs", obstime="2026-03-20")
+        assert dc._specsys_frame.obstime == Time("2026-03-20")
+
+    def test_from_wcs(self, dc_zeros_basic):
+        """Check that the time of observation is taken from a WCS that has one."""
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        assert DataCube.from_wcs(input_wcs).obstime == "now"
+        input_wcs.wcs.dateobs = "2026-03-20T00:00:00"
+        assert DataCube.from_wcs(input_wcs).obstime == Time("2026-03-20T00:00:00")
+        input_wcs.wcs.dateobs = ""
+        input_wcs.wcs.mjdobs = 61119.0
+        assert DataCube.from_wcs(input_wcs).obstime == Time(61119.0, format="mjd")
+
+    @pytest.mark.parametrize("specsys", ("gcrs", "lsrk"))
+    def test_specsys_velocities(self, single_particle_source, specsys):
+        """Check that velocities in a time-dependent specsys use the set time."""
+        source = single_particle_source(
+            position=SkyCoord(
+                10 * U.deg,
+                20 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=0 * U.km / U.s,
+            )
+        )
+        source._init_skycoords()
+        velocities = {}
+        for obstime in ("now", "2026-03-20", "2026-09-20"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)  # gcrs with "now"
+                dc = DataCube(
+                    **self._SIZE,
+                    spectral_centre=source.vsys,
+                    specsys=specsys,
+                    obstime=obstime,
+                )
+            source._init_pixcoords(dc)
+            velocities[obstime] = source.specsys_velocities[0]
+            frame = (
+                frame_transform_graph.lookup_name(specsys)(obstime=Time(obstime))
+                if specsys == "gcrs" and obstime != "now"
+                else specsys  # by name: J2000 for gcrs, no time for lsrk
+            )
+            expected = source.spectralcoords.with_observer_stationary_relative_to(
+                frame
+            ).to(U.km / U.s)
+            assert U.isclose(velocities[obstime], expected[0])
+        if specsys == "gcrs":
+            # the velocity of the Earth changes the velocities by tens of km/s:
+            assert np.abs(velocities["2026-03-20"] - velocities["2026-09-20"]) > (
+                10 * U.km / U.s
+            )
+        else:
+            assert U.isclose(velocities["now"], velocities["2026-03-20"])
+            assert U.isclose(velocities["now"], velocities["2026-09-20"])
+
+
 class TestDataCubeFromWCS:
     """Test constructing a data cube from an existing WCS instance."""
 
@@ -883,6 +990,7 @@ class TestDataCubeLocking:
             ("position", SkyCoord(1 * U.deg, 1 * U.deg)),
             ("stokes_axis", True),
             ("specsys", "galactocentric"),
+            ("obstime", "2026-01-01T00:00:00"),
             ("cube_dtype", np.float32),
         ),
     )

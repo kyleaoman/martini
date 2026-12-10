@@ -8,9 +8,16 @@ import numpy as np
 import astropy.units as U
 from astropy import wcs
 from astropy.wcs.wcs import WCS
-from astropy.coordinates import BaseRADecFrame, ICRS, SkyCoord, SpectralCoord
+from astropy.coordinates import (
+    BaseCoordinateFrame,
+    BaseRADecFrame,
+    ICRS,
+    SkyCoord,
+    SpectralCoord,
+)
 import warnings
 from astropy.coordinates import frame_transform_graph
+from astropy.time import Time
 from ._util import (
     HIfreq,
     deprecated_args,
@@ -28,6 +35,25 @@ from ._recording import (
 
 
 _supported_specsys = frame_transform_graph.get_names()
+
+
+def _specsys_depends_on_time(specsys: str | None) -> bool:
+    """
+    Check whether a spectral reference frame (``specsys``) depends on time.
+
+    Parameters
+    ----------
+    specsys : str or None
+        The name of the frame (or ``None``).
+
+    Returns
+    -------
+    bool
+        ``True`` if the frame has an ``obstime`` attribute (e.g. ``"gcrs"``).
+    """
+    if specsys is None:
+        return False
+    return "obstime" in frame_transform_graph.lookup_name(specsys).frame_attributes
 
 
 def _validate_specsys(specsys: str) -> str:
@@ -112,6 +138,15 @@ class DataCube(_Recorded, _Lockable):
         ``"icrs"``, ``"hcrs"``, ``"lsrk"``, ``"lsrd"``, ``"lsr"``. For a complete list,
         use :meth:`astropy.coordinates.frame_transform_graph.get_names`.
 
+    obstime : ~astropy.time.Time or str, optional
+        Time of the observation, written as ``DATE-OBS`` and ``MJD-OBS`` in output files
+        and used for spectral reference frames (``specsys``) that depend on time. Any
+        value accepted by :class:`~astropy.time.Time` can be given (e.g.
+        ``"2026-03-20T00:00:00"``). The default, ``"now"``, uses the time that each
+        output file is written, and leaves time-dependent spectral reference frames at
+        the default of :mod:`astropy` (J2000), so that results do not depend on when the
+        mock observation is made.
+
     cube_dtype : type, optional
         Data type of the array storing the data cube, can be used to manage memory usage
         by adjusting precision.
@@ -151,6 +186,7 @@ class DataCube(_Recorded, _Lockable):
             "position",
             "stokes_axis",
             "specsys",
+            "obstime",
             "cube_dtype",
         )
     )
@@ -202,6 +238,7 @@ class DataCube(_Recorded, _Lockable):
         position: SkyCoord | None = None,
         stokes_axis: bool = False,
         specsys: str = "icrs",
+        obstime: Time | str = "now",
         cube_dtype: type = np.float64,
     ) -> None:
         self.stokes_axis = stokes_axis
@@ -209,6 +246,18 @@ class DataCube(_Recorded, _Lockable):
             position = SkyCoord(0.0 * U.deg, 0.0 * U.deg, frame=ICRS())
         self.position = _validate_position(position, wcs=True)
         self.specsys = _validate_specsys(specsys)
+        self.obstime = (
+            "now" if isinstance(obstime, str) and obstime == "now" else Time(obstime)
+        )
+        if not isinstance(self.obstime, Time) and _specsys_depends_on_time(
+            self.specsys
+        ):
+            warnings.warn(
+                f"Velocities in the spectral reference frame specsys='{self.specsys}' "
+                "depend on the time of observation, the default of astropy (J2000) is "
+                "used. Set obstime to choose the time.",
+                UserWarning,
+            )
         self._cube_data = None
         self.cube_dtype = cube_dtype
         self.n_px_ra, self.n_px_dec, self.n_channels = n_px_ra, n_px_dec, n_channels
@@ -296,6 +345,23 @@ class DataCube(_Recorded, _Lockable):
             The frame (without data) of the cube position.
         """
         return self.position.frame.replicate_without_data()
+
+    @property
+    def _specsys_frame(self) -> str | BaseCoordinateFrame:
+        """
+        Spectral reference frame (standard of rest), at the time of observation if set.
+
+        Returns
+        -------
+        str or ~astropy.coordinates.BaseCoordinateFrame
+            The frame, with its ``obstime`` set to the time of observation if the frame
+            depends on time and ``obstime`` is set, otherwise its name (``specsys``).
+        """
+        if not isinstance(self.obstime, Time) or not _specsys_depends_on_time(
+            self.specsys
+        ):
+            return self.specsys
+        return frame_transform_graph.lookup_name(self.specsys)(obstime=self.obstime)
 
     @property
     def datacube_shape(self) -> list[int]:
@@ -515,6 +581,10 @@ class DataCube(_Recorded, _Lockable):
             )
         else:
             init_args["px_size"] = ra_px_size  # == dec_px_size
+        if input_wcs.wcs.dateobs:
+            init_args["obstime"] = Time(input_wcs.wcs.dateobs)
+        elif np.isfinite(input_wcs.wcs.mjdobs):
+            init_args["obstime"] = Time(input_wcs.wcs.mjdobs, format="mjd")
         datacube = cls(**init_args)
         # order celestial, then spectral, then other (stokes):
         datacube_wcs = input_wcs.reorient_celestial_first()
@@ -1003,6 +1073,7 @@ class DataCube(_Recorded, _Lockable):
             position=self.position,
             stokes_axis=self.stokes_axis,
             specsys=self.specsys,
+            obstime=self.obstime,
             cube_dtype=self.cube_dtype,
         )
         copy._pad_ra, copy._pad_dec = self.pad_ra, self.pad_dec
@@ -1082,6 +1153,11 @@ class DataCube(_Recorded, _Lockable):
             f["_array"].attrs["_freq_channel_mode"] = int(self._freq_channel_mode)
             f["_array"].attrs["stokes_axis"] = self.stokes_axis
             f["_array"].attrs["specsys"] = self.specsys
+            if isinstance(self.obstime, Time):
+                f["_array"].attrs["obstime"] = self.obstime.isot
+                f["_array"].attrs["obstime_scale"] = self.obstime.scale
+            else:
+                f["_array"].attrs["obstime"] = self.obstime  # "now"
             f["_array"].attrs["wcs_hdr"] = self.wcs.to_header_string()
         return
 
@@ -1130,6 +1206,9 @@ class DataCube(_Recorded, _Lockable):
             cube_dtype = np.dtype(f["_array"].attrs["cube_dtype"]).type
             # files saved by older versions lack "specsys", fall back to default:
             specsys = str(f["_array"].attrs.get("specsys", "icrs"))
+            obstime = str(f["_array"].attrs["obstime"])
+            if obstime != "now":
+                obstime = Time(obstime, scale=f["_array"].attrs["obstime_scale"])
             saved_wcs = wcs.WCS(f["_array"].attrs["wcs_hdr"])
             D = cls(
                 n_px_ra=n_px_ra,
@@ -1143,6 +1222,7 @@ class DataCube(_Recorded, _Lockable):
                 ),
                 stokes_axis=stokes_axis,
                 specsys=specsys,
+                obstime=obstime,
                 cube_dtype=cube_dtype,
             )
             D.add_pad((f["_array"].attrs["pad_ra"], f["_array"].attrs["pad_dec"]))

@@ -3,7 +3,51 @@
 import pytest
 import numpy as np
 from astropy.io import fits
-from martini._writers import _write_idia, _idia_mipmap_levels
+from astropy import units as U
+from astropy.coordinates import FK4, FK5, ICRS, SkyCoord
+from astropy.time import Time
+from astropy.wcs import WCS
+from astropy.wcs.utils import wcs_to_celestial_frame
+from martini.beams import GaussianBeam
+from martini._writers import (
+    _write_idia,
+    _idia_mipmap_levels,
+    _cube_fits_header,
+    _beam_fits_header,
+)
+
+
+class TestFITSHeaders:
+    """Test the FITS headers of data cubes and beam images."""
+
+    @pytest.mark.parametrize("frame", (ICRS(), FK5(equinox="J1975"), FK4()))
+    def test_frame(self, default_datacube, frame):
+        """Check that the headers keep the celestial frame of the data cube."""
+        datacube = default_datacube(
+            position=SkyCoord(10 * U.deg, 20 * U.deg, frame=frame)
+        )
+        beam = GaussianBeam()
+        beam.init_kernel(datacube)
+        for header in (
+            _cube_fits_header(datacube, beam),
+            _beam_fits_header(datacube, beam),
+        ):
+            assert "EPOCH" not in header
+            assert header["RADESYS"] == type(frame).__name__
+            assert ("EQUINOX" in header) == (not isinstance(frame, ICRS))
+            assert wcs_to_celestial_frame(WCS(header)).is_equivalent_frame(frame)
+
+    def test_obstime(self, default_datacube):
+        """Check that the time of observation (or of writing) is in the cube header."""
+        obstime = Time("2026-03-20T12:00:00")
+        header = _cube_fits_header(default_datacube(obstime=obstime), None)
+        assert Time(header["DATE-OBS"]) == obstime
+        assert header["MJD-OBS"] == obstime.mjd
+        before = Time.now()
+        header = _cube_fits_header(default_datacube(), None)
+        after = Time.now()
+        assert before <= Time(header["DATE-OBS"]) <= after
+        assert np.isclose(header["MJD-OBS"], Time(header["DATE-OBS"]).mjd)
 
 
 class TestIDIAWriter:
