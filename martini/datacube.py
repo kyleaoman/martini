@@ -972,8 +972,8 @@ class DataCube(_Recorded, _Lockable):
         )
         if self._cube_data is not None:
             tmp = self._array
-            self._array = (
-                np.zeros(self.datacube_shape, dtype=self._array.dtype) * tmp.unit
+            self._array = U.Quantity(
+                np.zeros(self.datacube_shape, dtype=tmp.dtype), tmp.unit, copy=False
             )
             xregion = np.s_[pad[0] : -pad[0]] if pad[0] > 0 else slice(None, None, None)
             yregion = np.s_[pad[1] : -pad[1]] if pad[1] > 0 else slice(None, None, None)
