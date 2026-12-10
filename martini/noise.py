@@ -48,14 +48,39 @@ class _BaseNoise(_Recorded, _Lockable):
     __metaclass__ = ABCMeta
     _lock_message_name = "noise model"
     _protected_attributes = frozenset(("seed", "rng", "target_rms"))
-    seed: int
+    _seed: int | None
     rng: Generator
 
     @_recorded_init
-    def __init__(self, seed: int = 0) -> None:
-        self.seed = seed
+    def __init__(self, seed: int | None = 0) -> None:
         self.rng = np.random.default_rng(seed=seed)
+        self.seed = seed
         return
+
+    @property
+    def seed(self) -> int | None:
+        """
+        The seed of the random number generator.
+
+        Returns
+        -------
+        int or None
+            The seed.
+        """
+        return self._seed
+
+    @seed.setter
+    def seed(self, value: int | None) -> None:
+        """
+        Set the seed, and reset the random number generator to the state it gives.
+
+        Parameters
+        ----------
+        value : int or None
+            The seed.
+        """
+        self._seed = value
+        self._reset_rng()
 
     @abstractmethod
     def generate(self, datacube: DataCube, beam: _BaseBeam) -> U.Quantity:

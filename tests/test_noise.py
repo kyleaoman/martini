@@ -288,14 +288,19 @@ class TestNoiseLocking:
             GaussianNoise(seed=3).generate(datacube, beam),
         )
 
-    def test_reset_rng_follows_seed(self, dc_zeros_basic):
-        """Check that resetting the generator uses the current seed, in place."""
+    def test_seed_resets_rng(self, dc_zeros_basic):
+        """Check that a new seed resets the generator at once, in place."""
         datacube, beam = dc_zeros_basic, GaussianBeam()
         noise = GaussianNoise(seed=3)
         rng = noise.rng
+        noise.generate(datacube, beam)  # advance the generator
         noise.seed = 4
-        noise.reset_rng()
         assert noise.rng is rng
+        assert U.allclose(
+            noise.generate(datacube, beam),
+            GaussianNoise(seed=4).generate(datacube, beam),
+        )
+        noise.reset_rng()  # (still the new seed)
         assert U.allclose(
             noise.generate(datacube, beam),
             GaussianNoise(seed=4).generate(datacube, beam),
