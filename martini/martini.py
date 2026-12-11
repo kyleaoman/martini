@@ -115,7 +115,7 @@ def _insert_weighted_spectra_loop(
     stored. Each pixel is visited by one thread only, so the writes are thread safe.
 
     The compiled kernel integrals (``_scalar_kernel_integral`` of the kernel classes in
-    martini.sph_kernels, compiled by ``_compile_scalar_integral``) are passed into the
+    martini.sph_kernels, compiled by ``_compile_scalar``) are passed into the
     compiled loops as numba "first-class functions". This lets each particle use its own
     kernel (for adaptive kernels) without hard-coding the available kernels here.
 

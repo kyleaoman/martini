@@ -13,8 +13,9 @@ from martini.sph_kernels import (
     _WendlandC6Kernel,
     DiracDeltaKernel,
     _AdaptiveKernel,
-    _compile_scalar_integral,
-    _compile_scalar_kernel,
+    _compile_scalar,
+    _SCALAR_INTEGRAL_SIGNATURE,
+    _SCALAR_KERNEL_SIGNATURE,
     WendlandC2Kernel,
     GaussianKernel,
     CubicSplineKernel,
@@ -160,6 +161,13 @@ class TestSPHKernels:
         assert not np.isclose(
             total_kernel_weight(k, kernel.min_valid_size * 0.9), 1.0, rtol=1.0e-2
         )
+        # and that smaller smoothing lengths fail validation, naming the minimum size:
+        sm_lengths = np.array([1.0, 0.9]) * kernel.min_valid_size * U.pix
+        assert np.array_equal(
+            k._validate(sm_lengths, noraise=True, quiet=True), [True, False]
+        )
+        with pytest.raises(RuntimeError, match=f">= {kernel.min_valid_size:f} px"):
+            k._validate(sm_lengths, quiet=True)
 
     @pytest.mark.parametrize("kernel", (DiracDeltaKernel,))
     def test_kernel_validation_maxsize(self, kernel):
@@ -476,7 +484,9 @@ class TestCompiledKernels:
             U.Quantity(np.vstack((dx, dy)), U.pix), h * U.pix
         )
         expected = np.asarray(getattr(expected, "value", expected), dtype=np.float64)
-        integral = _compile_scalar_integral(kernel._scalar_kernel_integral)
+        integral = _compile_scalar(
+            kernel._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE
+        )
         p0, p1 = kernel._numba_params()
         result = np.array(
             [integral(*args, p0, p1) for args in zip(dx, dy, h)], dtype=np.float64
@@ -502,7 +512,9 @@ class TestCompiledKernels:
         for offsets, assigned in cases:
             dx, dy = np.array(offsets).T
             if compiled:
-                integral = _compile_scalar_integral(kernel._scalar_kernel_integral)
+                integral = _compile_scalar(
+                    kernel._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE
+                )
                 weights = np.array(
                     [integral(x, y, 0.1, 0.0, 0.0) for x, y in zip(dx, dy)]
                 )
@@ -518,7 +530,7 @@ class TestCompiledKernels:
         """Check that each kernel integral is compiled once and shared."""
         integrals = GaussianKernel()  # adaptive, uses _GaussianKernel twice
         compiled = [
-            _compile_scalar_integral(K._scalar_kernel_integral)
+            _compile_scalar(K._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE)
             for K in integrals.kernels
         ]
         assert compiled[0] is compiled[2]
@@ -572,7 +584,7 @@ class TestCompiledKernels:
         offsets = r[:, np.newaxis] * direction
         sizes = rng.uniform(0.1, 4, n)
         expected = kernel.eval_kernel(r, h / kernel._rescale)
-        evaluate = _compile_scalar_kernel(kernel._scalar_kernel)
+        evaluate = _compile_scalar(kernel._scalar_kernel, _SCALAR_KERNEL_SIGNATURE)
         p0, p1 = kernel._numba_params()
         result = np.array(
             [evaluate(*d, size, hi, p0, p1) for d, size, hi in zip(offsets, sizes, h)]
@@ -590,7 +602,9 @@ class TestCompiledKernels:
         cell centre to the particle, so a particle on a face or corner shared by several
         cells is assigned to exactly one of them.
         """
-        evaluate = _compile_scalar_kernel(DiracDeltaKernel()._scalar_kernel)
+        evaluate = _compile_scalar(
+            DiracDeltaKernel()._scalar_kernel, _SCALAR_KERNEL_SIGNATURE
+        )
 
         def weights(offsets):
             return np.array([evaluate(*d, size, 0.1, 0.0, 0.0) for d in offsets])
@@ -629,7 +643,10 @@ class TestCompiledKernels:
     def test_spherical_compiled_once(self):
         """Check that each spherical kernel is compiled once and shared."""
         kernels = GaussianKernel()  # adaptive, uses _GaussianKernel twice
-        compiled = [_compile_scalar_kernel(K._scalar_kernel) for K in kernels.kernels]
+        compiled = [
+            _compile_scalar(K._scalar_kernel, _SCALAR_KERNEL_SIGNATURE)
+            for K in kernels.kernels
+        ]
         assert compiled[0] is compiled[2]
         assert compiled[0] is not compiled[1]
 
