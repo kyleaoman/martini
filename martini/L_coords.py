@@ -19,7 +19,7 @@ class L_coords:
 
     Parameters
     ----------
-    incl : ~astropy.units.Quantity`, optional
+    incl : ~astropy.units.Quantity, optional
         The inclination with units of angle, defaults to 0 degrees (face-on).
     az_rot : ~astropy.units.Quantity, optional
         The rotation about the angular momentum axis with units of angle, defaults to 0

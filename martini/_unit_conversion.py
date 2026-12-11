@@ -7,7 +7,7 @@ import astropy.units as U
 _MHI_PER_FLUX = 2.36e5 * U.Msun * U.Mpc**-2 / (U.Jy * U.km * U.s**-1)
 
 
-def MHI_to_Jy_inplace(x: U.Quantity[U.Msun]) -> None:
+def MHI_to_Jy_inplace(x: U.Quantity) -> None:
     """
     Apply the HI mass to flux density conversion, with no memory overhead.
 

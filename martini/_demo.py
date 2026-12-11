@@ -29,7 +29,7 @@ def demo_source(N: int = 500) -> SPHSource:
 
     Returns
     -------
-    ~martini.source.sph_source.SPHSource
+    ~martini.sources.sph_source.SPHSource
         An initialized MARTINI source module containing a toy model of a galaxy.
     """
     np.random.seed(0)

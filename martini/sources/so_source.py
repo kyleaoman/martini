@@ -109,7 +109,7 @@ class SOSource(SPHSource):
         self.rescale_hsm_g = rescale_hsm_g
         if (self._SO_args is not None) and (SO_instance is not None):
             raise ValueError(
-                "martini.source.SOSource: Provide SO_args or SO_instance, not both."
+                "martini.sources.SOSource: Provide SO_args or SO_instance, not both."
             )
         if self._SO_args is None and SO_instance is None:
             raise ValueError(

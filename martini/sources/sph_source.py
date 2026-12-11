@@ -245,11 +245,6 @@ def _place_source_in_sky(
     )
 
 
-_origin = CartesianRepresentation(
-    np.zeros((3, 1)) * U.kpc,
-    differentials={"s": CartesianDifferential(np.zeros((3, 1)) * U.km / U.s)},
-)
-
 # Affine transform matrices have mixed dimensionful and dimensionless elements so need to
 # be processed as raw arrays. We define conventional units for length and velocity type
 # affine transforms to ensure internal consistency.
@@ -481,8 +476,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
                     "martini.sources.SPHSource: incorrect "
                     "coordinate shape (not (3, N) or (N, 3))."
                 )
-        else:
-            coordinate_axis = coordinate_axis
 
         if xyz_g.shape != vxyz_g.shape:
             raise ValueError(
@@ -1241,16 +1234,14 @@ class SPHSource(_Recorded, _ParticleCarrier):
             rotation matrices, Euler angles, quaternions, etc. Refer to the :mod:`scipy`
             documentation for details.
         L_coords : ~martini.L_coords.L_coords, optional
-            First element containing an inclination, second element an
-            azimuthal angle (both :class:`~astropy.units.Quantity` instances with
-            dimensions of angle). The routine will first attempt to identify
-            a preferred plane based on the angular momenta of the central 1/3
-            of particles in the source. This plane will then be rotated to lie
-            in the 'y-z' plane, followed by a rotation by the azimuthal angle
-            about its angular momentum pole (rotation about 'x'), and then
-            inclined (rotation about 'y'). By default the position angle on the
-            sky is 270 degrees, but if a third element is provided it sets the
-            position angle (second rotation about 'x').
+            The angles ``incl``, ``az_rot`` and ``pa`` (see
+            :class:`~martini.L_coords.L_coords`). The routine will first identify a
+            preferred plane based on the angular momenta of the central 1/3 of HI gas.
+            This plane will then be rotated to lie in the plane of the "sky" (``y-z``
+            plane), rotated by ``az_rot`` around the angular momentum vector (rotation
+            around ``x``), then inclined by ``incl`` (rotation around ``y``) and finally
+            rotated on the sky to set the position angle ``pa`` (second rotation around
+            ``x``). Cannot be used at the same time as ``rotation``.
 
         Returns
         -------
@@ -1373,7 +1364,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
         --------
         martini.sources.sph_source.SPHSource.save_current_rotation
         martini.sources.sph_source.SPHSource.save_current_affine_transformations
-        martini.sources.sph_source.SPHSource.load_current_affine_transformations
+        martini.sources.sph_source.SPHSource.load_affine_transformations
         """
         # The rotation part of the _coordinate_affine_transform and the
         # _velocity_affine_transform are identical, just pick one.
@@ -1388,9 +1379,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
         ``coordinates.transform(np.loadtxt(fname))``. If you want to save the full
         coordinate transformation state of a :mod:`martini` source (and optionally re-load
         it later), see
-        :meth:`~martini.source.sph_source.SPHSource.save_current_affine_transformations`
+        :meth:`~martini.sources.sph_source.SPHSource.save_current_affine_transformations`
         and
-        :meth:`~martini.source.sph_source.SPHSource.load_affine_transformations`.
+        :meth:`~martini.sources.sph_source.SPHSource.load_affine_transformations`.
 
         Parameters
         ----------

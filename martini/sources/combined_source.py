@@ -27,7 +27,7 @@ from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from martplotlib.figure import Figure
+    from matplotlib.figure import Figure
     from ..sph_kernels import _BaseSPHKernel
 
 
@@ -771,14 +771,16 @@ class CombinedSource(SPHSource):
             Or, an existing figure can be provided.
 
         lim : ~astropy.units.Quantity, optional
-            :class:`~astropy.units.Quantity`, with dimensions of length.
-            The coordinate axes extent from -lim to lim. If unspecified, the maximum
-            absolute coordinate of particles in the source is used.
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+            The coordinate axes extend from ``-lim`` to ``lim``. If unspecified, it is
+            determined for each of the combined sources as in
+            :meth:`~martini.sources.sph_source.SPHSource.preview`.
 
         vlim : ~astropy.units.Quantity, optional
             :class:`~astropy.units.Quantity`, with dimensions of speed.
             The velocity axes and colour bar extend from ``-vlim`` to ``vlim``. If
-            unspecified, the maximum absolute velocity of particles in the source is used.
+            unspecified, it is determined for each of the combined sources as in
+            :meth:`~martini.sources.sph_source.SPHSource.preview`.
 
         point_scaling : str, optional
             By default points are scaled in size and transparency according to their HI
@@ -831,6 +833,7 @@ class CombinedSource(SPHSource):
                 save=None,
                 particles=selection,
             )
+        assert figure is not None  # placate mypy
         if save is not None:
             plt.savefig(save)
         return figure

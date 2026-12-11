@@ -55,7 +55,7 @@ pass it to the main :class:`~martini.martini.Martini` class, for example:
 
 .. code-block:: python
 
-    from martini.sph_kernels import GaussianSpectrum
+    from martini.spectral_models import GaussianSpectrum
     spectral_model = GaussianSpectrum(sigma="thermal")
     M = Martini(spectral_model=spectral_model, ...)
 

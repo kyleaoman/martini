@@ -297,7 +297,7 @@ def _beam_fits_header(datacube: DataCube, beam: _BaseBeam) -> fits.Header:
     header.append(("EXTEND", "T"))
     header.append(("BSCALE", 1.0))
     header.append(("BZERO", 0.0))
-    # this is 1/arcsec^2, is this right?
+    # the kernel is normalized to sum to 1, so it is dimensionless:
     header.append(("BUNIT", beam_kernel_units.to_string("fits")))
     header.append(("CRPIX1", beam.kernel.shape[0] // 2 + 1))
     for key in ("CDELT1", "CRVAL1", "CTYPE1", "CUNIT1"):

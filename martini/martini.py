@@ -659,18 +659,20 @@ class _BaseMartini(_Recorded):
         # - The datacube itself (product of shape times size of an element).
         # - Particle arrays:
         #   - T_g               (N, 1)
-        #   - mHI_g             (N, 1)
+        #   - m_g               (N, 1)
+        #   - fHI_g             (N, 1)
         #   - hsm_g             (N, 1)
         #   - coordinates_g     (N, 6)
         #   - skycoords         (N, 6)
         #   - spectralcoords    (N, 1)
         #   - pixcoords         (N, 3)
+        #   - los_distance_pixcoords (N, 1)
         #   - specsys_velocities (N, 1)
-        #   Total 20 * N * 8B (64-bit floats)
+        #   Total 22 * N * 8B (64-bit floats)
         self.baseline_mem_estimate = (
             np.prod(self._datacube.datacube_shape)
             * np.dtype(self._datacube.cube_dtype).itemsize
-            + 20 * self.source.npart * 8
+            + 22 * self.source.npart * 8
         ) / 1024**3  # GB
 
         if self.beam is not None:
@@ -1801,7 +1803,7 @@ class Martini(_BaseMartini):
             def f(r):
                 return L - 0.5 * (2 - np.exp(-r) * (np.power(r, 2) + 2 * r + 2))
 
-        r.append(fsolve(f, 1.0)[0])
+            r.append(fsolve(f, 1.0)[0])
         r = np.array(r)
         # exponential disk
         r *= 3 / np.sort(r)[N // 2]
@@ -2752,9 +2754,8 @@ class GlobalProfile(_BaseMartini):
         Returns
         -------
         ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity` with dimentions of frequency or velocity.
-            Width of the channels with units depending on
-            :class:`~martini.martini.GlobalProfile`'s ``channels`` argument.
+            :class:`~astropy.units.Quantity` with dimensions of frequency or velocity.
+            Width of the channels, in the units of the data cube's ``channel_width``.
         """
         return self._datacube.channel_width
 

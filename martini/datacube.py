@@ -402,7 +402,7 @@ class DataCube(_Recorded, _Lockable):
         | U.Quantity[U.Jy * U.beam**-1]
     ):
         """
-        Accress the datacube array itself, allocating it if necessary.
+        Access the datacube array itself, allocating it if necessary.
 
         Returns
         -------

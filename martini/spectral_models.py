@@ -204,7 +204,7 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
     two methods: :meth:`~martini.spectral_models._BaseSpectrum.half_width` and
     :meth:`~martini.spectral_models._BaseSpectrum.spectral_function`.
 
-    :meth:`~martini.spectral_models._Base_spectrum.half_width` should define a
+    :meth:`~martini.spectral_models._BaseSpectrum.half_width` should define a
     characteristic width for the model, measured from the peak to the characteristic
     location. Note that particles whose spectra within +/- 4 half-widths of the peak do
     not intersect the data cube bandpass will be discarded to speed computation (or, if
@@ -897,7 +897,7 @@ class GaussianSpectrum(_BaseSpectrum):
     Class implementing a Gaussian model for the spectrum of the HI line.
 
     The line is modelled as a Gaussian of either fixed width, or of width
-    scaling with the particle temperature as :math:`\\sqrt{k_B T / m_p}`, centered
+    scaling with the particle temperature as :math:`\sqrt{k_B T / m_p}`, centered
     at the particle velocity.
 
     Parameters
@@ -906,7 +906,7 @@ class GaussianSpectrum(_BaseSpectrum):
         :class:`~astropy.units.Quantity`, with dimensions of velocity, or string
         ``"thermal"``.
         Width of the Gaussian modelling the line (constant for all particles),
-        or specify ``"thermal"`` for width equal to :math:`\\sqrt{k_B T / m_p}` where
+        or specify ``"thermal"`` for width equal to :math:`\sqrt{k_B T / m_p}` where
         :math:`k_B` is Boltzmann's constant, :math:`T` is the particle temperature and
         :math:`m_p` is the proton mass (not a mean molecular weight).
 
@@ -1058,7 +1058,8 @@ class GaussianSpectrum(_BaseSpectrum):
         Evaluate a Gaussian integral in a channel.
 
         Requires sigma to be available from
-        :attr:`~martini.spectral_models.GaussianSpectrum.spectral_function_extra_data`.
+        :meth:`~martini.spectral_models.GaussianSpectrum.get_spectral_function_extra_data`
+        (as ``extra_data``).
 
         Parameters
         ----------
