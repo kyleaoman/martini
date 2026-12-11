@@ -189,6 +189,18 @@ class TestBaseBeam:
         peak = np.unravel_index(np.argmax(b.kernel), b.kernel.shape)
         assert peak == (mid_x - 6, mid_y + 3)
 
+    def test_abstract_methods(self):
+        """Check that beams must implement the abstract methods of the base class."""
+
+        class IncompleteBeam(_BaseBeam):
+            """A beam without a kernel size."""
+
+            f_kernel = OffsetBeam.f_kernel
+            init_beam_header = OffsetBeam.init_beam_header
+
+        with pytest.raises(TypeError, match="abstract method"):
+            IncompleteBeam(bmaj=3 * U.arcsec)
+
     def test_non_square_kernel(self):
         """Check that x and y kernel sizes and padding are handled independently."""
 

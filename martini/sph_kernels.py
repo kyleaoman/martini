@@ -338,7 +338,7 @@ def _compile_scalar(function: Callable, signature: str) -> Callable:
     return njit(signature, cache=True)(function)
 
 
-class _BaseSPHKernel(_Recorded, _ParticleCarrier):
+class _BaseSPHKernel(_Recorded, _ParticleCarrier, metaclass=ABCMeta):
     """
     Abstract base class for classes implementing SPH kernels to inherit from.
 
@@ -387,7 +387,6 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
     discarded when the kernel is released.
     """
 
-    __metaclass__ = ABCMeta
     _lock_message_name = "SPH kernel"
     # public attributes that define the kernel or the kernel of each particle:
     _protected_attributes = frozenset(

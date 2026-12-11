@@ -17,7 +17,6 @@ import astropy.units as U
 from astropy.io import fits
 from astropy.coordinates import Angle
 from .__version__ import __version__
-from .__version__ import __version__ as martini_version
 import warnings
 from warnings import warn
 from martini.beams import _BaseBeam
@@ -78,18 +77,50 @@ if TYPE_CHECKING:
     import h5py
     from matplotlib.figure import Figure
 
-try:
-    with open(os.devnull, "w") as _devnull:
-        gc = subprocess.check_output(
-            ["git", "describe", "--always"],
-            stderr=_devnull,
-            cwd=os.path.dirname(os.path.realpath(__file__)),
+
+def _find_git_commit() -> str:
+    """
+    Describe the git commit of the martini source code, if run from a git repository.
+
+    Returns
+    -------
+    str
+        The output of ``git describe --always``, or an empty string.
+    """
+    package_dir = os.path.dirname(os.path.realpath(__file__))
+
+    def git(*args: str) -> str:
+        """
+        Run a git command in the package directory.
+
+        Parameters
+        ----------
+        *args : str
+            The arguments of the git command.
+
+        Returns
+        -------
+        str
+            The output of the command.
+        """
+        return (
+            subprocess.check_output(
+                ["git", *args], stderr=subprocess.DEVNULL, cwd=package_dir
+            )
+            .strip()
+            .decode()
         )
-except (subprocess.CalledProcessError, FileNotFoundError):  # pragma: no cover
-    gc = b""
-_git_commit = gc.strip().decode()
-if _git_commit:
-    martini_version = martini_version + "_commit_" + gc.strip().decode()
+
+    try:
+        toplevel = os.path.realpath(git("rev-parse", "--show-toplevel"))
+        if toplevel != os.path.dirname(package_dir):
+            return ""
+        return git("describe", "--always")
+    except (subprocess.CalledProcessError, FileNotFoundError):  # pragma: no cover
+        return ""
+
+
+_git_commit = _find_git_commit()
 
 
 def _insert_weighted_spectra_loop(

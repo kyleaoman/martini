@@ -10,7 +10,7 @@ from martini._locking import _Lockable
 from martini._recording import _Recorded, _recorded_init, _recorded_call
 
 
-class _BaseNoise(_Recorded, _Lockable):
+class _BaseNoise(_Recorded, _Lockable, metaclass=ABCMeta):
     """
     Abstract base class to inherit for classes implementing a noise model.
 
@@ -45,7 +45,6 @@ class _BaseNoise(_Recorded, _Lockable):
     martini.noise.GaussianNoise
     """
 
-    __metaclass__ = ABCMeta
     _lock_message_name = "noise model"
     _protected_attributes = frozenset(("seed", "rng", "target_rms"))
     _seed: int | None

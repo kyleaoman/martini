@@ -10,7 +10,7 @@ from martini._locking import _Lockable
 from martini._recording import _Recorded, _recorded_init, _recorded_call
 
 
-class _BaseBeam(_Recorded, _Lockable):
+class _BaseBeam(_Recorded, _Lockable, metaclass=ABCMeta):
     """
     Implement a radio telescope beam model.
 
@@ -59,7 +59,6 @@ class _BaseBeam(_Recorded, _Lockable):
     martini.beams.GaussianBeam
     """
 
-    __metaclass__ = ABCMeta
     _lock_message_name = "beam"
     _protected_attributes = frozenset(("bmaj", "bmin", "bpa", "truncate"))
 
