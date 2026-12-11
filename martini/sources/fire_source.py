@@ -121,7 +121,7 @@ class FIRESource(SPHSource):
         assign_hosts: str = "mass",
         convert_float32: bool = False,
         gizmo_io_verbose: bool = False,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:

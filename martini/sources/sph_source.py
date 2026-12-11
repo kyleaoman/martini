@@ -428,7 +428,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
     def __init__(
         self,
         *,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
         h: float = 0.7,
@@ -463,11 +463,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 "for further details."
             )
 
-        if position is None:
-            raise TypeError(
-                f"{self.__class__.__name__} requires a position, e.g. "
-                "position=SkyCoord(ra=0 * U.deg, dec=0 * U.deg, distance=3 * U.Mpc)."
-            )
         position = _validate_position(position, source=True)
 
         if coordinate_axis is None:

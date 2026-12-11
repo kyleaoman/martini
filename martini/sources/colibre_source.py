@@ -82,7 +82,7 @@ class ColibreSource(SWIFTGalaxySource):
         # forward ref inside Union: quantity_input parses a bare string as a unit
         galaxy: Union["SWIFTGalaxy", None],
         *,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:

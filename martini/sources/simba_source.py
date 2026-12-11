@@ -107,7 +107,7 @@ class SimbaSource(SPHSource):
         groupID: int,
         *,
         aperture: U.Quantity[U.kpc] = 50.0 * U.kpc,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:

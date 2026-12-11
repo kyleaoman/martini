@@ -139,7 +139,7 @@ class MagneticumSource(SPHSource):
             "V": U.km / U.s,
             "T": U.K,
         },
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:

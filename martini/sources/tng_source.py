@@ -186,7 +186,7 @@ class TNGSource(SPHSource):
         *,
         api_key: str | None = None,
         cutout_dir: str | None = None,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:

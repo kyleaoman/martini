@@ -124,7 +124,7 @@ class EAGLESource(SPHSource):
         db_user: str,
         db_key: str | None = None,
         subBoxSize: U.Quantity[U.kpc] = 50.0 * U.kpc,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
         print_query: bool = False,

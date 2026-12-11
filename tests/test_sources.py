@@ -1023,7 +1023,7 @@ class TestSourcePosition:
 
     def test_position_required(self, particles_without):
         """Check that a source needs a position."""
-        with pytest.raises(TypeError, match="requires a position"):
+        with pytest.raises(TypeError, match="required.*'position'"):
             SPHSource(**particles_without(_SINGLE_PARTICLE, "position"))
 
     def test_distance_required(self, particles_without):

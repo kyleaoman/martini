@@ -95,7 +95,7 @@ class SOSource(SPHSource):
     def __init__(
         self,
         *,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
         SO_args: dict | None = None,
