@@ -18,7 +18,7 @@ from martini.datacube import DataCube, HIfreq
 from martini._grid_search import FindGridIntersectionsResult
 import martini._util
 import martini.martini
-from martini._util import resolve_ncpu
+from martini._util import numba_thread_count, numba_threads, resolve_ncpu
 from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
 from test_sph_kernels import simple_kernels, recommended_kernels
@@ -2123,6 +2123,12 @@ class TestParallel:
         for bad in (0, -2):
             with pytest.raises(ValueError, match="ncpu must be"):
                 resolve_ncpu(bad)
+        # without numba, thread control does nothing (but checks the count):
+        with numba_threads(3):
+            assert numba_thread_count() == 1
+        with pytest.raises(ValueError, match="ncpu must be"):
+            with numba_threads(0):
+                pass
 
 
 class TestBatched:

@@ -2,13 +2,11 @@
 
 import math
 import numpy as np
-import contextlib
 from collections.abc import Sequence
 from typing import NamedTuple, Self, TYPE_CHECKING
-from martini._util import NUMBA_AVAILABLE, numba_threads
+from martini._util import NUMBA_AVAILABLE, numba_threads, numba_thread_count
 
 if NUMBA_AVAILABLE:
-    import numba
     from numba import njit
 if TYPE_CHECKING or not NUMBA_AVAILABLE:
     prange = range  # pragma: no cover
@@ -19,6 +17,8 @@ else:
 _WALK_COUNT = 0  # only count hits
 _WALK_COUNT_CELLS = 1  # count the hits of each cell
 _WALK_RECORD = 2  # record the hits, grouped by cell
+
+_BLOCKS_PER_THREAD = 8
 
 
 class FindGridIntersectionsResult(NamedTuple):
@@ -1415,21 +1415,18 @@ def _prepare_grid_inputs(
     return grid_shape, coords, radii
 
 
-def _threads(ncpu: int) -> contextlib.AbstractContextManager:
+def _n_blocks() -> int:
     """
-    Provide a context with the requested number of threads for parallel kernels.
+    Get the number of blocks to split parallel work into (several per thread).
 
-    Parameters
-    ----------
-    ncpu : int
-        Number of threads to use (ignored if :mod:`numba` is unavailable).
+    Use within :func:`~martini._util.numba_threads` to count its threads.
 
     Returns
     -------
-    ~contextlib.AbstractContextManager
-        The context manager.
+    int
+        The number of blocks.
     """
-    return numba_threads(ncpu) if NUMBA_AVAILABLE else contextlib.nullcontext()
+    return _BLOCKS_PER_THREAD * numba_thread_count()
 
 
 def count_grid_intersections(
@@ -1488,7 +1485,7 @@ def count_grid_intersections(
     find_grid_intersections, Octree
     """
     grid_shape, coords, radii = _prepare_grid_inputs(grid_shape, coords, radii)
-    with _threads(ncpu):
+    with numba_threads(ncpu):
         return _count_hits(coords, radii, np.array(grid_shape, dtype=np.int64))
 
 
@@ -1614,8 +1611,8 @@ def find_grid_intersections(
     ndim = len(grid_shape)
     shape = np.array(grid_shape, dtype=np.int64)
     n_lines = math.prod(grid_shape[:-1])
-    with _threads(ncpu):
-        n_blocks = 8 * (numba.get_num_threads() if NUMBA_AVAILABLE else 1)
+    with numba_threads(ncpu):
+        n_blocks = _n_blocks()
         line_ptr, line_particles = _build_line_candidates(coords, radii, shape)
         line_hits = np.empty(n_lines, dtype=np.int64)
         line_cells_hit = np.empty(n_lines, dtype=np.int64)
@@ -1846,7 +1843,7 @@ class Octree:
             Number of cell centres within the search radius of each coordinate.
         """
         coords, radii = self._prepare_coords(coords, radii)
-        with _threads(ncpu):
+        with numba_threads(ncpu):
             return self._counts_per_coordinate(coords, radii)
 
     def containing_cells(self, coords: np.ndarray, ncpu: int = 1) -> np.ndarray:
@@ -1875,7 +1872,7 @@ class Octree:
             raise ValueError("coords must have shape (N, 3).")
         octree = self._octree
         out = np.empty(coords.shape[0], dtype=np.intp)
-        with _threads(ncpu):
+        with numba_threads(ncpu):
             _containing_cells_loop(
                 coords,
                 octree.origin,
@@ -1949,9 +1946,9 @@ class Octree:
         coords, radii = self._prepare_coords(coords, radii)
         n_cells = cell_centres.shape[0]
         n_coords = coords.shape[0]
-        with _threads(ncpu):
-            n_threads = numba.get_num_threads() if NUMBA_AVAILABLE else 1
-            n_blocks = 8 * n_threads
+        with numba_threads(ncpu):
+            n_threads = numba_thread_count()
+            n_blocks = _n_blocks()
             n_below = self._n_below
             work_units = Octree._work_units(
                 octree, n_below, max(1, n_cells // (64 * n_threads))
@@ -2094,7 +2091,7 @@ class Octree:
         """
         Count the cells (or work units) within the search radius of each coordinate.
 
-        Must be called within :func:`_threads`.
+        Must be called within :func:`~martini._util.numba_threads`.
 
         Parameters
         ----------
@@ -2119,7 +2116,7 @@ class Octree:
             work_unit_of_node = np.empty(0, dtype=np.int64)
         counts = np.zeros(coords.shape[0], dtype=np.int64)
         if coords.shape[0] > 0:
-            n_blocks = 8 * (numba.get_num_threads() if NUMBA_AVAILABLE else 1)
+            n_blocks = _n_blocks()
             _count_from_roots(
                 coords,
                 radii,

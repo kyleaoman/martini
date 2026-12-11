@@ -94,18 +94,36 @@ def numba_threads(thread_count: int) -> Generator[None, None, None]:
     """
     Temporarily set a desired thread count.
 
+    Does nothing (other than checking ``thread_count``) without :mod:`numba`.
+
     Parameters
     ----------
     thread_count : int
         The number of threads to use. A value of ``-1`` means as many threads as
         available cores.
     """
+    n_threads = resolve_ncpu(thread_count)
+    if not NUMBA_AVAILABLE:
+        yield
+        return
     orig_threads = numba.get_num_threads()
     try:
-        numba.set_num_threads(resolve_ncpu(thread_count))
+        numba.set_num_threads(n_threads)
         yield
     finally:
         numba.set_num_threads(orig_threads)
+
+
+def numba_thread_count() -> int:
+    """
+    Get the number of threads that :mod:`numba` currently uses.
+
+    Returns
+    -------
+    int
+        The number of threads (1 without :mod:`numba`).
+    """
+    return numba.get_num_threads() if NUMBA_AVAILABLE else 1
 
 
 def _to_unit_in_place(

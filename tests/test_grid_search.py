@@ -2,6 +2,7 @@
 
 import pytest
 import numpy as np
+import martini._util
 from martini import _grid_search
 from martini._grid_search import (
     Octree,
@@ -300,7 +301,7 @@ class TestUniformGridSearch:
         """Check that the search runs without numba thread control."""
         coords, radii = _random_input((37, 64), 50, 3.0)
         expected = find_grid_intersections((37, 64), coords, radii)
-        monkeypatch.setattr(_grid_search, "NUMBA_AVAILABLE", False)
+        monkeypatch.setattr(martini._util, "NUMBA_AVAILABLE", False)
         gs = find_grid_intersections((37, 64), coords, radii)
         for a, b in zip(gs, expected):
             assert np.array_equal(a, b)
@@ -745,7 +746,7 @@ class TestOctreeSearch:
         cell_centres, cell_sizes = _bisected_grid()
         coords, radii = _tree_input(cell_centres, 50, 3.0)
         expected = Octree(cell_centres, cell_sizes).find(coords, radii)
-        monkeypatch.setattr(_grid_search, "NUMBA_AVAILABLE", False)
+        monkeypatch.setattr(martini._util, "NUMBA_AVAILABLE", False)
         gs = Octree(cell_centres, cell_sizes).find(coords, radii)
         for a, b in zip(gs, expected):
             assert np.array_equal(a, b)
