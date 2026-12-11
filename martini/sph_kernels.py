@@ -114,7 +114,7 @@ def _wendland_c6_indef(
         + 7.21875
         * np.power(R, 12)
         * (np.log(np.sqrt(np.power(R, 2) + np.power(z, 2)) + z))
-        + 24.7813 * np.power(R, 10) * z * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
+        + 793 / 32 * np.power(R, 10) * z * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
         + 173.25
         * np.power(R, 10)
         * (np.log(np.sqrt(np.power(R, 2) + np.power(z, 2)) + z))
@@ -122,12 +122,14 @@ def _wendland_c6_indef(
         + 288.75
         * np.power(R, 8)
         * (np.log(np.sqrt(np.power(R, 2) + np.power(z, 2)) + z))
-        + 47.4792
+        + 2279
+        / 48
         * np.power(R, 8)
         * np.power(z, 3)
         * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
         + 767.25 * np.power(R, 6) * z * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
-        + 58.0167
+        + 3481
+        / 60
         * np.power(R, 6)
         * np.power(z, 5)
         * (np.sqrt(np.power(R, 2) + np.power(z, 2)))

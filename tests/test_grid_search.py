@@ -614,6 +614,14 @@ class TestOctreeSearch:
         """
         cell_centres, cell_sizes = _bisected_grid(depth=4)
         tree = Octree._build_octree(cell_centres, cell_sizes)
+        # rounding errors in the cell sizes and centres give the same tree:
+        rng = np.random.default_rng(0)
+        rounded = Octree._build_octree(
+            cell_centres * (1 + rng.uniform(-1e-12, 1e-12, cell_centres.shape)),
+            cell_sizes * (1 + rng.uniform(-1e-12, 1e-12, cell_sizes.shape)),
+        )
+        assert np.array_equal(rounded.node_cell, tree.node_cell)
+        assert np.array_equal(rounded.first_child, tree.first_child)
         n_below = _grid_search._cells_below(tree.first_child, tree.node_cell)
         assert n_below[tree.root_nodes[tree.root_nodes >= 0]].sum() == cell_sizes.size
         work_units = Octree._work_units(tree, n_below, max_cells)

@@ -2225,13 +2225,14 @@ class Octree:
             raise ValueError("Cannot build a tree without cells.")
         root_size = float(cell_sizes.max())
         cell_levels = np.rint(np.log2(root_size / cell_sizes)).astype(np.int64)
-        if np.any(root_size / 2.0**cell_levels != cell_sizes):
+        level_sizes = root_size / 2.0**cell_levels
+        if np.any(np.abs(cell_sizes - level_sizes) > 1e-6 * level_sizes):
             raise ValueError(
                 "Cell sizes must be the largest cell size divided by powers of two."
             )
         corners = cell_centres - cell_sizes[:, np.newaxis] / 2
         origin = corners.min(axis=0)
-        lattice_coords = (corners - origin) / cell_sizes[:, np.newaxis]
+        lattice_coords = (corners - origin) / level_sizes[:, np.newaxis]
         cell_ijk = np.rint(lattice_coords).astype(np.int64)
         if np.any(np.abs(lattice_coords - cell_ijk) > 1e-6):
             raise ValueError(
