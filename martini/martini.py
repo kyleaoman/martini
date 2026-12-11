@@ -1404,6 +1404,24 @@ class _BaseMartini(_Recorded):
             if source_mass > 0
         )
 
+    def _pixel_messages(self) -> tuple[str, ...]:
+        """
+        Format the maximum and median non-zero pixel values of the data cube.
+
+        Returns
+        -------
+        tuple
+            Messages giving the maximum pixel value and, if any pixel is positive, the
+            median positive pixel value.
+        """
+        array = self._datacube._array
+        positive_pixels = array[array > 0]
+        return (f"Maximum pixel: {array.max():.2e}",) + (
+            (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
+            if positive_pixels.size > 0
+            else ()
+        )
+
     def _log_insertion_summary(self) -> None:
         """
         Log a summary of the cube after inserting the source.
@@ -1423,19 +1441,13 @@ class _BaseMartini(_Recorded):
             self._datacube.velocity_channel_edges,
             self.source.distance,
         )
-        positive_pixels = self._datacube._array[self._datacube._array > 0]
         self._logger.message(
             f"Flux density in cube: {inserted_flux_density:.2e}",
             f"Mass in cube (assuming distance {self.source.distance:.2f} and a"
             " spatially resolved source):"
             f" {inserted_mass:.2e}",
             *self._mass_fraction_messages(inserted_mass),
-            f"Maximum pixel: {self._datacube._array.max():.2e}",
-            *(
-                (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
-                if positive_pixels.size > 0
-                else ()
-            ),
+            *self._pixel_messages(),
             extra_indent=1,
         )
         return
@@ -1952,16 +1964,10 @@ class Martini(_BaseMartini):
                 equivalencies=U.beam_angular_area(self.beam.area),
             )
         if not self.quiet:
-            positive_pixels = self._datacube._array[self._datacube._array > 0]
             self._logger.message(
                 "Data cube RMS after beam convolution:"
                 f" {np.std(self._datacube._array):.2e}",
-                f"Maximum pixel: {self._datacube._array.max():.2e}",
-                *(
-                    (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
-                    if positive_pixels.size > 0
-                    else ()
-                ),
+                *self._pixel_messages(),
                 extra_indent=1,
             )
         return
