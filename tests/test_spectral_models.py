@@ -102,11 +102,9 @@ class TestGaussianSpectrum:
             7.0 * U.km / U.s,  # scalar
         ),
     )
-    @pytest.mark.parametrize("numba_enabled", (True, False))
-    def test_spectral_function_no_particles(self, sigma, numba_enabled):
+    def test_spectral_function_no_particles(self, sigma):
         """Check that the spectral function evaluates without particles."""
         spectral_model = GaussianSpectrum()
-        spectral_model._numba_enabled = numba_enabled
         channel_edges = np.linspace(-100, 100, 9) * U.km / U.s
         spectrum = spectral_model.spectral_function(
             channel_edges[np.newaxis, 1:],
@@ -288,13 +286,18 @@ def test_spectrum_precision(SpectralModel, dtype, single_particle_source):
     assert spectra.values.dtype == dtype
 
 
-@pytest.mark.parametrize("SpectralModel", spectral_models)
+@pytest.mark.parametrize(
+    "SpectralModel",
+    (*spectral_models, lambda: GaussianSpectrum(sigma="thermal")),
+)
 def test_parallel_spectra(SpectralModel, cross_source):
     """
     Check that spectra calculated in serial and parallel are consistent.
 
     The serial "fallback" implementation is the reference case, the numba implementation
-    is checked against it.
+    is checked against it. Spectra of a batch of particles are also checked to be the
+    same with the extra data of all particles given (as for batches in
+    :meth:`~martini.martini.Martini.insert_source_in_cube`).
     """
     pytest.importorskip("numba", reason="numba (optional dependency) not available.")
     source = cross_source()
@@ -316,6 +319,15 @@ def test_parallel_spectra(SpectralModel, cross_source):
     numba_spectra = spectral_model._eval_spectra(source, datacube, ncpu=1)
     for serial, numba in zip(serial_spectra, numba_spectra):
         assert U.allclose(serial, numba)
+    batch = slice(1, 3)
+    extra_data = spectral_model.get_spectral_function_extra_data(source, datacube)
+    given = spectral_model._eval_spectra(
+        source, datacube, mask=batch, extra_data=extra_data
+    )
+    for found, expected in zip(
+        given, spectral_model._eval_spectra(source, datacube, mask=batch)
+    ):
+        assert np.array_equal(found, expected)
 
 
 class _TopHatSpectrum(_BaseSpectrum):
@@ -428,9 +440,10 @@ class TestChannelIntervals:
         """
         Check that flat spectra are the dense spectra inside their channel intervals.
 
-        The values in the channel intervals are bitwise identical to the dense
-        evaluation. Outside the channel intervals the dense spectra are zero, or
-        negligible for a truncated Gaussian.
+        The dense spectra are evaluated with numpy. The values in the channel intervals
+        are bitwise identical to them, or to rounding (different ``erf``
+        implementations) with numba. Outside the channel intervals the dense spectra are
+        zero, or negligible for a truncated Gaussian.
         """
         if numba:
             pytest.importorskip("numba", reason="numba not available.")
@@ -451,7 +464,12 @@ class TestChannelIntervals:
         assert isinstance(spectra, _FlatSpectra)
         assert np.array_equal(spectra.offset[1:], np.cumsum(spectra.length))
         flat, in_interval = dense_spectra(spectra, edges.size - 1)
-        assert np.array_equal(flat.value[in_interval], dense[in_interval])
+        if numba:
+            assert np.allclose(
+                flat.value[in_interval], dense[in_interval], rtol=1e-12, atol=1e-15
+            )
+        else:
+            assert np.array_equal(flat.value[in_interval], dense[in_interval])
         truncate = getattr(spectral_model, "truncate", None)
         if truncate is None:
             assert not dense[~in_interval].any()

@@ -1248,8 +1248,11 @@ class _BaseMartini(_Recorded):
         ) as step:
             px_hits = self._count_px_hits(clipped_sm_ranges, ncpu)
             step.end = f"Counted {np.sum(px_hits)} particle-pixel overlaps"
-        source_intervals = self.spectral_model._source_channel_intervals(
+        extra_data = self.spectral_model.get_spectral_function_extra_data(
             self.source, self._datacube
+        )
+        source_intervals = self.spectral_model._source_channel_intervals(
+            self.source, self._datacube, extra_data=extra_data
         )
         first, count = (
             source_intervals
@@ -1337,6 +1340,7 @@ class _BaseMartini(_Recorded):
                         ncpu=ncpu,
                         mask=segment,
                         channel_intervals=(first[segment], count[segment]),
+                        extra_data=extra_data,
                     )
                     step.annotation = f"on {ncpu} cores"
                 with log.step(
