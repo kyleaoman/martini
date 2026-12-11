@@ -176,6 +176,49 @@ def _candidate_rows(
     return _line_interval(coords[p, 0], r2, 0.0, shape[0])
 
 
+def _candidate_lines(
+    p: int, i: int, coords: np.ndarray, radii: np.ndarray, shape: np.ndarray
+) -> tuple[int, int]:
+    """
+    Find the pixel or cell grid lines in one row that a search radius may touch.
+
+    The lines are numbered as in :func:`_build_line_candidates`: in 2D, line ``i`` is
+    row ``i`` of the first axis, in 3D line ``i * shape[1] + j`` is at index ``i`` of
+    the first axis and ``j`` of the second.
+
+    Can be compiled with numba for faster execution.
+
+    Parameters
+    ----------
+    p : int
+        Index of the particle.
+
+    i : int
+        Index along the first axis (in the range of :func:`_candidate_rows`).
+
+    coords : ~numpy.ndarray
+        Search coordinates, shape ``(N, ndim)``, in (implicit) units of the cell spacing.
+
+    radii : ~numpy.ndarray
+        Search radii, shape ``(N,)``, same (implicit) units as ``coords``.
+
+    shape : ~numpy.ndarray
+        Number of cells along each axis (length 2 or 3).
+
+    Returns
+    -------
+    tuple
+        First and last line (inclusive). Empty if the search sphere misses the row.
+    """
+    if shape.size == 2:
+        return i, i
+    x = coords[p, 0]
+    j0, j1 = _line_interval(
+        coords[p, 1], radii[p] * radii[p], (x - i) * (x - i), shape[1]
+    )
+    return i * shape[1] + j0, i * shape[1] + j1
+
+
 def _build_line_candidates(
     coords: np.ndarray, radii: np.ndarray, shape: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -213,18 +256,11 @@ def _build_line_candidates(
     candidate_diff = np.zeros(n_lines + 1, dtype=np.int64)
     for p in range(coords.shape[0]):
         i0, i1 = _candidate_rows(p, coords, radii, shape)
-        if ndim == 2:
-            if i1 >= i0:
-                candidate_diff[i0] += 1
-                candidate_diff[i1 + 1] -= 1
-        else:
-            x = coords[p, 0]
-            r2 = radii[p] * radii[p]
-            for i in range(i0, i1 + 1):
-                j0, j1 = _line_interval(coords[p, 1], r2, (x - i) * (x - i), shape[1])
-                if j1 >= j0:
-                    candidate_diff[i * shape[1] + j0] += 1
-                    candidate_diff[i * shape[1] + j1 + 1] -= 1
+        for i in range(i0, i1 + 1):
+            first, last = _candidate_lines(p, i, coords, radii, shape)
+            if last >= first:
+                candidate_diff[first] += 1
+                candidate_diff[last + 1] -= 1
     line_ptr = np.zeros(n_lines + 1, dtype=np.int64)
     line_ptr[1:] = np.cumsum(candidate_diff[:-1])
     line_ptr[1:] = np.cumsum(line_ptr[1:])
@@ -232,18 +268,11 @@ def _build_line_candidates(
     next_slot = line_ptr[:-1].copy()
     for p in range(coords.shape[0]):
         i0, i1 = _candidate_rows(p, coords, radii, shape)
-        if ndim == 2:
-            for i in range(i0, i1 + 1):
-                line_particles[next_slot[i]] = p
-                next_slot[i] += 1
-        else:
-            x = coords[p, 0]
-            r2 = radii[p] * radii[p]
-            for i in range(i0, i1 + 1):
-                j0, j1 = _line_interval(coords[p, 1], r2, (x - i) * (x - i), shape[1])
-                for line in range(i * shape[1] + j0, i * shape[1] + j1 + 1):
-                    line_particles[next_slot[line]] = p
-                    next_slot[line] += 1
+        for i in range(i0, i1 + 1):
+            first, last = _candidate_lines(p, i, coords, radii, shape)
+            for line in range(first, last + 1):
+                line_particles[next_slot[line]] = p
+                next_slot[line] += 1
     return line_ptr, line_particles
 
 
@@ -1302,6 +1331,7 @@ def _containing_cells_loop(
 if NUMBA_AVAILABLE:
     _line_interval = njit(cache=True, inline="always")(_line_interval)
     _candidate_rows = njit(cache=True, inline="always")(_candidate_rows)
+    _candidate_lines = njit(cache=True, inline="always")(_candidate_lines)
     _line_perp = njit(cache=True, inline="always")(_line_perp)
     _count_hits = njit(parallel=True, cache=True)(_count_hits)
     _build_line_candidates = njit(cache=True)(_build_line_candidates)
@@ -1370,6 +1400,54 @@ def _check_finite(coords: np.ndarray, radii: np.ndarray) -> None:
         raise ValueError("radii must not be NaN.")
 
 
+def _prepare_search(
+    coords: np.ndarray,
+    radii: np.ndarray,
+    origin: np.ndarray | float,
+    extent: np.ndarray,
+    shape_note: str = "",
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Validate and normalize the coordinates and radii of a search.
+
+    Parameters
+    ----------
+    coords : ~numpy.ndarray
+        Search coordinates, one column per dimension (as many as ``extent``).
+
+    radii : ~numpy.ndarray
+        Search radii, one per row of ``coords``. A constant (e.g. scalar or
+        broadcastable array) is not accepted.
+
+    origin : ~numpy.ndarray or float
+        The corner of the grid.
+
+    extent : ~numpy.ndarray
+        The size of the grid along each axis.
+
+    shape_note : str, optional
+        Appended to the error message if ``coords`` has the wrong shape.
+
+    Returns
+    -------
+    tuple
+        C-contiguous, ``float64`` copies (if needed) of ``coords`` and ``radii``, with
+        infinite radii capped.
+    """
+    ndim = len(extent)
+    coords = np.ascontiguousarray(coords, dtype=np.float64)
+    radii = np.ascontiguousarray(radii, dtype=np.float64)
+    if coords.ndim != 2 or coords.shape[1] != ndim:
+        raise ValueError(f"coords must have shape (N, {ndim}){shape_note}.")
+    if radii.shape != (coords.shape[0],):
+        raise ValueError("radii must have one entry per row of coords.")
+    _check_finite(coords, radii)
+    # Radii can be infinite (e.g. for martini.GlobalProfile). Cap them at a distance that
+    # reaches every cell so that cell index (or root node) ranges are finite:
+    reach_all = np.sqrt(np.sum((np.abs(coords - origin) + extent) ** 2, axis=1))
+    return coords, np.minimum(radii, reach_all)
+
+
 def _prepare_grid_inputs(
     grid_shape: Sequence[int],
     coords: np.ndarray,
@@ -1399,19 +1477,13 @@ def _prepare_grid_inputs(
     grid_shape = tuple(int(n) for n in grid_shape)
     if len(grid_shape) not in (2, 3):
         raise ValueError("Grid search supports 2D or 3D grids only.")
-    coords = np.ascontiguousarray(coords, dtype=np.float64)
-    radii = np.ascontiguousarray(radii, dtype=np.float64)
-    if coords.ndim != 2 or coords.shape[1] != len(grid_shape):
-        raise ValueError(
-            f"coords must have shape (N, {len(grid_shape)}) for grid_shape {grid_shape}."
-        )
-    if radii.shape != (coords.shape[0],):
-        raise ValueError("radii must have one entry per row of coords.")
-    _check_finite(coords, radii)
-    # Radii can be infinite (e.g. for martini.GlobalProfile). Cap them at a distance that
-    # reaches every cell so that cell index ranges are finite:
-    reach_all = np.sqrt(np.sum((np.abs(coords) + np.array(grid_shape)) ** 2, axis=1))
-    radii = np.minimum(radii, reach_all)
+    coords, radii = _prepare_search(
+        coords,
+        radii,
+        0.0,
+        np.array(grid_shape, dtype=np.float64),
+        shape_note=f" for grid_shape {grid_shape}",
+    )
     return grid_shape, coords, radii
 
 
@@ -2066,21 +2138,10 @@ class Octree:
             C-contiguous, ``float64`` copies (if needed) of ``coords`` and ``radii``, with
             infinite radii capped.
         """
-        coords = np.ascontiguousarray(coords, dtype=np.float64)
-        radii = np.ascontiguousarray(radii, dtype=np.float64)
-        if coords.ndim != 2 or coords.shape[1] != 3:
-            raise ValueError("coords must have shape (N, 3).")
-        if radii.shape != (coords.shape[0],):
-            raise ValueError("radii must have one entry per row of coords.")
-        _check_finite(coords, radii)
-        # Radii can be infinite, cap them at a distance that reaches every cell so that
-        # the range of root nodes is finite:
         octree = self._octree
-        extent = octree.root_shape * octree.root_size
-        reach_all = np.sqrt(
-            np.sum((np.abs(coords - octree.origin) + extent) ** 2, axis=1)
+        return _prepare_search(
+            coords, radii, octree.origin, octree.root_shape * octree.root_size
         )
-        return coords, np.minimum(radii, reach_all)
 
     def _counts_per_coordinate(
         self,
