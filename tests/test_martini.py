@@ -2181,7 +2181,7 @@ class TestBatched:
             m._count_px_hits(sm_ranges, 1),
             sm_ranges,
             weight_and_insert,
-            m.datacube.n_channels if intervals is None else intervals[1],
+            intervals[1],
         )
         assert mem_estimate.max() < 0.5 * mem_estimate.sum()
         with pytest.warns(RuntimeWarning, match="Requested memory limit"):

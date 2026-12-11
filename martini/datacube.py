@@ -383,20 +383,12 @@ class DataCube(_Recorded, _Lockable):
             shape += [1]
         return shape
 
-    @U.quantity_input
-    def _allocate_cube(self, datacube_unit: U.Unit = U.Jy * U.pix**-2) -> None:
-        """
-        Create the datacube array.
-
-        Parameters
-        ----------
-        datacube_unit : ~astropy.units.Unit, optional
-            The units for the datacube array.
-        """
+    def _allocate_cube(self) -> None:
+        """Create the datacube array (of zeros, in Jy/pix^2)."""
         if self._cube_data is None:
             self._array = U.Quantity(
                 np.zeros(self.datacube_shape, dtype=self.cube_dtype),
-                datacube_unit,
+                U.Jy * U.pix**-2,
                 copy=False,
             )
         return
@@ -918,7 +910,7 @@ class DataCube(_Recorded, _Lockable):
         ~astropy.units.Unit
             The current units of the data cube array.
         """
-        return getattr(self._array, "unit", None)
+        return self._array.unit
 
     @property
     def pad_ra(self) -> int:
@@ -1122,10 +1114,8 @@ class DataCube(_Recorded, _Lockable):
 
         mode = "w" if overwrite else "w-"
         with h5py.File(filename, mode=mode) as f:
-            array_unit = getattr(self._array, "unit", None)
-            f["_array"] = (
-                self._array.to_value(array_unit) if self._array is not None else None
-            )
+            array_unit = self.current_units
+            f["_array"] = self._array.to_value(array_unit)
             f["_array"].attrs["datacube_unit"] = str(array_unit)
             f["_array"].attrs["cube_dtype"] = self.cube_dtype.__name__
             f["_array"].attrs["n_px_ra"] = self.n_px_ra

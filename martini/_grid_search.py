@@ -813,8 +813,8 @@ def _walk_from_roots(
     j0, j1 = _root_range(y, r, origin[1], root_size, root_shape[1])
     k0, k1 = _root_range(z, r, origin[2], root_size, root_shape[2])
     by_work_unit = work_unit_of_node.size > 0
-    placeholder_int = np.empty(0, dtype=np.int64)
-    placeholder_float = np.empty((0, 3), dtype=np.float64)
+    no_ints = work_units[:0]
+    no_floats = cell_centres[:0]
     n_found = 0
     for i in range(i0, i1 + 1):
         for j in range(j0, j1 + 1):
@@ -837,10 +837,10 @@ def _walk_from_roots(
                         node_size,
                         stack,
                         _WALK_COUNT,
-                        placeholder_int,
-                        placeholder_int,
-                        placeholder_int,
-                        placeholder_float,
+                        no_ints,
+                        no_ints,
+                        no_ints,
+                        no_floats,
                         False,
                     )
                     continue

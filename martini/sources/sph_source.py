@@ -378,7 +378,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
             "specsys_velocities",
             "position",
             "h",
-            "input_mass",
         )
     )
 
@@ -419,7 +418,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
     _position: SkyCoord
     _coordinate_affine_transform: np.ndarray
     _velocity_affine_transform: np.ndarray
-    input_mass: U.Quantity[U.Msun]
 
     @deprecated_args(
         {**_SOURCE_POSITION_ARGS, **_SOURCE_MASS_ARGS},
@@ -510,7 +508,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
         self.T_g = T_g
         self.m_g = m_g
         self.fHI_g = fHI_g
-        self.input_mass = self.mHI_g.sum()
         self.hsm_g = hsm_g
 
         if self.npart == 0:
@@ -720,7 +717,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
         return mHI_g
 
     @classmethod
-    @deprecated_args(_SOURCE_MASS_ARGS, combine=_SOURCE_MASS_COMBINE)
     @U.quantity_input
     @_recorded_constructor
     def from_coordinates_in_frame(
@@ -1135,6 +1131,20 @@ class SPHSource(_Recorded, _ParticleCarrier):
         self._check_unlocked(action="apply a mask to")
         self._apply_particle_mask(mask)
         return
+
+    @property
+    def input_mass(self) -> U.Quantity[U.Msun]:
+        """
+        Total HI mass of the source, including any particles pruned while it is in use.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass. The total HI mass
+            of all particles.
+        """
+        mHI_g = self._m_g * self._fHI_g
+        return (mHI_g * self._n_total if mHI_g.isscalar else mHI_g.sum()).to(U.Msun)
 
     @property
     def npart(self) -> int:

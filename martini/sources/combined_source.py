@@ -223,10 +223,20 @@ class CombinedSource(SPHSource):
                 source._release()
             raise
         self.sources = sources
-        self.input_mass = np.sum(
-            U.Quantity([source.input_mass for source in self.sources])
-        )
         return
+
+    @property
+    def input_mass(self) -> U.Quantity[U.Msun]:
+        """
+        Total HI mass of the sources, including any particles pruned while in use.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass. The total HI mass
+            of all particles of all sources.
+        """
+        return np.sum(U.Quantity([source.input_mass for source in self.sources]))
 
     @property
     def _n_total(self) -> int:

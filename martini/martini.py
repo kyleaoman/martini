@@ -1251,15 +1251,8 @@ class _BaseMartini(_Recorded):
         extra_data = self.spectral_model.get_spectral_function_extra_data(
             self.source, self._datacube
         )
-        source_intervals = self.spectral_model._source_channel_intervals(
+        first, count = self.spectral_model._source_channel_intervals(
             self.source, self._datacube, extra_data=extra_data
-        )
-        first, count = (
-            source_intervals
-            if source_intervals is not None
-            else self.spectral_model._channel_intervals(
-                None, self._datacube.velocity_channel_edges, self.source.npart
-            )
         )
         mem_estimate, segment_overhead_mem_estimate = self._insertion_mem_estimate(
             px_hits, clipped_sm_ranges, weight_and_insert, count

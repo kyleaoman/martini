@@ -407,7 +407,7 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
         source: SPHSource,
         datacube: DataCube,
         extra_data: dict[str, U.Quantity] | None = None,
-    ) -> tuple[np.ndarray, np.ndarray] | None:
+    ) -> tuple[np.ndarray, np.ndarray]:
         """
         Find the channel interval of each particle of a source.
 
@@ -424,14 +424,12 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
 
         Returns
         -------
-        tuple or None
+        tuple
             The first channel and the length of the channel interval of each particle
-            (see :meth:`~martini.spectral_models._BaseSpectrum._channel_intervals`), or
-            ``None`` if the spectral model declares no interval (all channels).
+            (see :meth:`~martini.spectral_models._BaseSpectrum._channel_intervals`), all
+            channels if the spectral model declares no interval.
         """
         vmids, interval = self._source_interval(source, datacube, extra_data)
-        if interval is None:
-            return None
         return self._channel_intervals(
             interval,
             self._spec_dtype_edges(datacube.velocity_channel_edges),

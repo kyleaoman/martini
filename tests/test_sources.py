@@ -1296,7 +1296,7 @@ class TestFromCoordinatesInFrame:
         assert U.allclose(cubes[0], cubes[1], rtol=0, atol=1e-10 * cubes[0].max())
 
     def test_mass_forms(self, placed_source):
-        """Check that masses can be given as m_g and fHI_g, or as deprecated mHI_g."""
+        """Check that masses are given as m_g and fHI_g."""
         coordinates = self._peculiar_coordinates(placed_source, ICRS())
         full = SPHSource.from_coordinates_in_frame(
             coordinates,
@@ -1304,13 +1304,11 @@ class TestFromCoordinatesInFrame:
             m_g=2 * placed_source.mHI_g,
             fHI_g=0.5,
         )
-        with pytest.warns(FutureWarning, match="'mHI_g' is deprecated"):
-            hi_only = SPHSource.from_coordinates_in_frame(
+        assert U.allclose(full.mHI_g, placed_source.mHI_g)
+        with pytest.raises(TypeError, match="missing a required argument: 'm_g'"):
+            SPHSource.from_coordinates_in_frame(
                 coordinates, position=placed_source.position, mHI_g=placed_source.mHI_g
             )
-        assert U.allclose(full.mHI_g, placed_source.mHI_g)
-        assert U.allclose(hi_only.m_g, placed_source.mHI_g)
-        assert hi_only.fHI_g == 1
 
     def test_radec_frame_kept(self, placed_source):
         """Check that particles in an RA and Dec frame keep their frame."""
