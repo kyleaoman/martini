@@ -47,6 +47,31 @@ TNG_SERVER_ERRORS = (
 )
 
 
+def tng_server_issue(message: str) -> bool:
+    """
+    Check whether an error from the TNG web API is a server issue, not a test failure.
+
+    Server errors (see ``TNG_SERVER_ERRORS``) are server issues. The API also refuses
+    requests (``403 Forbidden``) both for an invalid or missing API key and
+    intermittently, so a refused request is a server issue unless the reason given by
+    the API (added to the error message by
+    :func:`~martini.sources.tng_source.api_get`) is the API key.
+
+    Parameters
+    ----------
+    message : str
+        The error message, or a summary including it.
+
+    Returns
+    -------
+    bool
+        ``True`` if the error is a server issue.
+    """
+    if any(error in message for error in TNG_SERVER_ERRORS):
+        return True
+    return "403 Client Error" in message and "API-Key" not in message
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """
     Register custom markers.

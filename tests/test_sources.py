@@ -48,7 +48,7 @@ from astropy.coordinates import (
 )
 from martini.__version__ import __version__
 from conftest import (
-    TNG_SERVER_ERRORS,
+    tng_server_issue,
     _SINGLE_PARTICLE,
     _NO_PARTICLES,
     _MANY_PARTICLES,
@@ -1726,8 +1726,8 @@ class TestTNGSource:
         try:
             result = nbr.execute()
             if result.error is not None:
-                if "HTTPError" in result.error.summary and any(
-                    error in result.error.summary for error in TNG_SERVER_ERRORS
+                if "HTTPError" in result.error.summary and tng_server_issue(
+                    result.error.summary
                 ):
                     pytest.xfail("Notebook failed, but due to TNG server issue.")
                 else:
@@ -1790,9 +1790,7 @@ class TestTNGSource:
                     # this was actually a mini snapshot:
                     assert "CenterOfMass" not in f["PartType0"].keys()
             except HTTPError as error:
-                if any(
-                    server_error in str(error) for server_error in TNG_SERVER_ERRORS
-                ):
+                if tng_server_issue(str(error)):
                     pytest.xfail("Failed, but due to TNG server issue.")
                 raise
 

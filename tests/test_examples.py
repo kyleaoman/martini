@@ -3,7 +3,7 @@
 import os
 from martini.__version__ import __version__
 import pytest
-from conftest import TNG_SERVER_ERRORS
+from conftest import tng_server_issue
 
 
 class TestExamples:
@@ -49,8 +49,8 @@ class TestExamples:
         try:
             result = nbr.execute()
             if result.error is not None:
-                if "HTTPError" in result.error.summary and any(
-                    error in result.error.summary for error in TNG_SERVER_ERRORS
+                if "HTTPError" in result.error.summary and tng_server_issue(
+                    result.error.summary
                 ):
                     pytest.xfail("Notebook failed, but due to TNG server issue.")
                 else:

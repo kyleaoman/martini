@@ -42,12 +42,29 @@ def api_get(path: str, *, params: dict | None = None, api_key: str) -> Response 
     -------
     requests.models.Response
         Response from the API, a JSON-encoded string.
+
+    Raises
+    ------
+    requests.HTTPError
+        If the request fails, including the reason given by the API (e.g. an invalid
+        API key) if any.
     """
     import requests
 
     baseUrl = "http://www.tng-project.org/api/"
     r = requests.get(f"{baseUrl}/{path}", params=params, headers={"api-key": api_key})
-    r.raise_for_status()
+    try:
+        r.raise_for_status()
+    except requests.HTTPError as error:
+        # the reason is in the body of the response, e.g. {"detail": "No valid user
+        # found with the specified API-Key."}:
+        try:
+            detail = r.json().get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        if not detail:
+            raise
+        raise requests.HTTPError(f"{error} ({detail})", response=r) from error
     if r.headers["content-type"] == "application/json":
         return r.json()
     return r
