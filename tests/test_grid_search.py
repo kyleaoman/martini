@@ -90,6 +90,7 @@ def _unpack(
     """
     cell = np.repeat(gs.cell_indices, gs.strides[:, 1] - gs.strides[:, 0])
     order = np.lexsort((cell, gs.intersections))
+    assert gs.distances is not None
     return gs.intersections[order], cell[order], gs.distances[order]
 
 
@@ -217,6 +218,7 @@ class TestUniformGridSearch:
             count_grid_intersections(grid_shape, coords, radii), np.zeros(n_coords)
         )
         assert gs.intersections.shape == (0,)
+        assert gs.distances is not None
         assert gs.distances.shape == (0, 2)
         assert gs.cell_indices.shape == (0,)
         assert gs.strides.shape == (0, 2)
@@ -270,6 +272,7 @@ class TestUniformGridSearch:
         grid_size = (37, 64)
         coords, radii = _random_input(grid_size, 50, 3.0)
         gs = find_grid_intersections(grid_size, coords, radii, dist_dtype=np.float32)
+        assert gs.distances is not None
         assert gs.distances.dtype == np.float32
 
     def test_input_validation(self) -> None:
@@ -304,7 +307,7 @@ class TestUniformGridSearch:
         monkeypatch.setattr(martini._util, "NUMBA_AVAILABLE", False)
         gs = find_grid_intersections((37, 64), coords, radii)
         for a, b in zip(gs, expected):
-            assert np.array_equal(a, b)
+            assert np.array_equal(a, b)  # type: ignore[arg-type]
 
 
 def _bisected_grid(
@@ -481,7 +484,9 @@ class TestOctreeSearch:
 
         monkeypatch.setattr(Octree, "_build_octree", staticmethod(no_build))
         tree = Octree._from_arrays(
-            built._octree, cell_centres.astype(np.float32), list(cell_sizes)
+            built._octree,
+            cell_centres.astype(np.float32),
+            list(cell_sizes),  # type: ignore[arg-type]  # (a list is converted)
         )
         assert tree._octree is built._octree
         for attr in ("cell_centres", "cell_sizes"):
@@ -540,6 +545,7 @@ class TestOctreeSearch:
         gs = Octree(cell_centres, np.ones(len(cell_centres))).find(coords, radii)
         for field in ("intersections", "cell_indices", "strides"):
             assert np.array_equal(getattr(gs, field), getattr(expected, field))
+        assert gs.distances is not None and expected.distances is not None
         assert np.allclose(gs.distances, expected.distances)
 
     def test_empty(self) -> None:
@@ -549,6 +555,7 @@ class TestOctreeSearch:
         for coords, radii in ((np.empty((0, 3)), np.empty(0)), far):
             gs = Octree(cell_centres, cell_sizes).find(coords, radii)
             assert gs.intersections.shape == (0,)
+            assert gs.distances is not None
             assert gs.distances.shape == (0, 3)
             assert gs.cell_indices.shape == (0,)
             assert gs.strides.shape == (0, 2)
@@ -644,6 +651,7 @@ class TestOctreeSearch:
         cell_centres, cell_sizes = _small_tree_grid()
         coords, radii = _tree_input(cell_centres, 50, 3.0)
         gs = Octree(cell_centres, cell_sizes).find(coords, radii, dist_dtype=dist_dtype)
+        assert gs.distances is not None
         assert gs.distances.dtype == dist_dtype
 
     @pytest.mark.parametrize(
@@ -757,4 +765,4 @@ class TestOctreeSearch:
         monkeypatch.setattr(martini._util, "NUMBA_AVAILABLE", False)
         gs = Octree(cell_centres, cell_sizes).find(coords, radii)
         for a, b in zip(gs, expected):
-            assert np.array_equal(a, b)
+            assert np.array_equal(a, b)  # type: ignore[arg-type]

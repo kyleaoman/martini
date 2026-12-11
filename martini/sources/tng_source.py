@@ -223,7 +223,8 @@ class TNGSource(SPHSource):
             "CenterOfMass",
             "GFM_Metals",
         ]
-        mdi_full = [None, None, None, None, None, None, 0]
+        # load only column 0 (hydrogen) of GFM_Metals:
+        mdi_full = [None] * (len(full_fields_g) - 1) + [0]
         mini_fields_g = [
             "Masses",
             "Velocities",
@@ -327,12 +328,8 @@ class TNGSource(SPHSource):
             X_H_g = X_H if minisnap else data_g["GFM_Metals"][:, 0]
 
         else:
-            from ._illustris_tools import (
-                loadHeader,
-                loadSingle,
-                loadSubset,
-                getSnapOffsets,
-            )
+            from illustris_python.groupcat import loadHeader, loadSingle
+            from illustris_python.snapshot import loadSubset, getSnapOffsets
 
             if cutout_dir is not None:
                 print("Running on TNG JupyterLab, cutout_dir ignored.")
@@ -352,21 +349,17 @@ class TNGSource(SPHSource):
                 )
                 minisnap = False
             except Exception as exc:
-                if ("Particle type" in exc.args[0]) and (
-                    "does not have field" in exc.args[0]
-                ):
-                    data_g.update(
-                        loadSubset(
-                            basePath,
-                            snapNum,
-                            "gas",
-                            fields=["CenterOfMass"],
-                            subset=subset_g,
-                            sq=False,
-                        )
+                # a mini snapshot lacks some of the fields (e.g. CenterOfMass):
+                if "Particle type" in str(exc) and "does not have field" in str(exc):
+                    data_g = loadSubset(
+                        basePath,
+                        snapNum,
+                        "gas",
+                        fields=mini_fields_g,
+                        subset=subset_g,
+                        sq=False,
                     )
                     minisnap = True
-                    X_H_g = X_H
                 else:
                     raise
             X_H_g = (

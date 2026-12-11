@@ -1,2 +1,0 @@
-#include <filename> for non-python-code files
-include martini/VERSION
