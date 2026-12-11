@@ -2031,13 +2031,13 @@ class _AdaptiveKernel(_BaseSPHKernel):
         """
         return type(self.kernels[0])
 
-    def _init_sm_ranges(self, ndim: int = 2) -> None:
+    def _init_sm_ranges(self, *, ndim: int) -> None:
         """
         Determine maximum number of pixels reached by kernel.
 
         Parameters
         ----------
-        ndim : int, optional
+        ndim : int
             Dimensionality of the grid that the kernel is inserted into. For ``2``, the
             kernel line integrals over pixels use the kernel chosen for each particle by
             validation, so the ranges follow that kernel. For ``3``, spherical kernels

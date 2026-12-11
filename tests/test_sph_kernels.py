@@ -425,8 +425,6 @@ class TestAdaptiveKernels:
         assert len(set(k.kernel_indices)) > 1  # some particles fall back
         k._init_sm_ranges(ndim=2)
         assert U.allclose(k.sm_ranges, k.sm_lengths * sizes_in_fwhm[k.kernel_indices])
-        k._init_sm_ranges()  # default is 2D
-        assert U.allclose(k.sm_ranges, k.sm_lengths * sizes_in_fwhm[k.kernel_indices])
         k._init_sm_ranges(ndim=3)
         assert U.allclose(k.sm_ranges, k.sm_lengths * k.kernels[0].size_in_fwhm)
 
