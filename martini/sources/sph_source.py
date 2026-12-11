@@ -824,6 +824,11 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 hsm_g=hsm_g,
             )
         """
+        if cls.__init__ is not SPHSource.__init__:
+            raise TypeError(
+                f"{cls.__name__} cannot be created from coordinates in a frame, "
+                "use SPHSource.from_coordinates_in_frame."
+            )
         if not isinstance(coordinates, SkyCoord) or coordinates.isscalar:
             raise TypeError("coordinates must be a non-scalar SkyCoord.")
         if isinstance(coordinates.data, UnitSphericalRepresentation):

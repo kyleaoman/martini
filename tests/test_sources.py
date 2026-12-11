@@ -2964,12 +2964,34 @@ class TestSourceLocking:
         with pytest.raises(ValueError, match="only some have"):
             CombinedSource([single_particle_source(**{field: None}), array])
 
-    def test_combined_position_not_set(self, combined_source):
-        """Check that the estimated position of a combined source cannot be set."""
+    def test_combined_position_not_set(self, combined_source, single_particle_source):
+        """
+        Check the estimated position, velocities and h of a combined source.
+
+        They cannot be set, and a combined source cannot be created from coordinates.
+        """
         before = str(combined_source)
         with pytest.raises(AttributeError, match="set their positions instead"):
             combined_source.position = combined_source.sources[0].position
+        with pytest.raises(AttributeError, match="set theirs instead"):
+            combined_source.h = 0.5
         assert str(combined_source) == before
+        assert combined_source.h == combined_source.sources[0].h
+        assert U.isclose(
+            combined_source.vsys, combined_source.vhubble + combined_source.vpeculiar
+        )
+        assert combined_source.vpeculiar != 0 * U.km / U.s
+        with pytest.raises(ValueError, match="different values of h"):
+            CombinedSource(
+                [single_particle_source(h=0.7), single_particle_source(h=0.6)]
+            ).h
+        with pytest.raises(TypeError, match="use SPHSource.from_coordinates_in_frame"):
+            CombinedSource.from_coordinates_in_frame(
+                SkyCoord(np.zeros(1) * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                m_g=np.ones(1) * U.Msun,
+                fHI_g=1.0,
+            )
 
     def test_particle_field_on_class(self):
         """Check that the particle fields are descriptors on the class."""

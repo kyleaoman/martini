@@ -528,6 +528,99 @@ class CombinedSource(SPHSource):
         )
 
     @property
+    @U.quantity_input
+    def vhubble(self) -> U.Quantity[U.km / U.s]:
+        """
+        The approximate Hubble flow velocity of the source.
+
+        A :class:`~martini.sources.combined_source.CombinedSource` has no well-defined
+        Hubble flow velocity. This property estimates it as the HI mass-weighted mean
+        Hubble flow velocity of the combined sources (so that
+        :attr:`~martini.sources.combined_source.CombinedSource.vsys` is
+        :attr:`~martini.sources.combined_source.CombinedSource.vhubble` plus
+        :attr:`~martini.sources.combined_source.CombinedSource.vpeculiar`). This has no
+        influence on the output produced by :mod:`martini`.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of speed. The HI
+            mass-weighted mean Hubble flow velocity of the combined sources.
+        """
+        return np.average(
+            U.Quantity([source.vhubble for source in self.sources]),
+            weights=self._source_weights(),
+        )
+
+    @property
+    @U.quantity_input
+    def vpeculiar(self) -> U.Quantity[U.km / U.s]:
+        """
+        The approximate peculiar velocity of the source along the line of sight.
+
+        A :class:`~martini.sources.combined_source.CombinedSource` has no well-defined
+        peculiar velocity. This property estimates it as the HI mass-weighted mean
+        peculiar velocity of the combined sources (so that
+        :attr:`~martini.sources.combined_source.CombinedSource.vsys` is
+        :attr:`~martini.sources.combined_source.CombinedSource.vhubble` plus
+        :attr:`~martini.sources.combined_source.CombinedSource.vpeculiar`). This has no
+        influence on the output produced by :mod:`martini`.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of speed. The HI
+            mass-weighted mean peculiar velocity of the combined sources.
+        """
+        return np.average(
+            U.Quantity([source.vpeculiar for source in self.sources]),
+            weights=self._source_weights(),
+        )
+
+    @property
+    def h(self) -> float:
+        """
+        The dimensionless Hubble constant of the combined sources.
+
+        Returns
+        -------
+        float
+            The value of ``h`` shared by all of the combined sources.
+
+        Raises
+        ------
+        ValueError
+            If the combined sources have different values of ``h``.
+        """
+        values = {source.h for source in self.sources}
+        if len(values) > 1:
+            raise ValueError(
+                "The combined sources have different values of h "
+                f"({', '.join(str(h) for h in sorted(values))})."
+            )
+        return values.pop()
+
+    @h.setter
+    def h(self, h: float) -> None:
+        """
+        Refuse to set ``h``, which is that of the combined sources.
+
+        Parameters
+        ----------
+        h : float
+            The dimensionless Hubble constant.
+
+        Raises
+        ------
+        AttributeError
+            Always: set ``h`` of the combined sources instead.
+        """
+        raise AttributeError(
+            "The h of a CombinedSource is that of the combined sources, set theirs "
+            "instead."
+        )
+
+    @property
     def coordinate_frame(self) -> BaseRADecFrame:
         """
         Coordinate frame of the combined sources (they all have the same).
