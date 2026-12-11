@@ -13,6 +13,7 @@ from martini._writers import (
     _write_idia,
     _idia_mipmap_levels,
     _cube_fits_header,
+    _output_filename,
     _beam_fits_header,
 )
 
@@ -321,3 +322,20 @@ class TestIDIAWriter:
             assert not xy["HISTOGRAM"][first].any()
             # the cube still has finite values:
             assert np.all(np.isfinite(f["0/Statistics/XYZ/MIN"][()]))
+
+
+@pytest.mark.parametrize(
+    "filename, suffix, expected",
+    (
+        ("cube", ".fits", "cube.fits"),
+        ("cube.fits", ".fits", "cube.fits"),
+        ("cube.fits.gz", ".fits", "cube.fits.gz"),
+        ("cube.gz", ".fits", "cube.gz.fits"),
+        ("my.fits.cube", ".fits", "my.fits.cube.fits"),
+        ("cube", ".hdf5", "cube.hdf5"),
+        ("cube.hdf5", ".hdf5", "cube.hdf5"),
+    ),
+)
+def test_output_filename(filename, suffix, expected):
+    """Check that a suffix is appended to file names without it."""
+    assert _output_filename(filename, suffix) == expected

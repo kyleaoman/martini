@@ -56,12 +56,13 @@ from martini._recording import (
 )
 from martini._unit_conversion import _spectrum_HI_mass
 from martini._writers import (
-    _cube_fits_header,
+    _cube_file_header,
     _beam_fits_header,
     _add_log_history,
     _cube_fits_data,
     _beam_fits_data,
     _write_idia,
+    _output_filename,
 )
 from typing import TYPE_CHECKING, Callable, Concatenate, ParamSpec, Self, TypeVar
 
@@ -2045,8 +2046,8 @@ class Martini(_BaseMartini):
         Parameters
         ----------
         filename : str
-            Name of the file to write. ``'.fits'`` will be appended if not already
-            present in the filename. ``'.fits.gz'`` etc. will be recognized.
+            Name of the file to write. ``'.fits'`` will be appended if the name does
+            not already end with it, or with ``'.fits.gz'`` etc.
 
         overwrite : bool, optional
             Whether to allow overwriting existing files.
@@ -2068,18 +2069,20 @@ class Martini(_BaseMartini):
             ) as step,
             self._datacube._without_pad(),
         ):
-            filename = str(filename)
-            filename = (
-                filename + ".fits" if "fits" not in filename.split(".") else filename
-            )
+            filename = _output_filename(filename, ".fits")
             step.end = f"Wrote FITS file {filename}"
-
-            header = _cube_fits_header(self._datacube, self.beam, obj_name)
-            _add_log_history(header, self._logger.full_log())
 
             # flip axes to write
             data = _cube_fits_data(self._datacube)
             out_dtype = np.dtype(dtype) if dtype is not None else data.dtype
+            header = _cube_file_header(
+                self._datacube,
+                self.beam,
+                obj_name,
+                self._logger.full_log(),
+                data,
+                bitpix=_FITS_BITPIX.get(out_dtype.name),
+            )
             compressed = os.path.splitext(filename)[1] in _FITS_COMPRESSED_EXTENSIONS
             if compressed or out_dtype.name not in _FITS_BITPIX:
                 # let astropy handle compression and conversion
@@ -2089,8 +2092,6 @@ class Martini(_BaseMartini):
                 hdu.writeto(filename, overwrite=overwrite)
                 return
             # Avoid byteswapping entire array in-place twice by streaming:
-            header = fits.PrimaryHDU(header=header, data=data).header.copy()
-            header["BITPIX"] = _FITS_BITPIX[out_dtype.name]
             if os.path.exists(filename):
                 if not overwrite:
                     raise OSError(
@@ -2122,8 +2123,8 @@ class Martini(_BaseMartini):
         Parameters
         ----------
         filename : str
-            Name of the file to write. ``".fits"`` will be appended if not already
-            present.
+            Name of the file to write. ``'.fits'`` will be appended if the name does
+            not already end with it, or with ``'.fits.gz'`` etc.
 
         overwrite : bool, optional
             Whether to allow overwriting existing files.
@@ -2142,8 +2143,7 @@ class Martini(_BaseMartini):
                 raise ValueError(
                     "Martini.write_beam_fits: Called with beam set to 'None'."
                 )
-            filename = str(filename)
-            filename = filename if filename[-5:] == ".fits" else filename + ".fits"
+            filename = _output_filename(filename, ".fits")
             step.end = f"Wrote FITS file {filename}"
             header = _beam_fits_header(self._datacube, self.beam)
             _add_log_history(header, self._logger.full_log())
@@ -2217,17 +2217,20 @@ class Martini(_BaseMartini):
         ):
             import h5py
 
-            filename = str(filename)
-            filename = filename if filename[-5:] == ".hdf5" else filename + ".hdf5"
+            filename = _output_filename(filename, ".hdf5")
             step.end = f"Wrote HDF5 file {filename}"
 
             data = _cube_fits_data(self._datacube)
             log = self._logger.full_log()
-            header = _cube_fits_header(self._datacube, self.beam, obj_name)
-            _add_log_history(header, log)
             # the header of the data cube as written to a single precision FITS file:
-            header = fits.PrimaryHDU(header=header, data=data).header.copy()
-            header["BITPIX"] = _FITS_BITPIX["float32"]
+            header = _cube_file_header(
+                self._datacube,
+                self.beam,
+                obj_name,
+                log,
+                data,
+                bitpix=_FITS_BITPIX["float32"],
+            )
 
             mode = "w" if overwrite else "x"
             driver = "core" if memmap else None

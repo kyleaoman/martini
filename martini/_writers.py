@@ -9,6 +9,7 @@ and writes HDF5 files following the IDIA schema used by the CARTA image viewer
 The log of a run is recorded in ``HISTORY`` cards of FITS headers.
 """
 
+import os
 import re
 import textwrap
 from collections.abc import Iterator
@@ -21,6 +22,7 @@ from astropy import __version__ as astropy_version
 from .__version__ import __version__ as martini_version
 from .datacube import DataCube
 from .beams import _BaseBeam
+from ._util import _FITS_COMPRESSED_EXTENSIONS
 from warnings import warn
 
 if TYPE_CHECKING:
@@ -131,6 +133,80 @@ def _cube_fits_header(
     header.append(("BTYPE", "Intensity"))
     header.append(("SPECSYS", wcs_header["SPECSYS"]))
     header.append(("RESTFRQ", wcs_header["RESTFRQ"]))
+    return header
+
+
+def _output_filename(filename: str, suffix: str) -> str:
+    """
+    Append a suffix to a file name, unless it already ends with it.
+
+    A compression extension (e.g. ``".gz"``, see ``_FITS_COMPRESSED_EXTENSIONS``) after
+    the suffix is allowed, e.g. ``"cube.fits.gz"`` is kept as is.
+
+    Parameters
+    ----------
+    filename : str
+        The file name (or a path-like object).
+
+    suffix : str
+        The suffix, e.g. ``".fits"``.
+
+    Returns
+    -------
+    str
+        The file name with the suffix.
+    """
+    filename = str(filename)
+    stem, extension = os.path.splitext(filename)
+    if extension not in _FITS_COMPRESSED_EXTENSIONS:
+        stem = filename
+    return filename if stem.endswith(suffix) else filename + suffix
+
+
+def _cube_file_header(
+    datacube: DataCube,
+    beam: _BaseBeam | None,
+    obj_name: str,
+    log: str,
+    data: np.ndarray,
+    bitpix: int | None = None,
+) -> fits.Header:
+    """
+    Make the FITS header of a data cube as written to file, including log in HISTORY.
+
+    The header of :func:`_cube_fits_header`, with the log in ``HISTORY`` cards (see
+    :func:`_add_log_history`) and the cards that :mod:`astropy` sets for the data.
+
+    Parameters
+    ----------
+    datacube : ~martini.datacube.DataCube
+        The data cube (without padding).
+
+    beam : ~martini.beams._BaseBeam or None
+        The beam, if any.
+
+    obj_name : str
+        Name to write in the ``OBJECT`` FITS header field (max 16 characters).
+
+    log : str
+        The log, one entry per line.
+
+    data : ~numpy.ndarray
+        The data, as written (see :func:`_cube_fits_data`).
+
+    bitpix : int, optional
+        The ``BITPIX`` of the data type written, if not that of ``data``.
+
+    Returns
+    -------
+    ~astropy.io.fits.Header
+        The header.
+    """
+    header = _cube_fits_header(datacube, beam, obj_name)
+    _add_log_history(header, log)
+    header = fits.PrimaryHDU(header=header, data=data).header.copy()
+    if bitpix is not None:
+        header["BITPIX"] = bitpix
     return header
 
 

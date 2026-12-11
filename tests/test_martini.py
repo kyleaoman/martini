@@ -785,6 +785,9 @@ class TestMartini:
             fits.open(tmp_path / f"cube.fits{extension}") as compressed,
         ):
             assert np.array_equal(compressed[0].data, uncompressed[0].data)
+        m_init.write_beam_fits(tmp_path / f"beam.fits{extension}")
+        with open(tmp_path / f"beam.fits{extension}", "rb") as f:
+            assert f.read(len(magic)) == magic
 
     def test_fits_overwrite(self, m_init, tmp_path):
         """Check that existing FITS files are only replaced if requested."""
