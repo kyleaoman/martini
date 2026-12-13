@@ -11,13 +11,13 @@ from martini._recording import _recorded_init, _recorded_call
 from martini.datacube import DataCube
 from martini.beams import _BaseBeam
 from martini.sources import SPHSource
-from martini.sph_kernels import _BaseSPHKernel
+from martini.sph_kernels import DiracDeltaKernel
 from martini.spectral_models import _BaseSpectrum
 from martini.noise import _BaseNoise
 from martini.mochi.cell_grid import CellGrid, AdaptiveCellGrid
 from martini.mochi.refinement import _BaseRefinementStrategy
 from martini.mochi.radiative_transfer import _BaseRadiativeTransfer
-from martini.mochi.interpolants import _BaseInterpolant
+from martini.mochi.interpolants import _BaseInterpolant, _INTERPOLANTS
 from martini._unit_conversion import MHI_to_Jy_inplace
 
 
@@ -106,12 +106,6 @@ class Mochi(Martini):
         provided; implementation of other noise models is straightforward. See
         :doc:`sub-module documentation </noise/index>`.
 
-    sph_kernel : _BaseSPHKernel
-        An instance of a class derived from :class:`~martini.sph_kernels._BaseSPHKernel`.
-        A description of the SPH smoothing kernel. Check simulation
-        documentation for the kernel used in a particular simulation, and
-        :doc:`SPH kernel sub-module documentation </sph_kernels/index>` for guidance.
-
     spectral_model : _BaseSpectrum
         An instance of a class derived from
         :class:`~martini.spectral_models._BaseSpectrum`.
@@ -127,15 +121,20 @@ class Mochi(Martini):
         less than twice the source distance). Only mass within this region contributes
         to the data cube.
 
-    interpolant : ~martini.mochi.interpolants._BaseInterpolant
+    interpolant : ~martini.mochi.interpolants._BaseInterpolant, optional
         Interpolates the gas particle (or gas cell) properties onto the grid, an
         instance of a subclass of :class:`~martini.mochi.interpolants._BaseInterpolant`.
-        E.g. :class:`~martini.mochi.interpolants.SPHInterpolant` or
-        :class:`~martini.mochi.interpolants.MFMInterpolant`, found in the
-        :mod:`~martini.mochi.interpolants` module. With a
-        :class:`~martini.sph_kernels.DiracDeltaKernel` use
-        :class:`~martini.mochi.interpolants.ParticleInCellInterpolant` (or
-        :class:`~martini.mochi.interpolants.VoronoiMeshInterpolant`).
+        E.g. :class:`~martini.mochi.interpolants.SPHInterpolant`,
+        :class:`~martini.mochi.interpolants.MFMInterpolant`,
+        :class:`~martini.mochi.interpolants.VoronoiMeshInterpolant` or
+        :class:`~martini.mochi.interpolants.ParticleInCellInterpolant`, found in the
+        :mod:`~martini.mochi.interpolants` module. Interpolants that use an SPH kernel
+        take it as their ``sph_kernel`` argument (if not given, the kernel preferred by
+        the source is used), others use a :class:`~martini.sph_kernels.DiracDeltaKernel`.
+        If not given, the interpolant preferred by the source is used (e.g.
+        :class:`~martini.mochi.interpolants.VoronoiMeshInterpolant` for
+        :class:`~martini.sources.tng_source.TNGSource`), with the kernel preferred by the
+        source.
 
     radiative_transfer : ~martini.mochi.radiative_transfer._BaseRadiativeTransfer
         Evaluates a mock spectral cube (of mass divided by distance squared in each
@@ -188,10 +187,9 @@ class Mochi(Martini):
         datacube: DataCube,
         beam: _BaseBeam | None = None,
         noise: _BaseNoise | None = None,
-        sph_kernel: _BaseSPHKernel,
         spectral_model: _BaseSpectrum,
         los_depth: U.Quantity[U.kpc],
-        interpolant: _BaseInterpolant,
+        interpolant: _BaseInterpolant | None = None,
         radiative_transfer: _BaseRadiativeTransfer,
         refinement_strategy: _BaseRefinementStrategy,
         adaptive_grid: bool = True,
@@ -202,13 +200,21 @@ class Mochi(Martini):
                 "Mochi requires an even number of pixels along each spatial axis of the "
                 f"datacube, got n_px_ra={datacube.n_px_ra}, n_px_dec={datacube.n_px_dec}."
             )
-        if not isinstance(interpolant, _BaseInterpolant):
+        interpolant_given = interpolant is not None
+        if interpolant is None:
+            preferred = source._preferred_interpolant
+            if preferred is None:
+                raise TypeError(
+                    f"{type(source).__name__} has no preferred interpolant, provide one "
+                    "as interpolant=... (e.g. SPHInterpolant())."
+                )
+            interpolant = _INTERPOLANTS[preferred]()
+        elif not isinstance(interpolant, _BaseInterpolant):
             raise TypeError(
                 "The interpolant must be an instance of a subclass of "
                 "martini.mochi.interpolants._BaseInterpolant (e.g. SPHInterpolant()), "
                 f"got {interpolant!r}."
             )
-        interpolant.check_kernel(sph_kernel)
         if not isinstance(radiative_transfer, _BaseRadiativeTransfer):
             raise TypeError(
                 "The radiative transfer must be an instance of a subclass of "
@@ -226,15 +232,28 @@ class Mochi(Martini):
         self.refinement_strategy = refinement_strategy
         self.adaptive_grid = adaptive_grid
         self.los_depth = los_depth
+        # interpolants that use no kernel are given a Dirac-delta kernel (the kernel
+        # preferred by the source does not apply):
+        self._match_preferred_kernel = interpolant.uses_kernel
         super().__init__(
             source=source,
             datacube=datacube,
             beam=beam,
             noise=noise,
-            sph_kernel=sph_kernel,
+            sph_kernel=(
+                interpolant.sph_kernel
+                if interpolant.uses_kernel
+                else DiracDeltaKernel()
+            ),
             spectral_model=spectral_model,
             quiet=quiet,
         )
+        if not interpolant_given:
+            self._logger.message(
+                f"Interpolant not given, using {self.interpolant} preferred for "
+                f"{type(self._source).__name__}.",
+                quiet=self.quiet,
+            )
 
         return
 

@@ -9,6 +9,7 @@ from martini.spectral_models import GaussianSpectrum, DiracDeltaSpectrum
 from martini.sph_kernels import (
     CubicSplineKernel,
     DiracDeltaKernel,
+    WendlandC2Kernel,
     _CubicSplineKernel,
     _GaussianKernel,
 )
@@ -25,12 +26,13 @@ from martini.mochi.radiative_transfer import OpticallyThinRadiativeTransfer
 from collections.abc import Iterable
 from scipy.spatial import KDTree, distance
 from martini.sph_kernels import _BaseSPHKernel
+from martini._recording import _recorded_init
 import pytest
 import numpy as np
+import contextlib
 import inspect
 import itertools
 import re
-import functools
 import warnings
 from types import SimpleNamespace
 from test_martini import (
@@ -50,30 +52,38 @@ class ManualSPHInterpolant(module_interpolants._BaseInterpolant):
     Slow, used for testing.
 
     See :meth:`interpolate`.
+
+    Parameters
+    ----------
+    sph_kernel : _BaseSPHKernel, optional
+        The SPH kernel. A :class:`~martini.sph_kernels.DiracDeltaKernel` cannot be
+        sampled at the cell centres, and raises a ``ValueError``.
     """
 
     name = "manual_sph"
+    uses_kernel = True
 
-    def check_kernel(self, sph_kernel: _BaseSPHKernel) -> None:
-        """
-        Reject a Dirac-delta kernel, which cannot be sampled at the cell centres.
-
-        Parameters
-        ----------
-        sph_kernel : _BaseSPHKernel
-            The SPH kernel.
-
-        Raises
-        ------
-        ValueError
-            If the kernel is a :class:`~martini.sph_kernels.DiracDeltaKernel`.
-        """
+    @_recorded_init
+    def __init__(self, *, sph_kernel: _BaseSPHKernel | None = None) -> None:
         if isinstance(sph_kernel, DiracDeltaKernel):
             raise ValueError(
                 "The manual_sph interpolant cannot sample a DiracDeltaKernel, use "
                 "SPHInterpolant (or MFMInterpolant, ParticleInCellInterpolant, "
                 "VoronoiMeshInterpolant)."
             )
+        self._sph_kernel = sph_kernel
+
+    @property
+    def sph_kernel(self) -> _BaseSPHKernel | None:
+        """
+        The SPH kernel given to the interpolant.
+
+        Returns
+        -------
+        _BaseSPHKernel or None
+            The kernel, or ``None`` if none was given.
+        """
+        return self._sph_kernel
 
     def interpolate(
         self,
@@ -245,6 +255,32 @@ refinement_strategies = (
     refinement.SingleOccupancyRefinement,
 )
 interpolant_ids = tuple(interpolant.name for interpolant in interpolants)
+
+
+def with_kernel(
+    interpolant: module_interpolants._BaseInterpolant, sph_kernel: _BaseSPHKernel
+) -> module_interpolants._BaseInterpolant:
+    """
+    Make a new interpolant of the same type, using an SPH kernel if it uses one.
+
+    Parameters
+    ----------
+    interpolant : ~martini.mochi.interpolants._BaseInterpolant
+        The interpolant (its type is used).
+
+    sph_kernel : ~martini.sph_kernels._BaseSPHKernel
+        The SPH kernel, ignored for interpolants that use no kernel.
+
+    Returns
+    -------
+    ~martini.mochi.interpolants._BaseInterpolant
+        The new interpolant.
+    """
+    if interpolant.uses_kernel:
+        return type(interpolant)(sph_kernel=sph_kernel)  # type: ignore[call-arg]
+    return type(interpolant)()
+
+
 interpolant_classes = {
     "sph": module_interpolants.SPHInterpolant,
     "mfm": module_interpolants.MFMInterpolant,
@@ -1922,26 +1958,42 @@ class TestComponentClasses:
     def test_names(self, interpolant, name):
         """Check that interpolants are named, and recorded (shown by str)."""
         assert interpolant.name == name
-        assert str(interpolant) == f"{type(interpolant).__name__}()"
+        assert str(interpolant) == (
+            f"{type(interpolant).__name__}(\n    sph_kernel=None,\n)"
+            if interpolant.uses_kernel
+            else f"{type(interpolant).__name__}()"
+        )
 
-    def test_check_kernel(self):
-        """Check the kernels that interpolants reject or warn about."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")  # no warnings for the usual kernels
-            for interpolant in interpolants:
-                if not isinstance(
-                    interpolant, module_interpolants.ParticleInCellInterpolant
-                ):
-                    interpolant.check_kernel(CubicSplineKernel())
-            module_interpolants.ParticleInCellInterpolant().check_kernel(
-                DiracDeltaKernel()
+    def test_interpolant_kernels(self):
+        """Check which interpolants take an SPH kernel, and kernels they reject."""
+        for interpolant in interpolants:
+            assert interpolant.sph_kernel is None
+            assert interpolant.uses_kernel == (
+                interpolant.name in ("sph", "mfm", "manual_sph")
             )
-        with pytest.warns(UserWarning, match="ignores the SPH kernel"):
-            module_interpolants.ParticleInCellInterpolant().check_kernel(
-                CubicSplineKernel()
+        sph_kernel = CubicSplineKernel()
+        for interpolant_class in (
+            module_interpolants.SPHInterpolant,
+            module_interpolants.MFMInterpolant,
+        ):
+            assert interpolant_class(sph_kernel=sph_kernel).sph_kernel is sph_kernel
+        with pytest.raises(TypeError):
+            module_interpolants.VoronoiMeshInterpolant(
+                sph_kernel=sph_kernel  # type: ignore[call-arg]
             )
         with pytest.raises(ValueError, match="cannot sample a DiracDeltaKernel"):
-            ManualSPHInterpolant().check_kernel(DiracDeltaKernel())
+            ManualSPHInterpolant(sph_kernel=DiracDeltaKernel())
+
+    def test_interpolants_by_name(self):
+        """Check that the interpolants preferred by sources can be looked up by name."""
+        for name, interpolant_class in module_interpolants._INTERPOLANTS.items():
+            assert interpolant_class.name == name
+        assert set(module_interpolants._INTERPOLANTS) == {
+            "sph",
+            "mfm",
+            "voronoi_mesh",
+            "particle_in_cell",
+        }
 
     @pytest.mark.parametrize(
         ("component", "name", "representation"),
@@ -1993,10 +2045,11 @@ class TestComponentClasses:
                 channel_width=4 * U.km / U.s,
                 spectral_centre=210 * U.km / U.s,
             ),
-            sph_kernel=CubicSplineKernel(),
             spectral_model=DiracDeltaSpectrum(),
             los_depth=2 * U.kpc,
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             radiative_transfer=OpticallyThinRadiativeTransfer(),
             refinement_strategy=refinement.HalfParticleScaleRefinement(),
         )
@@ -2008,7 +2061,8 @@ class TestComponentClasses:
         assert text.startswith("Mochi(\n")
         for line in (
             "    los_depth=2.0 kpc,",
-            "    interpolant=SPHInterpolant(),",
+            "    interpolant=SPHInterpolant(",
+            "        sph_kernel=CubicSplineKernel(),",
             "    radiative_transfer=OpticallyThinRadiativeTransfer(),",
             "    refinement_strategy=HalfParticleScaleRefinement(",
             "        stop_iter=8,",
@@ -2022,6 +2076,100 @@ class TestComponentClasses:
         assert "half_particle_scale), took " in log
         assert " onto the cells (sph), took " in log
         assert "Assembled cube (optically_thin), took " in log
+
+    @pytest.mark.parametrize(
+        ("preferred", "interpolant", "expected"),
+        (
+            (None, None, None),
+            ("voronoi_mesh", None, module_interpolants.VoronoiMeshInterpolant),
+            ("mfm", None, module_interpolants.MFMInterpolant),
+            (
+                "voronoi_mesh",
+                module_interpolants.SPHInterpolant(),
+                module_interpolants.SPHInterpolant,
+            ),
+        ),
+    )
+    def test_preferred_interpolant(
+        self, many_particle_source, preferred, interpolant, expected
+    ):
+        """
+        Check the choice of interpolant.
+
+        The interpolant preferred by the source is used if none is given, and without
+        either an error is raised. A given interpolant is used without a warning.
+        """
+        kwargs = self._mochi_kwargs(many_particle_source)
+        kwargs["source"]._preferred_interpolant = preferred
+        kwargs["source"]._preferred_kernel = CubicSplineKernel
+        kwargs["interpolant"] = interpolant
+        if expected is None:
+            with pytest.raises(TypeError, match="has no preferred interpolant"):
+                Mochi(quiet=True, **kwargs)
+            return
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            m = Mochi(quiet=True, **kwargs)
+        assert type(m.interpolant) is expected
+        if interpolant is None:
+            assert any(
+                record[11:].startswith(
+                    f"Interpolant not given, using {expected.__name__}("
+                )
+                for record in m._logger.records
+            )
+        else:
+            assert m.interpolant is interpolant
+        if expected.uses_kernel:
+            assert type(m.sph_kernel) is CubicSplineKernel
+        else:
+            assert type(m.sph_kernel) is DiracDeltaKernel
+
+    @pytest.mark.parametrize(
+        ("interpolant", "expected"),
+        (
+            (module_interpolants.SPHInterpolant(), "preferred"),
+            (
+                module_interpolants.SPHInterpolant(sph_kernel=CubicSplineKernel()),
+                "warning",
+            ),
+            (
+                module_interpolants.MFMInterpolant(sph_kernel=CubicSplineKernel()),
+                "warning",
+            ),
+            (module_interpolants.ParticleInCellInterpolant(), "dirac"),
+            (module_interpolants.VoronoiMeshInterpolant(), "dirac"),
+        ),
+    )
+    def test_preferred_kernel(self, many_particle_source, interpolant, expected):
+        """
+        Check the choice of SPH kernel.
+
+        Interpolants that use a kernel use the kernel preferred by the source if none is
+        given, and a different kernel gives a warning. Interpolants that use no kernel
+        are given a Dirac-delta kernel, without a warning.
+        """
+        kwargs = self._mochi_kwargs(many_particle_source)
+        kwargs["source"]._preferred_kernel = WendlandC2Kernel
+        kwargs["interpolant"] = interpolant
+        with warnings.catch_warnings():
+            if expected == "warning":
+                ctx = pytest.warns(UserWarning, match="does not match the kernel")
+            else:
+                warnings.simplefilter("error")
+                ctx = contextlib.nullcontext()
+            with ctx:
+                m = Mochi(quiet=True, **kwargs)
+        if expected == "preferred":
+            assert type(m.sph_kernel) is WendlandC2Kernel
+        elif expected == "warning":
+            assert m.sph_kernel is interpolant.sph_kernel
+        else:
+            assert type(m.sph_kernel) is DiracDeltaKernel
+        # the interpolant is not changed:
+        assert interpolant.sph_kernel is (
+            None if expected in ("preferred", "dirac") else m.sph_kernel
+        )
 
     @pytest.mark.parametrize("stokes_axis", (False, True))
     def test_cube_layout(self, many_particle_source, stokes_axis):
@@ -2609,10 +2757,11 @@ class TestMochi:
         kwargs = dict(
             radiative_transfer=OpticallyThinRadiativeTransfer(),
             refinement_strategy=refinement.HalfParticleScaleRefinement(),
-            sph_kernel=CubicSplineKernel(),
             spectral_model=DiracDeltaSpectrum(),
             los_depth=self.los_depth,
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             quiet=True,
         )
         return Mochi(source=source, datacube=datacube, **(kwargs | overrides))
@@ -2677,9 +2826,10 @@ class TestMochi:
                 refinement_strategy=refinement.HalfParticleScaleRefinement(),
                 source=many_particle_source(),
                 datacube=dc_zeros_basic,
-                sph_kernel=CubicSplineKernel(),
                 spectral_model=DiracDeltaSpectrum(),
-                interpolant=module_interpolants.SPHInterpolant(),
+                interpolant=module_interpolants.SPHInterpolant(
+                    sph_kernel=CubicSplineKernel()
+                ),
             )
 
     @pytest.mark.parametrize(
@@ -2757,10 +2907,11 @@ class TestMochi:
             source=source,
             datacube=dc_zeros_basic,
             beam=GaussianBeam(),
-            sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=self.los_depth,
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             quiet=True,
         )
         m._prepare_insertion()
@@ -2798,10 +2949,11 @@ class TestMochi:
                 px_size=15 * U.arcsec,
             ),
             beam=GaussianBeam(),
-            sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=los_depth,
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
@@ -2875,10 +3027,11 @@ class TestMochi:
             ),
             datacube=DataCube(**datacube_kwargs),
             beam=GaussianBeam(),
-            sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=los_depth,
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
@@ -2922,10 +3075,11 @@ class TestMochi:
             ),
             datacube=DataCube(**datacube_kwargs),
             beam=GaussianBeam(),
-            sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=los_depth,
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
@@ -2992,10 +3146,11 @@ class TestMochi:
                     px_size=px_size,
                 ),
                 beam=GaussianBeam(),
-                sph_kernel=CubicSplineKernel(),
                 spectral_model=GaussianSpectrum(),
                 los_depth=self.los_depth,
-                interpolant=module_interpolants.SPHInterpolant(),
+                interpolant=module_interpolants.SPHInterpolant(
+                    sph_kernel=CubicSplineKernel()
+                ),
                 quiet=True,
             )
 
@@ -3090,10 +3245,11 @@ class TestMochi:
             source=many_particle_source(),
             datacube=dc_zeros_basic,
             beam=beam,
-            sph_kernel=CubicSplineKernel(),
             spectral_model=GaussianSpectrum(),
             los_depth=self.los_depth,
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             quiet=True,
         )
         m._prepare_insertion()
@@ -3139,12 +3295,6 @@ class TestMochi:
         source = many_particle_source(hsm_g=0.5 * U.kpc)
         beam = GaussianBeam()
         spectral_model = spectral_model()
-        # particle-in-cell ignores the kernel (and warns otherwise):
-        sph_kernel = (
-            DiracDeltaKernel()
-            if isinstance(interpolant, module_interpolants.ParticleInCellInterpolant)
-            else CubicSplineKernel()
-        )
         m = Mochi(
             radiative_transfer=OpticallyThinRadiativeTransfer(),
             source=source,
@@ -3152,9 +3302,8 @@ class TestMochi:
             beam=beam,
             noise=None,
             spectral_model=spectral_model,
-            sph_kernel=sph_kernel,
             los_depth=self.los_depth,
-            interpolant=interpolant,
+            interpolant=with_kernel(interpolant, CubicSplineKernel()),
             adaptive_grid=adaptive_grid,
             refinement_strategy=refinement_strategy(),
         )
@@ -3170,7 +3319,9 @@ class TestMochi:
             return self._make_mochi(
                 many_particle_source(hsm_g=0.5 * U.kpc),
                 dc_zeros_basic.copy(),
-                interpolant=module_interpolants.MFMInterpolant(),
+                interpolant=module_interpolants.MFMInterpolant(
+                    sph_kernel=CubicSplineKernel()
+                ),
                 adaptive_grid=adaptive_grid,
             )
 
@@ -3237,7 +3388,9 @@ class TestMochi:
         m = self._make_mochi(
             many_particle_source(hsm_g=0.5 * U.kpc),
             dc_zeros_basic.copy(),
-            interpolant=module_interpolants.MFMInterpolant(),
+            interpolant=module_interpolants.MFMInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
         )
         m._prepare_insertion()
         cell_grid = m._make_cell_grid()
@@ -3408,9 +3561,10 @@ class TestMochi:
             datacube=dc_zeros,
             beam=GaussianBeam(),
             spectral_model=GaussianSpectrum(),
-            sph_kernel=CubicSplineKernel(),
             los_depth=8 * U.kpc,  # deep enough to contain the particle's kernel
-            interpolant=module_interpolants.SPHInterpolant(),
+            interpolant=module_interpolants.SPHInterpolant(
+                sph_kernel=CubicSplineKernel()
+            ),
             quiet=True,
         )
         m.insert_source_in_cube()
@@ -3469,21 +3623,41 @@ def mochi_factory(request):
 
     Yields
     ------
-    functools.partial
-        :class:`~martini.mochi.mochi.Mochi` with ``los_depth``, ``interpolant`` and
+    ~collections.abc.Callable
+        Makes :class:`~martini.mochi.mochi.Mochi` with ``los_depth``, ``interpolant`` and
         ``adaptive_grid`` set.
     """
     interpolant, adaptive_grid = getattr(
         request, "param", (module_interpolants.SPHInterpolant(), True)
     )
-    yield functools.partial(
-        Mochi,
-        radiative_transfer=OpticallyThinRadiativeTransfer(),
-        refinement_strategy=refinement.HalfParticleScaleRefinement(),
-        los_depth=2 * U.kpc,
-        interpolant=interpolant,
-        adaptive_grid=adaptive_grid,
-    )
+
+    def make(*, sph_kernel: _BaseSPHKernel, **kwargs) -> Mochi:
+        """
+        Make the Mochi object, giving the SPH kernel to the interpolant.
+
+        Parameters
+        ----------
+        sph_kernel : ~martini.sph_kernels._BaseSPHKernel
+            The SPH kernel, ignored if the interpolant uses no kernel.
+
+        **kwargs : dict
+            Further arguments of :class:`~martini.mochi.mochi.Mochi`.
+
+        Returns
+        -------
+        ~martini.mochi.mochi.Mochi
+            The Mochi object.
+        """
+        return Mochi(
+            radiative_transfer=OpticallyThinRadiativeTransfer(),
+            refinement_strategy=refinement.HalfParticleScaleRefinement(),
+            los_depth=2 * U.kpc,
+            interpolant=with_kernel(interpolant, sph_kernel),
+            adaptive_grid=adaptive_grid,
+            **kwargs,
+        )
+
+    yield make
 
 
 class TestMochiOrientation:
@@ -3577,22 +3751,16 @@ class TestMochiMassAccuracy:
             beam=GaussianBeam(),
             noise=None,
             spectral_model=spectral_model(),
-            sph_kernel=sph_kernel(),
             los_depth=8 * U.kpc,  # deep enough to contain the particle's kernel
-            interpolant=interpolant,
             adaptive_grid=adaptive_grid,
             quiet=True,
         )
         if kernel_name == "DiracDeltaKernel" and interpolant_name == "manual_sph":
             # manual_sph cannot sample a Dirac-delta kernel:
             with pytest.raises(ValueError, match="DiracDeltaKernel"):
-                Mochi(**mochi_kwargs)
+                with_kernel(interpolant, sph_kernel())
             return
-        if kernel_name != "DiracDeltaKernel" and interpolant_name == "particle_in_cell":
-            with pytest.warns(UserWarning, match="particle_in_cell"):
-                m = Mochi(**mochi_kwargs)
-        else:
-            m = Mochi(**mochi_kwargs)
+        m = Mochi(interpolant=with_kernel(interpolant, sph_kernel()), **mochi_kwargs)
         m.insert_source_in_cube()
         if interpolant_name == "voronoi_mesh":
             # A single Voronoi cell fills the whole grid uniformly, including the padded

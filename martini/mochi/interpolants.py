@@ -357,29 +357,34 @@ class _BaseInterpolant(_Recorded, metaclass=ABCMeta):
     """
     Base class for interpolants of particle properties onto a cell grid.
 
-    Subclasses set :attr:`name` and implement :meth:`interpolate`. They may override
-    :meth:`check_kernel` to check that they can use an SPH kernel.
-    :class:`~martini.mochi.mochi.Mochi` passes the same options to every interpolant
-    (``ncpu``, ``compiled``, ``mem_allowance_GB``), each takes those that it uses as
-    keyword arguments of :meth:`interpolate` and absorbs the rest with ``**kwargs``.
+    Subclasses set :attr:`name` and implement :meth:`interpolate`. Interpolants that
+    use an SPH kernel set :attr:`uses_kernel` and take the kernel as an argument (see
+    :class:`_ScatterInterpolant`), others are given a
+    :class:`~martini.sph_kernels.DiracDeltaKernel` by
+    :class:`~martini.mochi.mochi.Mochi`. :class:`~martini.mochi.mochi.Mochi` passes the
+    same options to every interpolant (``ncpu``, ``compiled``, ``mem_allowance_GB``),
+    each takes those that it uses as keyword arguments of :meth:`interpolate` and absorbs
+    the rest with ``**kwargs``.
     """
 
     name: str
+    uses_kernel: bool = False
 
     @_recorded_init
     def __init__(self) -> None:
         return
 
-    def check_kernel(self, sph_kernel: _BaseSPHKernel) -> None:
+    @property
+    def sph_kernel(self) -> _BaseSPHKernel | None:
         """
-        Check that the interpolant can use an SPH kernel (any kernel by default).
+        The SPH kernel given to the interpolant.
 
-        Parameters
-        ----------
-        sph_kernel : _BaseSPHKernel
-            The SPH kernel.
+        Returns
+        -------
+        ~martini.sph_kernels._BaseSPHKernel or None
+            ``None`` for interpolants that do not use a kernel.
         """
-        return
+        return None
 
     @abstractmethod
     def interpolate(
@@ -450,9 +455,42 @@ class _ScatterInterpolant(_BaseInterpolant):
     Particles are found near cells with a fast search (of the uniform grid or the tree of
     adaptive cells), kernel weights are evaluated in compiled code where available, and
     particles are processed in batches if the memory allowance requires.
+
+    Parameters
+    ----------
+    sph_kernel : ~martini.sph_kernels._BaseSPHKernel, optional
+        An instance of a class derived from :class:`~martini.sph_kernels._BaseSPHKernel`.
+        A description of the SPH smoothing kernel. Sources for simulations with a known
+        kernel (e.g. :class:`~martini.sources.eagle_source.EAGLESource`) set it
+        automatically. A warning is issued if a kernel not matching this automatic
+        setting is given. Otherwise a kernel must be given: check simulation
+        documentation for the kernel used in a particular simulation, and
+        :doc:`SPH kernel sub-module documentation </sph_kernels/index>` for guidance.
     """
 
     mfm: bool
+    uses_kernel = True
+
+    @_recorded_init
+    def __init__(self, *, sph_kernel: _BaseSPHKernel | None = None) -> None:
+        self._sph_kernel = sph_kernel
+        return
+
+    @property
+    def sph_kernel(self) -> _BaseSPHKernel | None:
+        """
+        The SPH kernel given to the interpolant.
+
+        :class:`~martini.mochi.mochi.Mochi` uses the kernel preferred by the source if
+        this is ``None``, see :attr:`~martini.mochi.mochi.Mochi.sph_kernel` for the kernel
+        in use.
+
+        Returns
+        -------
+        ~martini.sph_kernels._BaseSPHKernel or None
+            The kernel, or ``None`` if none was given.
+        """
+        return self._sph_kernel
 
     def interpolate(
         self,
@@ -1328,6 +1366,12 @@ class SPHInterpolant(_ScatterInterpolant):
     The kernel-weighted conserved quantities (mass, momentum, mass-weighted extra
     fields) of the particles are deposited into the cells, and the fields are the
     ratios of the deposited quantities to the deposited mass.
+
+    Parameters
+    ----------
+    sph_kernel : ~martini.sph_kernels._BaseSPHKernel, optional
+        The SPH smoothing kernel. If not given, the kernel preferred by the source is
+        used. See :class:`_ScatterInterpolant`.
     """
 
     name = "sph"
@@ -1340,6 +1384,12 @@ class MFMInterpolant(_ScatterInterpolant):
 
     As :class:`SPHInterpolant`, but each particle's contributions are scaled by its
     volume, from the kernel totals of the cells (without tensor gradient interpolation).
+
+    Parameters
+    ----------
+    sph_kernel : ~martini.sph_kernels._BaseSPHKernel, optional
+        The SPH smoothing kernel. If not given, the kernel preferred by the source is
+        used. See :class:`_ScatterInterpolant`.
     """
 
     name = "mfm"
@@ -1543,21 +1593,6 @@ class ParticleInCellInterpolant(_BaseInterpolant):
 
     name = "particle_in_cell"
 
-    def check_kernel(self, sph_kernel: _BaseSPHKernel) -> None:
-        """
-        Warn that the SPH kernel is ignored, unless it is a Dirac-delta kernel.
-
-        Parameters
-        ----------
-        sph_kernel : _BaseSPHKernel
-            The SPH kernel.
-        """
-        if not isinstance(sph_kernel, DiracDeltaKernel):
-            warnings.warn(
-                "The particle_in_cell interpolant ignores the SPH kernel and deposits "
-                "particles as points, use DiracDeltaKernel to make this explicit."
-            )
-
     def interpolate(
         self,
         positions: U.Quantity[U.pix],
@@ -1577,9 +1612,8 @@ class ParticleInCellInterpolant(_BaseInterpolant):
         This is zeroth-order particle-in-cell assignment: each particle is deposited
         entirely in the cell that contains it, with no spreading to neighbouring cells. On
         adaptive grids this differs from "nearest grid point" assignment, because the
-        nearest cell centre is not necessarily the centre of the containing cell. It is
-        intended for use with :class:`~martini.sph_kernels.DiracDeltaKernel`, the SPH
-        kernel is otherwise ignored. Cells containing several particles take their
+        nearest cell centre is not necessarily the centre of the containing cell. No SPH
+        kernel is used. Cells containing several particles take their
         gas-mass-weighted mean properties (e.g. velocity, temperature), so a refinement
         strategy such as :class:`~martini.mochi.refinement.SingleOccupancyRefinement` may
         be preferable.
@@ -1732,3 +1766,16 @@ class ParticleInCellInterpolant(_BaseInterpolant):
             tuple(np.floor(scaled[inside]).astype(np.intp).T), tuple(grid_shape)
         )
         return containing_cells
+
+
+# The interpolants by name, to look up the interpolant preferred by a source (see
+# martini.sources.sph_source.SPHSource._preferred_interpolant):
+_INTERPOLANTS: dict[str, type[_BaseInterpolant]] = {
+    interpolant.name: interpolant
+    for interpolant in (
+        SPHInterpolant,
+        MFMInterpolant,
+        VoronoiMeshInterpolant,
+        ParticleInCellInterpolant,
+    )
+}
