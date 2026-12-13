@@ -1223,8 +1223,8 @@ class _BaseMartini(_Recorded):
                     U.Jy / U.arcsec**2,
                     equivalencies=[self._datacube.arcsec2_to_pix],
                 )
-        if not quiet and not _no_summary:
-            self._log_insertion_summary()
+        if not _no_summary:
+            self._log_insertion_summary(quiet=quiet)
         return
 
     def _insert_flux(
@@ -1448,13 +1448,18 @@ class _BaseMartini(_Recorded):
             else ()
         )
 
-    def _log_insertion_summary(self) -> None:
+    def _log_insertion_summary(self, *, quiet: bool) -> None:
         """
         Log a summary of the cube after inserting the source.
 
         The flux density and mass in the cube (excluding padding), with the mass as a
         fraction of the source mass before and after pruning, and the maximum and median
         non-zero pixel.
+
+        Parameters
+        ----------
+        quiet : bool
+            If ``True``, record the summary in the log without printing it.
         """
         # sum over (views of) the cube first, then apply scalar factors, to avoid
         # allocating cube-sized temporary arrays:
@@ -1474,6 +1479,7 @@ class _BaseMartini(_Recorded):
             f" {inserted_mass:.2e}",
             *self._mass_fraction_messages(inserted_mass),
             *self._pixel_messages(),
+            quiet=quiet,
             extra_indent=1,
         )
         return
@@ -1989,13 +1995,13 @@ class Martini(_BaseMartini):
                 U.Jy * U.beam**-1,
                 equivalencies=U.beam_angular_area(self.beam.area),
             )
-        if not self.quiet:
-            self._logger.message(
-                "Data cube RMS after beam convolution:"
-                f" {np.std(self._datacube._array):.2e}",
-                *self._pixel_messages(),
-                extra_indent=1,
-            )
+        self._logger.message(
+            "Data cube RMS after beam convolution:"
+            f" {np.std(self._datacube._array):.2e}",
+            *self._pixel_messages(),
+            quiet=self.quiet,
+            extra_indent=1,
+        )
         return
 
     @_requires_locked
@@ -2055,14 +2061,14 @@ class Martini(_BaseMartini):
                     equivalencies=[self._datacube.arcsec2_to_pix],
                 )
             self._datacube._array += noise_cube
-        if not self.quiet:
-            when = "after" if cube_convolved else "before"
-            self._logger.message(
-                f"Noise cube RMS: {np.std(noise_cube):.2e} ({when} beam convolution).",
-                f"Data cube RMS after noise addition ({when} beam convolution): "
-                f"{np.std(self._datacube._array):.2e}",
-                extra_indent=1,
-            )
+        when = "after" if cube_convolved else "before"
+        self._logger.message(
+            f"Noise cube RMS: {np.std(noise_cube):.2e} ({when} beam convolution).",
+            f"Data cube RMS after noise addition ({when} beam convolution): "
+            f"{np.std(self._datacube._array):.2e}",
+            quiet=self.quiet,
+            extra_indent=1,
+        )
         return
 
     @_requires_locked
@@ -2584,21 +2590,21 @@ class GlobalProfile(_BaseMartini):
             )
             * U.pix**2
         ).to(U.Jy)
-        if not quiet:
-            # Need a slightly different calculation for a completely unresolved source.
-            inserted_flux_density = self.spectrum.sum()
-            inserted_mass = _spectrum_HI_mass(
-                self.spectrum,
-                self._datacube.velocity_channel_edges,
-                self.source.distance,
-            )
-            self._logger.message(
-                f"Flux density in spectrum: {inserted_flux_density:.2e}",
-                f"Mass in spectrum (assuming distance {self.source.distance:.2f}):"
-                f" {inserted_mass:.2e}",
-                *self._mass_fraction_messages(inserted_mass),
-                extra_indent=1,
-            )
+        # Need a slightly different calculation for a completely unresolved source.
+        inserted_flux_density = self.spectrum.sum()
+        inserted_mass = _spectrum_HI_mass(
+            self.spectrum,
+            self._datacube.velocity_channel_edges,
+            self.source.distance,
+        )
+        self._logger.message(
+            f"Flux density in spectrum: {inserted_flux_density:.2e}",
+            f"Mass in spectrum (assuming distance {self.source.distance:.2f}):"
+            f" {inserted_mass:.2e}",
+            *self._mass_fraction_messages(inserted_mass),
+            quiet=quiet,
+            extra_indent=1,
+        )
 
     @property
     @U.quantity_input

@@ -621,20 +621,21 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier, metaclass=ABCMeta):
             If ``True``, don't raise error if validation fails.
 
         quiet : bool
-            If ``True``, suppress reports on smoothing lengths.
+            If ``True``, record the report on smoothing lengths in the log without
+            printing it.
         """
-        if not quiet:
-            logger = self._logger if self._logger is not None else _ProgressLogger()
-            logger.message(f"{self.__class__.__name__} validation:")
-            logger.message(
-                f"Median smoothing length: {np.median(sm_lengths)}",
-                f"Minimum smoothing length: {np.min(sm_lengths)}",
-                f"Maximum smoothing length: {np.max(sm_lengths)}",
-                f"Smoothing length histogram (np.histogram): {np.histogram(sm_lengths)}",
-                f"{np.sum(np.logical_not(valid))} / {sm_lengths.size} smoothing lengths"
-                " fail validation.",
-                extra_indent=1,
-            )
+        logger = self._logger if self._logger is not None else _ProgressLogger()
+        logger.message(f"{self.__class__.__name__} validation:", quiet=quiet)
+        logger.message(
+            f"Median smoothing length: {np.median(sm_lengths)}",
+            f"Minimum smoothing length: {np.min(sm_lengths)}",
+            f"Maximum smoothing length: {np.max(sm_lengths)}",
+            f"Smoothing length histogram (np.histogram): {np.histogram(sm_lengths)}",
+            f"{np.sum(np.logical_not(valid))} / {sm_lengths.size} smoothing lengths"
+            " fail validation.",
+            quiet=quiet,
+            extra_indent=1,
+        )
         if not noraise:
             raise RuntimeError(msg)
         return

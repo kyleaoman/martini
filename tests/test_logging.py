@@ -655,11 +655,18 @@ class TestMartiniMessages:
         """Check that a quiet run prints nothing but still records its log."""
         m_init.quiet = True
         m_init.insert_source_in_cube(progressbar=False)
+        m_init.add_noise()
+        m_init.convolve_beam()
         assert capsys.readouterr().out == ""
-        assert any(
-            record[11:].startswith("Source inserted in data cube, took ")
-            for record in m_init._logger.records
-        )
+        messages = [record[11:] for record in m_init._logger.records]
+        for start in (
+            "Source inserted in data cube, took ",
+            # the summaries are recorded too:
+            "  Flux density in cube: ",
+            "  Noise cube RMS: ",
+            "  Data cube RMS after beam convolution: ",
+        ):
+            assert any(message.startswith(start) for message in messages), start
 
     def test_global_profile_messages(self, gp, mass_percentages):
         """Check that GlobalProfile names the spectrum in its messages."""
