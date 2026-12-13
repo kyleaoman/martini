@@ -16,10 +16,15 @@ from martini.sources import (
     SWIFTGalaxySource,
     CombinedSource,
     EmptySourceWarning,
+    EAGLESource,
+    FIRESource,
+    SimbaSource,
+    MagneticumSource,
+    SOSource,
 )
 from martini.L_coords import L_coords
 from martini import Martini
-from martini.sph_kernels import CubicSplineKernel
+from martini.sph_kernels import CubicSplineKernel, WendlandC2Kernel, WendlandC6Kernel
 from martini.spectral_models import GaussianSpectrum
 from martini.sources._extra_cartesian_transforms import (
     translate,
@@ -1479,6 +1484,23 @@ def test_preview_few_particles_in_view(single_particle_source, lim, n_in):
     plt.close(figure)
 
 
+@pytest.mark.parametrize(
+    "source_class, kernel",
+    (
+        (SPHSource, None),
+        (EAGLESource, WendlandC2Kernel),
+        (FIRESource, CubicSplineKernel),
+        (SimbaSource, CubicSplineKernel),
+        (MagneticumSource, WendlandC6Kernel),
+        (TNGSource, None),  # moving mesh: no formal SPH kernel
+        (SOSource, None),
+    ),
+)
+def test_preferred_kernel(source_class, kernel):
+    """Check the SPH kernel preferred by each source (the kernel of the simulation)."""
+    assert source_class._preferred_kernel is kernel
+
+
 class TestEagleSource:
     """Test the functionality of the EAGLE-specific source module."""
 
@@ -1824,12 +1846,25 @@ class TestSWIFTGalaxySource:
             == b"Cubic spline (M4)"
         )
         source = SWIFTGalaxySource(swift_galaxy, position=self.position)
+        assert source._preferred_kernel is CubicSplineKernel
         # compact support of the cubic spline per SWIFT smoothing length, and FWHM per
         # compact support:
         assert U.allclose(
             source.hsm_g,
             swift_galaxy.gas.smoothing_lengths.to_astropy() * 1.825742 * 0.722352,
         )
+
+    @pytest.mark.parametrize(
+        "kernel_function", (b"Wendland C4", b"Quintic spline (M6)")
+    )
+    def test_kernel_not_implemented(self, swift_galaxy, kernel_function, monkeypatch):
+        """Check that a kernel that MARTINI doesn't implement gives a warning."""
+        monkeypatch.setitem(
+            swift_galaxy.metadata.hydro_scheme, "Kernel function", kernel_function
+        )
+        with pytest.warns(UserWarning, match="please contact"):
+            source = SWIFTGalaxySource(swift_galaxy, position=self.position)
+        assert source._preferred_kernel is None
 
     def test_fHI_g(self, swift_galaxy):
         """Check that given HI fractions are used instead of those of the galaxy."""
@@ -1882,6 +1917,18 @@ class TestColibreSource:
 
 class TestCombinedSource:
     """Test the functionality of the combined source module."""
+
+    def test_preferred_kernel(self, single_particle_source):
+        """Check that the preferred kernel is the one shared by all sources, if any."""
+        sources = [single_particle_source() for _ in range(3)]
+        assert CombinedSource(sources)._preferred_kernel is None
+        for source in sources:
+            source._preferred_kernel = WendlandC2Kernel
+        assert CombinedSource(sources)._preferred_kernel is WendlandC2Kernel
+        sources[1]._preferred_kernel = CubicSplineKernel
+        assert CombinedSource(sources)._preferred_kernel is None
+        with pytest.raises(AttributeError, match="cannot be set"):
+            CombinedSource(sources)._preferred_kernel = WendlandC2Kernel
 
     def test_combined_particles(self, combined_source):
         """Check that properties of combined source particles are those of each source."""
