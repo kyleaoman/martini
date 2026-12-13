@@ -170,4 +170,20 @@ class SWIFTGalaxySource(SPHSource):
             **particles,
         )
         self._preferred_kernel = preferred_kernel
+        scheme = galaxy.metadata.hydro_scheme.get("Scheme", b"").decode()
+        if scheme.startswith("GIZMO MFM"):
+            self._preferred_interpolant = "mfm"
+        elif scheme.startswith("GIZMO MFV"):
+            warn(
+                f"The snapshot uses the {scheme} hydrodynamics scheme, which MOCHI does "
+                "not implement. Pass another interpolant to Mochi as interpolant=... . "
+                "If you need this scheme, please contact kyle.a.oman@durham.ac.uk or "
+                "open an issue at https://github.com/kyleaoman/martini/issues.",
+                UserWarning,
+            )
+            self._preferred_interpolant = None
+        elif "moving mesh" in scheme:
+            self._preferred_interpolant = "voronoi_mesh"
+        else:
+            self._preferred_interpolant = "sph"
         return

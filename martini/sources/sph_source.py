@@ -361,6 +361,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
 
     _lock_message_name = "source"
     _preferred_kernel: "type[_BaseSPHKernel] | None" = None
+    _preferred_interpolant: str | None = "sph"
     # public attributes that define the particles or where they are placed on the sky:
     _protected_attributes = frozenset(
         (
