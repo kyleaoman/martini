@@ -13,7 +13,7 @@ from .._util import (
     _position_from_deprecated_args,
     _SOURCE_POSITION_ARGS,
 )
-from ..sph_kernels import _WendlandC2Kernel, find_fwhm
+from ..sph_kernels import _WendlandC2Kernel, WendlandC2Kernel, find_fwhm
 from ..L_coords import L_coords
 from os.path import join, normpath, sep
 import astropy.units as U
@@ -107,6 +107,7 @@ class EAGLESource(SPHSource):
 
     # credentials are not recorded:
     _redacted_arguments = ("db_key",)
+    _preferred_kernel = WendlandC2Kernel
 
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}

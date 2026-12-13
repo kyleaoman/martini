@@ -32,13 +32,16 @@ Once all of the component modules are set up, creating an instance of
         m.write_fits("mock.fits")
 
 The arguments to the various modules are omitted here (replaced with ``...``), check the
-documentation pages of each module for details. The ``source``, ``datacube``,
-``sph_kernel`` and ``spectral_model`` arguments are mandatory. The ``beam`` is optional in
-case you want an "intrinsic" observation of the source without convolution with a beam,
-and the ``noise`` is also optional in case you don't want any in your mock observation (or
-perhaps want to later insert your mock into an observed noise cube). There is one more
-optional argument ``quiet`` (defaulting to ``False``) that can be switched on for batch
-jobs where you don't want any log messages.
+documentation pages of each module for details. The ``source``, ``datacube`` and
+``spectral_model`` arguments are mandatory. The ``sph_kernel`` can be omitted for
+sources of simulations with a known SPH kernel (EAGLE, FIRE, Simba, Magneticum and
+SWIFT-based simulations such as Colibre), which then use the kernel of the simulation
+(see :doc:`SPH kernels </sph_kernels/index>`); for other sources it is mandatory. The
+``beam`` is optional in case you want an "intrinsic" observation of the source without
+convolution with a beam, and the ``noise`` is also optional in case you don't want any
+in your mock observation (or perhaps want to later insert your mock into an observed
+noise cube). There is one more optional argument ``quiet`` (defaulting to ``False``)
+that can be switched on for batch jobs where you don't want any log messages.
 
 Using the component modules
 +++++++++++++++++++++++++++

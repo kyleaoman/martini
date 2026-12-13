@@ -4,10 +4,17 @@ Provides the :class:`~martini.sources.swiftgalaxy_source.SWIFTGalaxySource` clas
 Facilitates working with SWIFT simulations as input.
 """
 
+from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
 from typing import TYPE_CHECKING, Union
 from .sph_source import SPHSource
+from ..sph_kernels import (
+    CubicSplineKernel,
+    QuarticSplineKernel,
+    WendlandC2Kernel,
+    WendlandC6Kernel,
+)
 from .._recording import _recorded_init
 from .._util import (
     deprecated_args,
@@ -125,6 +132,22 @@ class SWIFTGalaxySource(SPHSource):
             "Wendland C4": 0.560649,
             "Wendland C6": 0.504964,
         }[kernel_function]
+        preferred_kernel = {
+            "Quartic spline (M5)": QuarticSplineKernel,
+            "Quintic spline (M6)": None,  # not implemented in martini
+            "Cubic spline (M4)": CubicSplineKernel,
+            "Wendland C2": WendlandC2Kernel,
+            "Wendland C4": None,  # not implemented in martini
+            "Wendland C6": WendlandC6Kernel,
+        }[kernel_function]
+        if preferred_kernel is None:
+            warn(
+                f"The snapshot uses the {kernel_function} SPH kernel, which MARTINI does "
+                "not implement. Pass another kernel to Martini as sph_kernel=... . If "
+                "you need this kernel, please contact kyle.a.oman@durham.ac.uk "
+                "or open an issue at https://github.com/kyleaoman/martini/issues.",
+                UserWarning,
+            )
         hsm_g = (
             galaxy.gas.smoothing_lengths.to_astropy()
             * compact_support_per_h
@@ -146,4 +169,5 @@ class SWIFTGalaxySource(SPHSource):
             coordinate_axis=1,
             **particles,
         )
+        self._preferred_kernel = preferred_kernel
         return

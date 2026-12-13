@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from martplotlib.figure import Figure
+    from ..sph_kernels import _BaseSPHKernel
 
 
 class CombinedSource(SPHSource):
@@ -394,6 +395,40 @@ class CombinedSource(SPHSource):
             [source.mHI_g.sum().to_value(U.Msun) for source in self.sources]
         )
         return weights if weights.sum() > 0 else None
+
+    @property
+    def _preferred_kernel(self) -> "type[_BaseSPHKernel] | None":
+        """
+        The SPH kernel preferred by all of the combined sources, if they agree.
+
+        Returns
+        -------
+        type or None
+            The kernel class preferred by every combined source, or ``None`` if they
+            prefer different kernels or any of them has no preferred kernel.
+        """
+        kernels = {source._preferred_kernel for source in self.sources}
+        return kernels.pop() if len(kernels) == 1 else None
+
+    @_preferred_kernel.setter
+    def _preferred_kernel(self, kernel: "type[_BaseSPHKernel] | None") -> None:
+        """
+        Refuse to set the preferred kernel, which is that of the combined sources.
+
+        Parameters
+        ----------
+        kernel : type or None
+            The kernel class.
+
+        Raises
+        ------
+        AttributeError
+            Always: the preferred kernel is determined by the combined sources.
+        """
+        raise AttributeError(
+            "The preferred SPH kernel of a CombinedSource is that of the combined "
+            "sources, it cannot be set."
+        )
 
     @property
     @U.quantity_input

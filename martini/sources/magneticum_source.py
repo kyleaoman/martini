@@ -8,7 +8,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 import astropy.units as U
 from astropy.coordinates import SkyCoord
-from ..sph_kernels import _WendlandC6Kernel, find_fwhm
+from ..sph_kernels import _WendlandC6Kernel, WendlandC6Kernel, find_fwhm
 from ..L_coords import L_coords
 from .sph_source import SPHSource
 from .._recording import _recorded_init
@@ -112,6 +112,8 @@ class MagneticumSource(SPHSource):
         example values are the defaults. Cannot be used at the same time as ``rotation``.
 
     """
+
+    _preferred_kernel = WendlandC6Kernel
 
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}

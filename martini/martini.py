@@ -285,10 +285,13 @@ class _BaseMartini(_Recorded):
         provided; implementation of other noise models is straightforward. See
         :doc:`sub-module documentation </noise/index>`.
 
-    sph_kernel : _BaseSPHKernel
+    sph_kernel : _BaseSPHKernel, optional
         An instance of a class derived from :class:`~martini.sph_kernels._BaseSPHKernel`.
-        A description of the SPH smoothing kernel. Check simulation
-        documentation for the kernel used in a particular simulation, and
+        A description of the SPH smoothing kernel. Sources for simulations with a known
+        kernel (e.g. :class:`~martini.sources.eagle_source.EAGLESource`) provide it, and
+        it is used if no kernel is given; a warning is issued if a mismatched kernel is
+        given. Otherwise a kernel must be given: check simulation documentation for the
+        kernel used in a particular simulation, and
         :doc:`SPH kernel sub-module documentation </sph_kernels/index>` for guidance.
 
     spectral_model : _BaseSpectrum
@@ -348,6 +351,7 @@ class _BaseMartini(_Recorded):
     # Dimensionality of the grid that kernels are inserted into (see
     # _BaseSPHKernel._init_sm_ranges):
     _kernel_ndim: int = 2
+    _match_preferred_kernel: bool = True
 
     @_recorded_init
     def __init__(
@@ -357,7 +361,7 @@ class _BaseMartini(_Recorded):
         datacube: DataCube,
         beam: _BaseBeam | None = None,
         noise: _BaseNoise | None = None,
-        sph_kernel: _BaseSPHKernel,
+        sph_kernel: _BaseSPHKernel | None = None,
         spectral_model: _BaseSpectrum,
         quiet: bool = False,
         _prune_kwargs: dict = {},
@@ -368,7 +372,7 @@ class _BaseMartini(_Recorded):
         self._datacube = datacube
         self._beam = beam
         self._noise = noise
-        self._sph_kernel = sph_kernel
+        self._sph_kernel = self._resolve_sph_kernel(sph_kernel)
         self._spectral_model = spectral_model
         self._lock_components()
         try:
@@ -383,7 +387,55 @@ class _BaseMartini(_Recorded):
             *str(self).splitlines(),
             quiet=self.quiet,
         )
+        if sph_kernel is None:
+            self._logger.message(
+                f"SPH kernel not given, using {self._sph_kernel} preferred for "
+                f"{type(self._source).__name__}.",
+                quiet=self.quiet,
+            )
         return
+
+    def _resolve_sph_kernel(self, sph_kernel: _BaseSPHKernel | None) -> _BaseSPHKernel:
+        """
+        Choose the SPH kernel, using the kernel preferred by the source if none is given.
+
+        Parameters
+        ----------
+        sph_kernel : ~martini.sph_kernels._BaseSPHKernel or None
+            The kernel given, if any.
+
+        Returns
+        -------
+        ~martini.sph_kernels._BaseSPHKernel
+            The kernel to use.
+
+        Raises
+        ------
+        TypeError
+            If no kernel is given and the source has no preferred kernel.
+        """
+        preferred = self._source._preferred_kernel
+        if sph_kernel is None:
+            if preferred is None:
+                raise TypeError(
+                    f"{type(self._source).__name__} has no preferred SPH kernel, provide "
+                    "one as sph_kernel=... (see "
+                    "https://martini.readthedocs.io/en/latest/sph_kernels/index.html)."
+                )
+            return preferred()
+        if (
+            self._match_preferred_kernel
+            and preferred is not None
+            and sph_kernel._kernel_function_class
+            is not preferred()._kernel_function_class
+        ):
+            warn(
+                f"The SPH kernel {type(sph_kernel).__name__} does not match the kernel "
+                f"{preferred.__name__} preferred for {type(self._source).__name__} (the "
+                "kernel used in the simulation).",
+                UserWarning,
+            )
+        return sph_kernel
 
     def _on_record(self, record: str) -> None:
         """
@@ -1660,10 +1712,13 @@ class Martini(_BaseMartini):
         provided; implementation of other noise models is straightforward. See
         :doc:`sub-module documentation </noise/index>`.
 
-    sph_kernel : _BaseSPHKernel
+    sph_kernel : _BaseSPHKernel, optional
         An instance of a class derived from :class:`~martini.sph_kernels._BaseSPHKernel`.
-        A description of the SPH smoothing kernel. Check simulation
-        documentation for the kernel used in a particular simulation, and
+        A description of the SPH smoothing kernel. Sources for simulations with a known
+        kernel (e.g. :class:`~martini.sources.eagle_source.EAGLESource`) provide it, and
+        it is used if no kernel is given; a warning is issued if a different kernel is
+        given. Otherwise a kernel must be given: check simulation documentation for the
+        kernel used in a particular simulation, and
         :doc:`SPH kernel sub-module documentation </sph_kernels/index>` for guidance.
 
     spectral_model : _BaseSpectrum
@@ -1791,7 +1846,7 @@ class Martini(_BaseMartini):
         datacube: DataCube,
         beam: _BaseBeam | None = None,
         noise: _BaseNoise | None = None,
-        sph_kernel: _BaseSPHKernel,
+        sph_kernel: _BaseSPHKernel | None = None,
         spectral_model: _BaseSpectrum,
         quiet: bool = False,
     ) -> None:
@@ -2324,6 +2379,9 @@ class GlobalProfile(_BaseMartini):
     """
 
     _target_name = "spectrum"
+    # the spectrum is spatially unresolved: the kernel is a Dirac delta whatever the
+    # source's preferred kernel
+    _match_preferred_kernel = False
 
     @U.quantity_input
     @_recorded_init

@@ -6,7 +6,7 @@ Facilitates working with FIRE simulations.
 
 import numpy as np
 from scipy.spatial.transform import Rotation
-from ..sph_kernels import _CubicSplineKernel, find_fwhm
+from ..sph_kernels import _CubicSplineKernel, CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
 from astropy import units as U, constants as C
 from astropy.coordinates import SkyCoord
@@ -103,6 +103,8 @@ class FIRESource(SPHSource):
         example values are the defaults. Cannot be used at the same time as ``rotation``.
 
     """
+
+    _preferred_kernel = CubicSplineKernel
 
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
