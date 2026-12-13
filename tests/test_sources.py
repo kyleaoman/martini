@@ -1857,6 +1857,21 @@ class TestSOSource:
         raise NotImplementedError
 
 
+class TestSWIFTGalaxyNotebook:
+    """Test the swiftgalaxy example notebook (without running it)."""
+
+    def test_notebook_version(self):
+        """Check that notebook installs current verison of martini."""
+        with open("examples/martini_swiftgalaxy.ipynb") as f:
+            nb_content = f.read()
+        assert (
+            '"!{sys.executable} -m pip install '
+            '\\"astromartini[swiftgalaxysource,parallel]=='
+            + __version__ + '\\""'
+            in nb_content
+        )
+
+
 # the example data are downloaded (about 350 MB), once for the group:
 @pytest.mark.slow
 @pytest.mark.xdist_group("swiftgalaxy")
@@ -1864,6 +1879,36 @@ class TestSWIFTGalaxySource:
     """Test the functionality of the swiftgalaxy-specific source module."""
 
     position = SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc)
+
+    def test_swiftgalaxy_notebook(self, swiftgalaxy_web_examples, monkeypatch):
+        """Check that the swiftgalaxy example notebook runs."""
+        pytest.importorskip(
+            "nbmake", reason="nbmake (optional dependency) not available"
+        )
+        from nbmake.nb_run import NotebookRun
+        from nbmake.pytest_items import NotebookFailedException
+        import pathlib
+
+        # the notebook uses the example data downloaded for the test session (see the
+        # nbmake metadata of the notebook cell importing web_examples):
+        monkeypatch.setenv(
+            "MARTINI_SWIFTGALAXY_DEMO_DATA",
+            str(swiftgalaxy_web_examples._demo_data_dir),
+        )
+        nbr = NotebookRun(pathlib.Path("examples/martini_swiftgalaxy.ipynb"), 3600)
+        try:
+            result = nbr.execute()
+            if result.error is not None:
+                raise NotebookFailedException(result)
+        finally:
+            files_to_cleanup = (
+                "examples/swiftgalaxy_martini_demo_beam.fits",
+                "examples/swiftgalaxy_martini_demo.fits",
+                "examples/swiftgalaxy_martini_demo.hdf5",
+            )
+            for file_to_cleanup in files_to_cleanup:
+                if os.path.isfile(file_to_cleanup):
+                    os.remove(file_to_cleanup)
 
     def test_particles(self, swift_galaxy):
         """Check that the source holds the gas particles of the galaxy."""
