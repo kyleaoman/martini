@@ -51,6 +51,7 @@ from ..L_coords import L_coords
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
+    from ..sph_kernels import _BaseSPHKernel
 
 # Extend CartesianRepresentation to allow more transformations
 setattr(CartesianRepresentation, "translate", translate)
@@ -359,6 +360,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
     """
 
     _lock_message_name = "source"
+    _preferred_kernel: "type[_BaseSPHKernel] | None" = None
     # public attributes that define the particles or where they are placed on the sky:
     _protected_attributes = frozenset(
         (

@@ -13,7 +13,7 @@ from .._util import (
     _position_from_deprecated_args,
     _SOURCE_POSITION_ARGS,
 )
-from ..sph_kernels import _CubicSplineKernel, find_fwhm
+from ..sph_kernels import _CubicSplineKernel, CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
 from os.path import join
 from astropy import units as U, constants as C
@@ -90,6 +90,8 @@ class SimbaSource(SPHSource):
         example values are the defaults. Cannot be used at the same time as ``rotation``.
 
     """
+
+    _preferred_kernel = CubicSplineKernel
 
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}

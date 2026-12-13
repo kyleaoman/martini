@@ -1,5 +1,6 @@
 """Test the functionality of the main martini module."""
 
+import contextlib
 import gc
 import inspect
 import itertools
@@ -23,7 +24,14 @@ from martini.noise import GaussianNoise
 from test_sph_kernels import simple_kernels, recommended_kernels
 from test_beams import OffsetBeam
 from conftest import _default_martini, _default_global_profile, _warns_pruned_empty
-from martini.sph_kernels import _CubicSplineKernel, _GaussianKernel, DiracDeltaKernel
+from martini.sph_kernels import (
+    _CubicSplineKernel,
+    _GaussianKernel,
+    DiracDeltaKernel,
+    GaussianKernel,
+    WendlandC2Kernel,
+    _WendlandC2Kernel,
+)
 from martini.spectral_models import (
     DiracDeltaSpectrum,
     GaussianSpectrum,
@@ -592,6 +600,71 @@ def _tiny_beam():
 
 class TestMartini:
     """Test functionality of the main martini class."""
+
+    @pytest.mark.parametrize(
+        "preferred, sph_kernel, expected",
+        (
+            (None, None, "error"),
+            (WendlandC2Kernel, None, "preferred"),
+            (None, GaussianKernel(), "given"),
+            (WendlandC2Kernel, WendlandC2Kernel(), "given"),
+            (WendlandC2Kernel, _WendlandC2Kernel(), "given"),  # same kernel function
+            (WendlandC2Kernel, GaussianKernel(), "warning"),
+        ),
+    )
+    def test_preferred_kernel(
+        self, single_particle_source, dc_zeros_basic, preferred, sph_kernel, expected
+    ):
+        """
+        Check the choice of SPH kernel.
+
+        The kernel preferred by the source is used if none is given, a different kernel
+        gives a warning, and without either an error is raised.
+        """
+        source = single_particle_source()
+        source._preferred_kernel = preferred
+        kwargs = dict(
+            source=source,
+            datacube=dc_zeros_basic,
+            sph_kernel=sph_kernel,
+            spectral_model=GaussianSpectrum(),
+            quiet=True,
+        )
+        if expected == "error":
+            with pytest.raises(TypeError, match="has no preferred SPH kernel"):
+                Martini(**kwargs)
+            return
+        with warnings.catch_warnings():
+            if expected == "warning":
+                ctx = pytest.warns(UserWarning, match="does not match the kernel")
+            else:
+                warnings.simplefilter("error")
+                ctx = contextlib.nullcontext()
+            with ctx:
+                m = Martini(**kwargs)
+        if expected == "preferred":
+            assert type(m.sph_kernel) is preferred
+            assert any(
+                record[11:].startswith("SPH kernel not given, using WendlandC2Kernel()")
+                for record in m._logger.records
+            )
+        else:
+            assert m.sph_kernel is sph_kernel
+
+    def test_global_profile_ignores_preferred_kernel(self, single_particle_source):
+        """Check that GlobalProfile (spatially unresolved) doesn't warn about kernels."""
+        source = single_particle_source()
+        source._preferred_kernel = WendlandC2Kernel
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            gp = GlobalProfile(
+                source=source,
+                spectral_model=GaussianSpectrum(),
+                n_channels=16,
+                channel_width=10 * U.km / U.s,
+                quiet=True,
+            )
+        assert isinstance(gp.sph_kernel, DiracDeltaKernel)
 
     @pytest.mark.parametrize("sph_kernel", simple_kernels)
     @pytest.mark.parametrize("spectral_model", (DiracDeltaSpectrum, GaussianSpectrum))

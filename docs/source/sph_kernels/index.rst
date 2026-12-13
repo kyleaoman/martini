@@ -29,6 +29,21 @@ These can be imported as :class:`martini.sph_kernels.WendlandC2Kernel`,
 :class:`martini.sph_kernels.QuarticSplineKernel`, respectively. The IllustrisTNG
 simulations are conspicuously not mentioned - see below for details.
 
+Sources for simulations with a known SPH kernel select the matching kernel automatically:
+:class:`~martini.sources.eagle_source.EAGLESource` (WendlandC2),
+:class:`~martini.sources.fire_source.FIRESource` and
+:class:`~martini.sources.simba_source.SimbaSource` (cubic spline),
+:class:`~martini.sources.magneticum_source.MagneticumSource` (WendlandC6), and
+:class:`~martini.sources.swiftgalaxy_source.SWIFTGalaxySource` and
+:class:`~martini.sources.colibre_source.ColibreSource` (the kernel recorded in the
+metadata of the SWIFT snapshot). For these, the ``sph_kernel`` argument of
+:class:`~martini.martini.Martini` can be omitted, and passing a different kernel gives a
+warning (it is still used). A
+:class:`~martini.sources.combined_source.CombinedSource` uses the kernel of its sources if
+they all agree. For other sources (e.g.
+:class:`~martini.sources.tng_source.TNGSource` or a
+:class:`~martini.sources.sph_source.SPHSource` made from arrays) a kernel must be given.
+
 MARTINI also provides a :class:`martini.sph_kernels.GaussianKernel`. Gaussian kernels are
 not commonly used in SPH schemes, but they *are* sometimes convenient approximations when
 projecting a spherical kernel onto a 2-dimensional image, which is the calculation needed

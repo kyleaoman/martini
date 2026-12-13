@@ -350,6 +350,21 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
         """
         return 0 if self._sm_lengths is None else int(self._sm_lengths.size)
 
+    @property
+    def _kernel_function_class(self) -> type["_BaseSPHKernel"]:
+        """
+        The class of the kernel that defines the kernel function.
+
+        Used to check whether two kernels evaluate the same kernel function, e.g. to
+        compare a kernel with the kernel preferred by a source.
+
+        Returns
+        -------
+        type
+            The class of this kernel.
+        """
+        return type(self)
+
     def _numba_params(self) -> tuple[float, float]:
         """
         Provide parameters for the compiled scalar kernel integral.
@@ -2084,6 +2099,21 @@ class _AdaptiveKernel(_BaseSPHKernel):
         self._rescale_values = rescale_values
 
         return
+
+    @property
+    def _kernel_function_class(self) -> type[_BaseSPHKernel]:
+        """
+        The class of the kernel that defines the kernel function.
+
+        The kernel function is that of the first (preferred) kernel, the others are
+        fallbacks where its approximations break down.
+
+        Returns
+        -------
+        type
+            The class of the first kernel.
+        """
+        return type(self.kernels[0])
 
     def _init_sm_ranges(self, ndim: int = 2) -> None:
         """
