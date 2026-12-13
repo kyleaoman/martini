@@ -1501,6 +1501,23 @@ def test_preferred_kernel(source_class, kernel):
     assert source_class._preferred_kernel is kernel
 
 
+@pytest.mark.parametrize(
+    "source_class, interpolant",
+    (
+        (SPHSource, "sph"),
+        (EAGLESource, "sph"),
+        (FIRESource, "mfm"),
+        (SimbaSource, "sph"),
+        (MagneticumSource, "sph"),
+        (TNGSource, "voronoi_mesh"),
+        (SOSource, "sph"),
+    ),
+)
+def test_preferred_interpolant(source_class, interpolant):
+    """Check the interpolant preferred by each source (the hydrodynamics scheme)."""
+    assert source_class._preferred_interpolant == interpolant
+
+
 class TestEagleSource:
     """Test the functionality of the EAGLE-specific source module."""
 
@@ -1855,6 +1872,33 @@ class TestSWIFTGalaxySource:
         )
 
     @pytest.mark.parametrize(
+        "scheme, interpolant",
+        (
+            (None, "sph"),  # scheme not recorded
+            (b"SPHENIX (Borrow+ 2020)", "sph"),
+            (b"GIZMO MFM (Hopkins 2015)", "mfm"),
+            (b"GIZMO MFV (Hopkins 2015)", None),  # not implemented
+            (b"ShadowSWIFT moving mesh", "voronoi_mesh"),
+        ),
+    )
+    def test_preferred_interpolant(
+        self, swift_galaxy, scheme, interpolant, monkeypatch
+    ):
+        """Check that the preferred interpolant follows the hydrodynamics scheme."""
+        if scheme is None:
+            monkeypatch.delitem(
+                swift_galaxy.metadata.hydro_scheme, "Scheme", raising=False
+            )
+        else:
+            monkeypatch.setitem(swift_galaxy.metadata.hydro_scheme, "Scheme", scheme)
+        if interpolant is None:
+            with pytest.warns(UserWarning, match="please contact"):
+                source = SWIFTGalaxySource(swift_galaxy, position=self.position)
+        else:
+            source = SWIFTGalaxySource(swift_galaxy, position=self.position)
+        assert source._preferred_interpolant == interpolant
+
+    @pytest.mark.parametrize(
         "kernel_function", (b"Wendland C4", b"Quintic spline (M6)")
     )
     def test_kernel_not_implemented(self, swift_galaxy, kernel_function, monkeypatch):
@@ -1929,6 +1973,17 @@ class TestCombinedSource:
         assert CombinedSource(sources)._preferred_kernel is None
         with pytest.raises(AttributeError, match="cannot be set"):
             CombinedSource(sources)._preferred_kernel = WendlandC2Kernel
+
+    def test_preferred_interpolant(self, single_particle_source):
+        """Check that the preferred interpolant is that shared by all sources, if any."""
+        sources = [single_particle_source() for _ in range(3)]
+        assert CombinedSource(sources)._preferred_interpolant == "sph"
+        sources[1]._preferred_interpolant = "voronoi_mesh"
+        assert CombinedSource(sources)._preferred_interpolant is None
+        sources[1]._preferred_interpolant = None
+        assert CombinedSource(sources)._preferred_interpolant is None
+        with pytest.raises(AttributeError, match="cannot be set"):
+            CombinedSource(sources)._preferred_interpolant = "sph"
 
     def test_combined_particles(self, combined_source):
         """Check that properties of combined source particles are those of each source."""

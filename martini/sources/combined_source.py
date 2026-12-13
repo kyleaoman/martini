@@ -431,6 +431,41 @@ class CombinedSource(SPHSource):
         )
 
     @property
+    def _preferred_interpolant(self) -> str | None:
+        """
+        The interpolant preferred by all of the combined sources, if they agree.
+
+        Returns
+        -------
+        str or None
+            The name of the interpolant (see :mod:`martini.mochi.interpolants`) preferred
+            by every combined source, or ``None`` if they prefer different interpolants or
+            any of them has no preferred interpolant.
+        """
+        interpolants = {source._preferred_interpolant for source in self.sources}
+        return interpolants.pop() if len(interpolants) == 1 else None
+
+    @_preferred_interpolant.setter
+    def _preferred_interpolant(self, interpolant: str | None) -> None:
+        """
+        Refuse to set the preferred interpolant, which is that of the combined sources.
+
+        Parameters
+        ----------
+        interpolant : str or None
+            The name of the interpolant.
+
+        Raises
+        ------
+        AttributeError
+            Always: the preferred interpolant is determined by the combined sources.
+        """
+        raise AttributeError(
+            "The preferred interpolant of a CombinedSource is that of the combined "
+            "sources, it cannot be set."
+        )
+
+    @property
     @U.quantity_input
     def distance(self) -> U.Quantity[U.Mpc]:
         """

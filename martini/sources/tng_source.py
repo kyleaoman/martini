@@ -171,6 +171,7 @@ class TNGSource(SPHSource):
 
     # credentials are not recorded:
     _redacted_arguments = ("api_key",)
+    _preferred_interpolant = "voronoi_mesh"
 
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
