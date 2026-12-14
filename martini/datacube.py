@@ -527,7 +527,8 @@ class DataCube(_Recorded, _Lockable):
         specsys : str, optional
             The spectral reference frame (standard of rest) of the World Coordinate System
             (WCS) associated with the data cube, selected from the list ``"gcrs"``,
-            ``"icrs"``, ``"hcrs"``, ``"lsrk"``, ``"lsrd"``, ``"lsr"``.
+            ``"icrs"``, ``"hcrs"``, ``"lsrk"``, ``"lsrd"``, ``"lsr"``. Required if the
+            input WCS does not specify ``SPECSYS``, otherwise it overrides it.
 
         See Also
         --------
@@ -619,11 +620,10 @@ class DataCube(_Recorded, _Lockable):
             init_args["specsys"] = specsys
             input_wcs.wcs.specsys = specsys
         elif input_wcs.wcs.specsys == "":
-            warnings.warn(
-                UserWarning(
-                    "Input WCS did not specify 'SPECSYS' (see `specsys` argument to "
-                    "`from_wcs` for a work-around)."
-                )
+            raise ValueError(
+                "Input WCS does not specify 'SPECSYS' (the spectral reference frame), "
+                "give it with the `specsys` argument of `from_wcs` (e.g. "
+                "specsys='icrs' for barycentric velocities or specsys='lsrk')."
             )
         else:
             if input_wcs.wcs.specsys in _supported_specsys:

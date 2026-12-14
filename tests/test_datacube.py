@@ -1057,11 +1057,10 @@ class TestDataCubeFromWCS:
         with pytest.warns(wcs.FITSFixedWarning):
             hdr_wcs = wcs.WCS(hdr)
         if hdr_wcs.wcs.specsys == "":
-            with pytest.warns(
-                UserWarning,
-                match="Input WCS did not specify 'SPECSYS'",
-            ):
-                dc = DataCube.from_wcs(hdr_wcs)
+            with pytest.raises(ValueError, match="does not specify 'SPECSYS'"):
+                DataCube.from_wcs(hdr_wcs)
+            dc = DataCube.from_wcs(hdr_wcs, specsys="icrs")
+            assert dc.specsys == "icrs"
         else:  # the sample headers have SPECSYS unset or BARYCENT
             assert hdr_wcs.wcs.specsys == "BARYCENT"
             with pytest.warns(
