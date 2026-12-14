@@ -1290,9 +1290,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 Rotation.from_euler(
                     "x",
                     (
-                        L_coords.pa - 90 * U.deg
+                        90 * U.deg - L_coords.pa
                         if L_coords.incl >= 0
-                        else L_coords.pa - 270 * U.deg
+                        else 270 * U.deg - L_coords.pa
                     ).to_value(U.rad),
                 )
                 .as_matrix()

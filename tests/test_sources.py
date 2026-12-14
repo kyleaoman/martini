@@ -816,13 +816,13 @@ class TestSPHSource:
         rotmat = Rotation.from_euler("y", incl.to_value(U.rad)).as_matrix().dot(rotmat)
         if incl >= 0:
             rotmat = (
-                Rotation.from_euler("x", (pa - 90 * U.deg).to_value(U.rad))
+                Rotation.from_euler("x", (90 * U.deg - pa).to_value(U.rad))
                 .as_matrix()
                 .dot(rotmat)
             )
         else:
             rotmat = (
-                Rotation.from_euler("x", (pa - 270 * U.deg).to_value(U.rad))
+                Rotation.from_euler("x", (270 * U.deg - pa).to_value(U.rad))
                 .as_matrix()
                 .dot(rotmat)
             )
@@ -831,6 +831,36 @@ class TestSPHSource:
         else:
             s.rotate(L_coords=L_coords(incl=incl, az_rot=az_rot, pa=pa))
         assert np.allclose(s.current_rotation, rotmat)
+
+    @pytest.mark.parametrize("incl", (30 * U.deg, 60 * U.deg, -60 * U.deg))
+    @pytest.mark.parametrize(
+        "pa", (0 * U.deg, 30 * U.deg, 120 * U.deg, 200 * U.deg, 330 * U.deg)
+    )
+    def test_L_coords_position_angle(self, s, incl, pa):
+        """
+        Check that the receding side is at the position angle, East of North.
+
+        Regression test: previously the rotation was right-handed, should be left-handed.
+        """
+        s.rotate(L_coords=L_coords(incl=incl, pa=pa))
+        s._init_skycoords()
+        # the disc rotates as a solid body: its line-of-sight velocities are a plane on
+        # the sky, increasing most steeply towards the receding side
+        d_east, d_north = s.position.spherical_offsets_to(s.skycoords)
+        (grad_east, grad_north, _), *_ = np.linalg.lstsq(
+            np.stack(
+                (d_east.to_value(U.deg), d_north.to_value(U.deg), np.ones(s.npart)),
+                axis=1,
+            ),
+            s.skycoords.radial_velocity.to_value(U.km / U.s),
+            rcond=None,
+        )
+        measured = np.arctan2(grad_east, grad_north) * U.rad
+        assert U.isclose(
+            (measured - pa + 180 * U.deg) % (360 * U.deg) - 180 * U.deg,
+            0 * U.deg,
+            atol=1 * U.deg,
+        )
 
     _L_COORDS = L_coords(incl=60 * U.deg, az_rot=35 * U.deg, pa=200 * U.deg)
 
