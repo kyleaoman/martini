@@ -272,12 +272,15 @@ class TestBaseBeam:
     def test_deferred_beam_header(self):
         """Check that the beam header is initialized with the kernel if not set."""
 
-        class DeferredGaussianBeam(GaussianBeam):
-            """A beam with header initialized only when the kernel is initialized."""
+        class DeferredGaussianBeam(_BaseBeam):
+            """A (Gaussian) beam with header initialized with the kernel."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
 
             def __init__(self) -> None:
-                super().__init__()
-                self.bmaj = self.bmin = self.bpa = None
+                super().__init__(bmaj=None, bpa=None)
 
             def init_beam_header(self) -> None:
                 self._bmaj = self._bmin = 15 * U.arcsec
@@ -297,6 +300,52 @@ class TestBaseBeam:
         assert b.bmaj == reference.bmaj
         assert U.allclose(b.kernel, reference.kernel)
         assert U.isclose(b.area, reference.area)
+
+    def test_deferred_beam_header_not_set(self):
+        """Check the error if a beam without header does not set it either."""
+
+        class UnsetGaussianBeam(_BaseBeam):
+            """A (Gaussian) beam with header to be set later, but never set."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
+
+            def __init__(self) -> None:
+                super().__init__(bmaj=None, bpa=None)
+
+        d = DataCube(
+            n_px_ra=1,
+            n_px_dec=1,
+            n_channels=1,
+            px_size=5 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+        )
+        with pytest.raises(ValueError, match="has no bmaj, bmin or bpa"):
+            UnsetGaussianBeam().init_kernel(d)
+
+    def test_init_beam_header_optional(self):
+        """Check that a beam need not define ``init_beam_header``."""
+
+        class MinimalBeam(_BaseBeam):
+            """A beam defining only the required methods (a Gaussian beam)."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
+
+        d = DataCube(
+            n_px_ra=1,
+            n_px_dec=1,
+            n_channels=1,
+            px_size=5 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+        )
+        b = MinimalBeam(bmaj=15 * U.arcsec)
+        b.init_kernel(d)
+        reference = GaussianBeam(bmaj=15 * U.arcsec)
+        reference.init_kernel(d)
+        assert U.allclose(b.kernel, reference.kernel)
 
     def test_area_follows_axes(self):
         """Check that the beam area follows changes of the major and minor axes."""
@@ -368,12 +417,15 @@ class TestBeamLocking:
         parameters like ``bmaj``, ``bmin``, ``bpa`` when it initializes its kernel.
         """
 
-        class DeferredBeam(GaussianBeam):
-            """A beam that sets its parameters when initialized for a data cube."""
+        class DeferredBeam(_BaseBeam):
+            """A (Gaussian) beam that sets its parameters for a data cube."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
 
             def __init__(self) -> None:
-                super().__init__()
-                self.bmaj = self.bmin = self.bpa = None
+                super().__init__(bmaj=None, bpa=None)
 
             def init_beam_header(self) -> None:
                 self._bmaj = self._bmin = 15 * U.arcsec
