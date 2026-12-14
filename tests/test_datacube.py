@@ -13,10 +13,13 @@ from astropy.coordinates import (
     GCRS,
     HCRS,
     ICRS,
+    LSR,
+    LSRD,
     LSRK,
     Galactic,
     Longitude,
     SkyCoord,
+    UnitSphericalRepresentation,
 )
 from astropy import units as U
 from martini import DataCube
@@ -581,6 +584,7 @@ class TestDataCubePosition:
             dict(ra=10 * U.deg),
             dict(dec=20 * U.deg),
             dict(ra=10 * U.deg, dec=20 * U.deg, coordinate_frame=FK5(equinox="J1975")),
+            dict(ra=10 * U.deg, dec=20 * U.deg, coordinate_frame=LSRK()),
             dict(coordinate_frame=None),
         ),
     )
@@ -665,6 +669,29 @@ class TestDataCubePosition:
             (dc.n_px_ra - 1) / 2, (dc.n_px_dec - 1) / 2
         )
         assert U.isclose(centre.separation(expected), 0 * U.deg, atol=1e-6 * U.arcsec)
+
+    @pytest.mark.parametrize("frame", (GCRS(), HCRS(), LSRK(), LSRD(), LSR()))
+    def test_frame_without_wcs_no_distance(self, frame):
+        """
+        Check that positions without a distance in such frames become ICRS.
+
+        The transformations from some frames (e.g. LSRK or HCRS) need a distance, the
+        position is then a direction (infinitely distant).
+        """
+        position = SkyCoord(10 * U.deg, 20 * U.deg, frame=frame)
+        dc = DataCube(**self._SIZE, position=position)
+        assert isinstance(dc.position.frame, ICRS)
+        assert isinstance(dc.position.data, UnitSphericalRepresentation)
+        if isinstance(frame, GCRS):
+            # transformed without a distance (aberration changes the direction):
+            expected = position.transform_to(ICRS())
+            assert U.isclose(dc.ra, expected.ra, rtol=1e-15)
+            assert U.isclose(dc.dec, expected.dec, rtol=1e-15)
+        else:
+            # frames aligned with ICRS, with origins offset (HCRS) or moving (LSR):
+            # directions are the same
+            assert U.isclose(dc.ra, 10 * U.deg, rtol=1e-15)
+            assert U.isclose(dc.dec, 20 * U.deg, rtol=1e-15)
 
     @pytest.mark.parametrize("frame", (GCRS(), HCRS(), LSRK()))
     def test_source_frame_without_wcs(

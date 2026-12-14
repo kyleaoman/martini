@@ -150,13 +150,17 @@ By default the :class:`~martini.datacube.DataCube` coordinate frame is
 :class:`~astropy.coordinates.ICRS` that is centred and at rest with respect to the Solar
 System barycentre. Some use cases of MARTINI might require a different frame. The frame
 is that of the ``position``, so this can be set as
-``DataCube(..., position=SkyCoord(..., frame=LSRK()))``, for example. Keep in mind that
-since this frame defines the coordinate system for an observation within a World
-Coordinate System (WCS), the coordinate frame must be one with a notion of RA and Dec. A
-``position`` given in another frame (for example
-:class:`~astropy.coordinates.Galactic` coordinates) is transformed to the
-:class:`~astropy.coordinates.ICRS` frame, so the data cube then has RA and Dec axes in
-that frame.
+``DataCube(..., position=SkyCoord(..., frame=FK5(equinox="J2000")))``, for example. Keep
+in mind that since this frame defines the coordinate system for an observation within a
+World Coordinate System (WCS), the coordinate frame must be one that a WCS can represent:
+:class:`~astropy.coordinates.ICRS`, :class:`~astropy.coordinates.FK5` or
+:class:`~astropy.coordinates.FK4`. A ``position`` given in another frame, either without
+RA and Dec (for example :class:`~astropy.coordinates.Galactic` coordinates) or defined by
+an origin of velocities (for example :class:`~astropy.coordinates.GCRS`,
+:class:`~astropy.coordinates.HCRS` or :class:`~astropy.coordinates.LSRK`), is
+transformed to the :class:`~astropy.coordinates.ICRS` frame, so the data cube then has RA
+and Dec axes in that frame. The standard of rest of the spectral axis is set separately,
+see below.
 
 Note that the source is also defined in the :class:`~astropy.coordinates.ICRS` frame by
 default. If the coordinate frame of the :class:`~martini.datacube.DataCube` is changed

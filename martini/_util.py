@@ -22,6 +22,7 @@ from astropy.coordinates import (
     SkyCoord,
     ICRS,
     BaseRADecFrame,
+    SphericalRepresentation,
     UnitSphericalRepresentation,
     UnitSphericalDifferential,
     UnitSphericalCosLatDifferential,
@@ -544,7 +545,26 @@ def _validate_position(
         position = SkyCoord(
             position.frame.realize_frame(position.data.without_differentials())
         )
-    return position.transform_to(ICRS())
+    try:
+        return position.transform_to(ICRS())
+    except (TypeError, U.UnitsError):
+        # Transformations with a change of origin (e.g. from LSRK or HCRS) need a
+        # distance, which data cube positions may lack. We just need the direction
+        # so assume a huge distance, just for conversion purposes.
+        if not isinstance(position.data, UnitSphericalRepresentation):
+            raise
+        transformed = SkyCoord(
+            position.frame.realize_frame(
+                SphericalRepresentation(
+                    position.data.lon, position.data.lat, 1e20 * U.Gpc
+                )
+            )
+        ).transform_to(ICRS())
+        return SkyCoord(
+            transformed.frame.realize_frame(
+                transformed.data.represent_as(UnitSphericalRepresentation)
+            )
+        )
 
 
 def _has_wcs(frame: BaseRADecFrame) -> bool:
