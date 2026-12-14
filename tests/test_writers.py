@@ -368,6 +368,7 @@ class TestIDIAWriter:
         ("cube", ".fits", "cube.fits"),
         ("cube.fits", ".fits", "cube.fits"),
         ("cube.fits.gz", ".fits", "cube.fits.gz"),
+        ("cube.fits.xz", ".fits", "cube.fits.xz"),
         ("cube.gz", ".fits", "cube.gz.fits"),
         ("my.fits.cube", ".fits", "my.fits.cube.fits"),
         ("cube", ".hdf5", "cube.hdf5"),
@@ -377,3 +378,10 @@ class TestIDIAWriter:
 def test_output_filename(filename, suffix, expected):
     """Check that a suffix is appended to file names without it."""
     assert _output_filename(filename, suffix) == expected
+
+
+@pytest.mark.parametrize("filename", ("cube.fits.zip", "cube.zip", "cube.hdf5.ZIP"))
+def test_output_filename_zip(filename):
+    """Check that zip compression (which astropy cannot write) is rejected."""
+    with pytest.raises(ValueError, match="Cannot write zip-compressed"):
+        _output_filename(filename, ".fits")

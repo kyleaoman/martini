@@ -771,7 +771,8 @@ class TestMartini:
             assert diff.identical, diff.report()
 
     @pytest.mark.parametrize(
-        "extension, magic", ((".gz", b"\x1f\x8b"), (".bz2", b"BZh"))
+        "extension, magic",
+        ((".gz", b"\x1f\x8b"), (".bz2", b"BZh"), (".xz", b"\xfd7zXZ")),
     )
     def test_fits_compressed(self, m_init, tmp_path, extension, magic):
         """Check that FITS files with a compression extension are compressed."""
@@ -788,6 +789,14 @@ class TestMartini:
         m_init.write_beam_fits(tmp_path / f"beam.fits{extension}")
         with open(tmp_path / f"beam.fits{extension}", "rb") as f:
             assert f.read(len(magic)) == magic
+
+    def test_fits_zip_rejected(self, m_init, tmp_path):
+        """Check that zip compression (which astropy cannot write) is rejected."""
+        with pytest.raises(ValueError, match="Cannot write zip-compressed"):
+            m_init.write_fits(tmp_path / "cube.fits.zip")
+        with pytest.raises(ValueError, match="Cannot write zip-compressed"):
+            m_init.write_beam_fits(tmp_path / "beam.fits.zip")
+        assert not any(tmp_path.iterdir())
 
     def test_fits_overwrite(self, m_init, tmp_path):
         """Check that existing FITS files are only replaced if requested."""

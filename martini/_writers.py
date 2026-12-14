@@ -167,7 +167,8 @@ def _output_filename(filename: str, suffix: str) -> str:
     Append a suffix to a file name, unless it already ends with it.
 
     A compression extension (e.g. ``".gz"``, see ``_FITS_COMPRESSED_EXTENSIONS``) after
-    the suffix is allowed, e.g. ``"cube.fits.gz"`` is kept as is.
+    the suffix is allowed, e.g. ``"cube.fits.gz"`` is kept as is. Zip compression
+    (``".zip"``) cannot be written.
 
     Parameters
     ----------
@@ -181,9 +182,19 @@ def _output_filename(filename: str, suffix: str) -> str:
     -------
     str
         The file name with the suffix.
+
+    Raises
+    ------
+    ValueError
+        If the file name ends with ``".zip"``.
     """
     filename = str(filename)
     stem, extension = os.path.splitext(filename)
+    if extension.lower() == ".zip":
+        raise ValueError(
+            f"Cannot write zip-compressed file {filename} (astropy can only read zip "
+            "compression), use '.gz', '.bz2' or '.xz' compression instead."
+        )
     if extension not in _FITS_COMPRESSED_EXTENSIONS:
         stem = filename
     return filename if stem.endswith(suffix) else filename + suffix
