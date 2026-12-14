@@ -40,6 +40,7 @@ from astropy.coordinates import (
     SkyCoord,
     SpectralCoord,
     ICRS,
+    FK4,
     FK5,
     Angle,
     Galactic,
@@ -1188,6 +1189,50 @@ class TestSourcePosition:
                     pm_dec=1 * U.mas / U.yr,
                 ),
             )
+
+    def test_fk4_rejected(self, particles_without):
+        """
+        Check that a source position in FK4 is rejected.
+
+        astropy transforms velocities from FK4 numerically, which fails at extragalactic
+        distances (radial velocities become zero or NaN).
+        """
+        with pytest.raises(ValueError, match="cannot be in the FK4 frame"):
+            SPHSource(
+                **particles_without(_SINGLE_PARTICLE, "position"),
+                position=SkyCoord(
+                    10 * U.deg,
+                    20 * U.deg,
+                    distance=3 * U.Mpc,
+                    radial_velocity=100 * U.km / U.s,
+                    frame=FK4(),
+                ),
+            )
+
+    def test_fk4_datacube(self, particles_without):
+        """Check that a data cube in FK4 gets the velocities of a source correctly."""
+        source = SPHSource(
+            **particles_without(_SINGLE_PARTICLE, "position"),
+            position=SkyCoord(
+                10 * U.deg,
+                20 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=0 * U.km / U.s,
+            ),
+        )
+        datacube = DataCube(
+            n_px_ra=8,
+            n_px_dec=8,
+            n_channels=8,
+            px_size=15 * U.arcsec,
+            channel_width=4 * U.km / U.s,
+            spectral_centre=source.vsys,
+            position=SkyCoord(10 * U.deg, 20 * U.deg).transform_to(FK4()),
+        )
+        source._init_skycoords()
+        source._init_pixcoords(datacube)
+        assert U.allclose(source.specsys_velocities, source.vsys)
+        assert np.isfinite(source.pixcoords).all()
 
     def test_radec_frame_kept(self, particles_without):
         """Check that a position in an RA and Dec frame keeps its frame."""

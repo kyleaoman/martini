@@ -21,6 +21,7 @@ from astropy.wcs.utils import celestial_frame_to_wcs
 from astropy.coordinates import (
     SkyCoord,
     ICRS,
+    FK4,
     BaseRADecFrame,
     SphericalRepresentation,
     UnitSphericalRepresentation,
@@ -536,6 +537,14 @@ def _validate_position(
             raise ValueError(
                 "The velocity of the position of a source must include a radial "
                 "velocity (proper motions alone are not enough)."
+            )
+        if isinstance(position.frame, FK4):
+            # astropy transforms velocities from FK4 (with the E-terms of aberration)
+            # numerically, which fails at extragalactic distances
+            raise ValueError(
+                "The position of a source cannot be in the FK4 frame, its velocities "
+                "cannot be transformed reliably. Use e.g. FK5, FK4NoETerms or ICRS "
+                "instead, e.g. position.transform_to(FK5())."
             )
     if isinstance(position.frame, BaseRADecFrame) and (
         not wcs or _has_wcs(position.frame)
