@@ -325,23 +325,48 @@ class TestAdaptiveKernels:
         """
         Test that the kernel is chosen correctly from those available.
 
-        The smoothing lengths are respectively: (3.0, 1.0, 0.55, 0.1) kpc. Normally
-        the first two should use the preferred kernel, the third should fall back to
-        a `_GaussianKernel` with a large truncation radius, and the last should fall back
-        to a `DiracDeltaKernel`. Assumes 1kpc pixels, which is what we'll use for testing.
-        Note that the minimum valid size is compared to the smoothing length times the
-        rescaling parameter, so for example
-        `_WendlandC2Kernel.min_valid_size / _WendlandC2Kernel()._rescale` has a value of
-        0.9477, so with our 1kpc pixels, a value in the smoothing length array of
-        at least 0.9477kpc will use the preferred kernel, while less than 0.5kpc will
-        use the `DiracDeltaKernel` and between these two will use the `_GaussianKernel`
-        with truncation parameter of 6.
+        The smoothing lengths (FWHM) are respectively: (3.0, 1.0, 0.55, 0.1) kpc, with
+        1 kpc pixels. The first should use the preferred kernel, the second and third
+        are below its ``min_valid_size`` (1.16 to 1.51 px) and should fall back to a
+        `_GaussianKernel` with a large truncation radius, and the last should fall back
+        to a `DiracDeltaKernel` (valid up to 0.5 px).
         """
         source = adaptive_kernel_test_source()
         source._init_skycoords()
         k = kernel()
         k._init_sm_lengths(source=source, datacube=adaptive_kernel_test_datacube)
-        assert all(k.kernel_indices == np.array([0, 0, 2, 1]))
+        assert all(k.kernel_indices == np.array([0, 2, 2, 1]))
+
+    @pytest.mark.parametrize(
+        "kernel",
+        (
+            WendlandC2Kernel,
+            WendlandC6Kernel,
+            CubicSplineKernel,
+            QuarticSplineKernel,
+            GaussianKernel,
+        ),
+    )
+    def test_preferred_kernel_threshold(
+        self, kernel, adaptive_kernel_test_source, adaptive_kernel_test_datacube
+    ):
+        """
+        Check that the preferred kernel is used exactly where it is valid on its own.
+
+        The preferred kernel is valid (accurate within 1%) for smoothing lengths (FWHM)
+        of at least its ``min_valid_size`` pixels, the adaptive kernel must fall back
+        to another kernel below.
+        """
+        k = kernel()
+        min_valid_size = k.kernels[0].min_valid_size
+        # 1 kpc pixels:
+        source = adaptive_kernel_test_source(
+            hsm_g=np.array([1.01, 1.01, 0.99, 0.99]) * min_valid_size * U.kpc
+        )
+        source._init_skycoords()
+        k._init_sm_lengths(source=source, datacube=adaptive_kernel_test_datacube)
+        assert all((k.kernel_indices == 0) == np.array([True, True, False, False]))
+        assert all(k.kernel_indices >= 0)  # a fallback is valid
 
     def test_kernel_selection_Gaussian(
         self, adaptive_kernel_test_source, adaptive_kernel_test_datacube
@@ -367,14 +392,14 @@ class TestAdaptiveKernels:
         """
         Check that validation fails if any particle has no valid kernel.
 
-        The smallest smoothing length (0.1 kpc) is too small for a cubic spline kernel
-        and there is no fallback kernel available.
+        All but the largest smoothing length (3.0 kpc) are too small for a cubic spline
+        kernel (at least 1.16 px) and there is no fallback kernel available.
         """
         source = adaptive_kernel_test_source()
         source._init_skycoords()
         k = _AdaptiveKernel((_CubicSplineKernel(),))
         k._init_sm_lengths(source=source, datacube=adaptive_kernel_test_datacube)
-        assert all(k.kernel_indices == np.array([0, 0, -1, -1]))
+        assert all(k.kernel_indices == np.array([0, -1, -1, -1]))
         with pytest.raises(RuntimeError, match="no kernel candidate"):
             k._confirm_validation(quiet=True)
         # no error with noraise

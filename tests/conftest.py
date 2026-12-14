@@ -188,10 +188,9 @@ _MANY_PARTICLES = dict(
 
 # 4 particles of 10^4 Msun and 10^4 K, offset by (1, 1, 1) pc from the source centroid,
 # in the Hubble flow (h = 0.7) at 3 Mpc, with smoothing lengths of (3.0, 1.0, 0.55, 0.1)
-# kpc. With 1 kpc pixels, the first two should use the preferred kernel of an adaptive
-# kernel (except for very small _GaussianKernel truncations where only the first would
-# work), the third should fall back to a _GaussianKernel with a large truncation radius,
-# and the last should fall back to a DiracDeltaKernel:
+# kpc. With 1 kpc pixels, the first should use the preferred kernel of an adaptive
+# kernel, the second and third should fall back to a _GaussianKernel with a large
+# truncation radius, and the last should fall back to a DiracDeltaKernel:
 _ADAPTIVE_KERNEL_TEST_PARTICLES = dict(
     T_g=np.ones(4) * 1.0e4 * U.K,
     m_g=np.ones(4) * 1.0e4 * U.Msun,

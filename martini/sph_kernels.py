@@ -2001,9 +2001,7 @@ class _AdaptiveKernel(_BaseSPHKernel):
             kernel_indices[
                 np.logical_and(
                     kernel_indices == -1,
-                    K._validate(
-                        self._sm_lengths * K._rescale, noraise=True, quiet=True
-                    ),
+                    K._validate(self._sm_lengths, noraise=True, quiet=True),
                 )
             ] = ik
         self._kernel_indices = kernel_indices
