@@ -1666,6 +1666,64 @@ class TestEagleSource:
             in nb_content
         )
 
+    @pytest.mark.skipif(
+        not (
+            os.path.isdir("examples/RefL0025N0376")
+            and os.path.isfile("examples/eagle_db.password")
+        ),
+        reason="sample data not locally available",
+    )
+    def test_density_units(self, monkeypatch, tmp_path):
+        """
+        Check that densities and SFRs are given in physical units for HI fractions.
+
+        Regression test: previously density was off by a factor of ~1e30.
+        """
+        import Hdecompose.atomic_frac
+        from eagleSqlTools import _eagleSqlTools
+
+        # the database session cookies are saved to a relative path, keep them out of
+        # the working directory:
+        monkeypatch.setattr(
+            _eagleSqlTools.cookie_jar, "filename", str(tmp_path / "sql_cookies.txt")
+        )
+
+        calls = []
+        atomic_frac = Hdecompose.atomic_frac.atomic_frac
+
+        def recording_atomic_frac(*args, **kwargs):
+            calls.append((args, kwargs))
+            return atomic_frac(*args, **kwargs)
+
+        monkeypatch.setattr(
+            Hdecompose.atomic_frac, "atomic_frac", recording_atomic_frac
+        )
+        snap_path = "examples/RefL0025N0376/snapshot_028_z000p000"
+        snap_base = "snap_028_z000p000"
+        with open("examples/eagle_db.password") as f:
+            db_key = f.read()
+        source = EAGLESource(
+            snapPath=snap_path,
+            snapBase=snap_base,
+            fof=39,
+            sub=0,
+            db_user="jdw115",
+            db_key=db_key,
+            subBoxSize=50 * U.kpc,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=4 * U.Mpc),
+        )
+        (((redshift, nH, T, rho, Habundance), kwargs),) = calls
+        # star formation rates (only their sign is used) with units, some positive:
+        assert kwargs["SFR"].unit == U.Msun / U.yr
+        assert np.any(kwargs["SFR"] > 0)
+        # physical hydrogen number densities of gas in and around a galaxy (the bug
+        # gave about 1e30 times too much):
+        assert rho.unit == U.g * U.cm**-3
+        nH = nH.to_value(U.cm**-3)
+        assert 1e-8 < np.min(nH) and 0.1 < np.max(nH) < 1e4
+        # a few 1e9 Msun of HI (about 7.6e9 Msun), a fraction of the gas mass:
+        assert 1e9 * U.Msun < source.mHI_g.sum() < 0.5 * source.m_g.sum()
+
     @pytest.mark.slow
     @pytest.mark.skipif(
         not os.path.isdir("examples/RefL0025N0376"),

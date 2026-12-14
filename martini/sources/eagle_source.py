@@ -203,8 +203,8 @@ class EAGLESource(SPHSource):
                 * find_fwhm(_WendlandC2Kernel().kernel),
                 "m_g": (fetch("Mass") * code_to_g).to(U.Msun),
             }
-            rho_g = fetch("Density") * U.g * U.cm**-3
-            SFR_g = fetch("StarFormationRate")
+            rho_g = (fetch("Density") * code_to_g / code_to_cm**3).to(U.g * U.cm**-3)
+            SFR_g = fetch("StarFormationRate") * U.Msun / U.yr
             Habundance_g = fetch("ElementAbundance/Hydrogen")
 
         particles["fHI_g"] = (
