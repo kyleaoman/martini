@@ -92,6 +92,7 @@ class SimbaSource(SPHSource):
     """
 
     _preferred_kernel = CubicSplineKernel
+    _preferred_interpolant = "mfm"
 
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}

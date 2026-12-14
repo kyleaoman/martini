@@ -1535,7 +1535,7 @@ def test_preferred_kernel(source_class, kernel):
         (SPHSource, "sph"),
         (EAGLESource, "sph"),
         (FIRESource, "mfm"),
-        (SimbaSource, "sph"),
+        (SimbaSource, "mfm"),
         (MagneticumSource, "sph"),
         (TNGSource, "voronoi_mesh"),
         (SOSource, "sph"),
