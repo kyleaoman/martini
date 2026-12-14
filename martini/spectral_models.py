@@ -514,8 +514,8 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
         offset = np.zeros(n_rows + 1, dtype=np.int64)
         np.cumsum(count, out=offset[1:])
         values = self._eval_interval_spectra(
-            edges[1:],
-            edges[:-1],
+            np.minimum(edges[1:], edges[:-1]),
+            np.maximum(edges[1:], edges[:-1]),
             vmids,
             extra_data,
             first,

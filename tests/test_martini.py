@@ -821,6 +821,57 @@ class TestMartini:
         m.convolve_beam()
         assert U.allclose(m.datacube._array, convolved_cube)
 
+    @pytest.mark.parametrize(
+        "channel_width", (10 * U.km / U.s, 47 * U.kHz), ids=("velocity", "frequency")
+    )
+    @pytest.mark.parametrize(
+        "spectral_model",
+        (GaussianSpectrum(sigma=7 * U.km / U.s), DiracDeltaSpectrum()),
+        ids=("gaussian", "diracdelta"),
+    )
+    def test_reversed_spectral_axis(
+        self, many_particle_source, channel_width, spectral_model
+    ):
+        """
+        Check that a data cube with its spectral axis reversed gets the reversed cube.
+
+        Data cubes made by MARTINI have velocity decreasing along the channels (and
+        frequency increasing), a data cube from a WCS can have the reverse.
+        """
+        source = many_particle_source()
+        native = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            n_channels=24,
+            px_size=1 * U.arcmin,
+            channel_width=channel_width,
+            spectral_centre=source.vsys,
+            position=source.position,
+        )
+        reversed_wcs = native.wcs.deepcopy()
+        reversed_wcs.wcs.cdelt[2] *= -1
+        # the same channels, in the reverse order:
+        reversed_wcs.wcs.crpix[2] = native.n_channels + 1 - native.wcs.wcs.crpix[2]
+        reversed_datacube = DataCube.from_wcs(reversed_wcs)
+        assert np.allclose(
+            reversed_datacube.velocity_channel_mids,
+            native.velocity_channel_mids[::-1],
+        )
+        cubes = []
+        for datacube in (native, reversed_datacube):
+            with Martini(
+                source=many_particle_source(),
+                datacube=datacube,
+                sph_kernel=_GaussianKernel(),
+                spectral_model=spectral_model,
+                quiet=True,
+            ) as m:
+                # (only the channels matter, not the accuracy of the kernel integrals)
+                m.insert_source_in_cube(progressbar=False, skip_validation=True)
+                cubes.append(m.datacube._array.value.copy())
+        assert cubes[0].sum() > 0
+        assert np.allclose(cubes[1], cubes[0][:, :, ::-1])
+
     def test_no_beam(self, single_particle_source):
         """Check that convolving without a beam fails."""
         source = single_particle_source()

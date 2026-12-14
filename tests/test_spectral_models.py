@@ -489,6 +489,48 @@ class TestChannelIntervals:
             assert dense[1, 10] == 1 and dense[1, 9] == 0  # on edges[10]
             assert not dense[2].any()  # on edges[50], the lower edge of the band
 
+    @pytest.mark.parametrize("numba", (True, False))
+    @pytest.mark.parametrize(
+        ("spectral_model", "sigma"),
+        (
+            (GaussianSpectrum(truncate=None), "per row"),
+            (GaussianSpectrum(truncate=5.0), "constant"),
+            (DiracDeltaSpectrum(), None),
+            (_TopHatSpectrum(), None),
+        ),
+    )
+    def test_flat_spectra_ascending_edges(
+        self, spectral_model, sigma, numba, monkeypatch, dense_spectra
+    ):
+        """
+        Check that channels with velocity increasing give the same (reversed) spectra.
+
+        Data cubes made by MARTINI have velocity decreasing along the channels, but
+        some made from a WCS (e.g. ``VRAD`` with positive ``CDELT3``) have it increasing.
+        Lines on channel edges are in the same channel either way.
+        """
+        if numba:
+            pytest.importorskip("numba", reason="numba not available.")
+        monkeypatch.setattr(spectral_model, "_numba_enabled", numba)
+        rng = np.random.default_rng(0)
+        edges = np.linspace(260, 160, 51) * U.km / U.s
+        vmids = rng.uniform(150, 270, (300, 1)) * U.km / U.s
+        vmids[:3, 0] = edges[[0, 10, 50]]  # on channel edges
+        extra_data = {}
+        if sigma == "per row":
+            extra_data["sigma"] = rng.uniform(1, 20, (300, 1)) * U.km / U.s
+        elif sigma == "constant":
+            extra_data["sigma"] = 7 * U.km / U.s
+        descending, _ = dense_spectra(
+            spectral_model._eval_flat_spectra(edges, vmids, extra_data), edges.size - 1
+        )
+        ascending, _ = dense_spectra(
+            spectral_model._eval_flat_spectra(edges[::-1], vmids, extra_data),
+            edges.size - 1,
+        )
+        assert descending.sum() > 0
+        assert np.allclose(ascending, descending[:, ::-1], rtol=1e-12, atol=1e-15)
+
     @pytest.mark.parametrize("truncate", (0, -1.0))
     def test_truncate_validation(self, truncate):
         """Check that a truncation must be positive."""
