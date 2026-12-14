@@ -1449,8 +1449,8 @@ def _idia_to_hdulist(filename: str) -> fits.HDUList:
     Written independently of :mod:`martini._writers` (from the IDIA schema, as written by
     ``fits2idia`` and read by CARTA) to check that writing IDIA files is reversible: the
     attributes of the group ``0`` are the FITS header cards (in order, after the schema
-    attributes) and the dataset ``0/DATA`` is the image. Attributes ``MARTINI0001``,
-    ``MARTINI0002``, etc. (martini's log, not part of the schema) are read as ``HISTORY``
+    attributes) and the dataset ``0/DATA`` is the image. Attributes ``MLOG0001``,
+    ``MLOG0002``, etc. (martini's log, not part of the schema) are read as ``HISTORY``
     cards.
 
     Parameters
@@ -1479,7 +1479,7 @@ def _idia_to_hdulist(filename: str) -> fits.HDUList:
                 value = bool(value)
             elif isinstance(value, np.generic):
                 value = value.item()
-            if re.fullmatch(r"MARTINI\d+", key):
+            if re.fullmatch(r"MLOG\d{4}", key):
                 header.add_history(value)
             else:
                 header.append((key, value))

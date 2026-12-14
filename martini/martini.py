@@ -2216,8 +2216,8 @@ class Martini(_BaseMartini):
         comments) are attributes of the group ``0``.
 
         The log of the run (configuration, operations and messages) is stored line by
-        line in attributes ``MARTINI0001``, ``MARTINI0002``, etc. of the group ``0``,
-        and in the string dataset ``0/MartiniLog``.
+        line in attributes ``MLOG0001``, ``MLOG0002``, etc. of the group ``0``, and
+        in the string dataset ``0/MartiniLog``.
 
         Requires the :mod:`h5py` package.
 

@@ -866,7 +866,7 @@ class TestMartiniLogging:
         with f:
             log = f["0/MartiniLog"].asstr()[()]
             attrs = f["0"].attrs
-            lines = [attrs[key].decode() for key in attrs if key.startswith("MARTINI")]
+            lines = [attrs[key].decode() for key in attrs if key.startswith("MLOG")]
         # the log up to writing (only the end message of writing follows):
         assert m_init._logger.full_log().startswith(log)
         assert "\N{COCKTAIL GLASS}" in log

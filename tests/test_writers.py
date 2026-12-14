@@ -1,5 +1,6 @@
 """Tests of the helpers writing output files."""
 
+import warnings
 import pytest
 import numpy as np
 from astropy.io import fits
@@ -90,12 +91,12 @@ class TestIDIAWriter:
                 "VALUE",
                 "NAME",
                 "EMPTY",
-                "MARTINI0001",  # HISTORY cards, last
-                "MARTINI0002",
+                "MLOG0001",  # HISTORY cards, last
+                "MLOG0002",
             ]
-            assert attrs["MARTINI0001"] == b"A history."
+            assert attrs["MLOG0001"] == b"A history."
             # CARTA ends string values at an apostrophe:
-            assert attrs["MARTINI0002"] == b'The history"s end.'
+            assert attrs["MLOG0002"] == b'The history"s end.'
             assert "MartiniLog" not in f["0"]
             assert attrs["SCHEMA_VERSION"] == b"0.3"
             assert attrs["HDF5_CONVERTER"] == b"martini"
@@ -118,6 +119,43 @@ class TestIDIAWriter:
             assert "COMMENT" not in result
             assert list(result["HISTORY"]) == ["A history.", 'The history"s end.']
             assert np.array_equal(hdul[0].data, data.astype(np.float32))
+
+    def test_attributes_are_fits_keywords(self, h5py, tmp_path):
+        """Check that the attributes can be read into a FITS header without warnings."""
+        header = fits.Header()
+        header.append(("NAME", "a string"))
+        for i in range(3):
+            header.add_history(f"Line {i} of a log, " + 60 * "x")  # long line
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, header, np.zeros((2, 3)))
+        with h5py.File(tmp_path / "test.hdf5", "r") as f:
+            attrs = list(f["0"].attrs.items())[3:]  # after the schema attributes
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = fits.Header(
+                [
+                    (key, value.decode() if isinstance(value, bytes) else value)
+                    for key, value in attrs
+                ]
+            )
+        assert result["MLOG0003"] == header["HISTORY"][2]
+
+    @pytest.mark.parametrize("log", (None, "The full log.\n"))
+    def test_long_history(self, h5py, tmp_path, log):
+        """Check that at most 9999 HISTORY cards are stored, with valid keywords."""
+        header = fits.Header()
+        for i in range(10001):
+            header.add_history(f"Line {i}.")
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            with pytest.warns(RuntimeWarning, match="only the first 9998") as record:
+                _write_idia(f, header, np.zeros((2, 3)), log=log)
+        assert ("0/MartiniLog" in str(record[0].message)) == (log is not None)
+        with h5py.File(tmp_path / "test.hdf5", "r") as f:
+            keys = [key for key in f["0"].attrs if key.startswith("MLOG")]
+            assert keys[-1] == "MLOG9999"
+            assert len(keys) == 9999
+            assert f["0"].attrs["MLOG9998"] == b"Line 9997."
+            assert f["0"].attrs["MLOG9999"] == b"(rest of the log omitted)"
 
     def test_log(self, h5py, tmp_path):
         """Check that a log is stored exactly in a string dataset."""

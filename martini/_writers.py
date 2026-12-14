@@ -37,7 +37,8 @@ _IDIA_SCHEMA_VERSION = "0.3"
 # numbered attributes, see _IDIA_HISTORY_PREFIX):
 _IDIA_SKIPPED_KEYWORDS = frozenset(("COMMENT", ""))
 # prefix of the attributes (numbered from 1) storing HISTORY cards in IDIA-format files:
-_IDIA_HISTORY_PREFIX = "MARTINI"
+_IDIA_HISTORY_PREFIX = "MLOG"
+_IDIA_HISTORY_DIGITS = 4
 # mipmaps are made until both image axes are at most twice this size:
 _IDIA_MIN_MIPMAP_SIZE = 128
 
@@ -437,7 +438,7 @@ def _write_idia(
     ``COMMENT`` cards) as attributes of the group ``0`` in the order of the header, after
     the attributes ``SCHEMA_VERSION``, ``HDF5_CONVERTER`` and ``HDF5_CONVERTER_VERSION``.
     Card comments are not stored. ``HISTORY`` cards (which cannot share an attribute
-    name) are stored last, in attributes ``MARTINI0001``, ``MARTINI0002``, etc.
+    name) are stored last, in attributes ``MLOG0001``, ``MLOG0002``, etc.
 
     Parameters
     ----------
@@ -471,9 +472,19 @@ def _write_idia(
         if card.keyword in _IDIA_SKIPPED_KEYWORDS or card.keyword == "HISTORY":
             continue
         group.attrs[card.keyword] = _idia_attribute(card.value)
-    for i, value in enumerate(header.get("HISTORY", ()), start=1):
-        group.attrs[f"{_IDIA_HISTORY_PREFIX}{i:04d}"] = _idia_attribute(
-            str(value).replace("'", '"')
+    history = [str(value) for value in header.get("HISTORY", ())]
+    max_history = 10**_IDIA_HISTORY_DIGITS - 1
+    if len(history) > max_history:
+        warn(
+            f"The log has {len(history)} lines, only the first {max_history - 1} are "
+            "stored as header attributes"
+            + (" (the full log is in the dataset 0/MartiniLog)." if log else "."),
+            RuntimeWarning,
+        )
+        history = history[: max_history - 1] + ["(rest of the log omitted)"]
+    for i, value in enumerate(history, start=1):
+        group.attrs[f"{_IDIA_HISTORY_PREFIX}{i:0{_IDIA_HISTORY_DIGITS}d}"] = (
+            _idia_attribute(value.replace("'", '"'))
         )
     dataset = group.create_dataset(
         "DATA", shape=data.shape, dtype="<f4", chunks=_idia_chunks(data.shape)
