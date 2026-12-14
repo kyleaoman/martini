@@ -594,7 +594,7 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             ~astropy.units.Quantity
                 The value for each element, or the scalar.
             """
-            if n_rows > 1 and np.size(value) == n_rows:
+            if np.ndim(value) > 0 and np.size(value) == n_rows:
                 return value.reshape(-1)[rows]
             return value
 

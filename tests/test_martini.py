@@ -872,6 +872,26 @@ class TestMartini:
         assert cubes[0].sum() > 0
         assert np.allclose(cubes[1], cubes[0][:, :, ::-1])
 
+    @pytest.mark.parametrize("numba_enabled", (True, False))
+    def test_single_particle_thermal_spectrum(
+        self, single_particle_source, dc_zeros_basic, numba_enabled
+    ):
+        """Check that a source with one particle works with a per-particle line width."""
+        if numba_enabled:
+            pytest.importorskip("numba", reason="numba (optional dependency) missing")
+        spectral_model = GaussianSpectrum(sigma="thermal")
+        spectral_model._numba_enabled = numba_enabled
+        with Martini(
+            source=single_particle_source(),
+            datacube=dc_zeros_basic,
+            sph_kernel=_GaussianKernel(),
+            spectral_model=spectral_model,
+            quiet=True,
+        ) as m:
+            m._numba_enabled = numba_enabled
+            m.insert_source_in_cube(progressbar=False, skip_validation=True)
+            assert m.datacube._array.sum() > 0
+
     def test_no_beam(self, single_particle_source):
         """Check that convolving without a beam fails."""
         source = single_particle_source()

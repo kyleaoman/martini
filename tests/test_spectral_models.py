@@ -531,6 +531,53 @@ class TestChannelIntervals:
         assert descending.sum() > 0
         assert np.allclose(ascending, descending[:, ::-1], rtol=1e-12, atol=1e-15)
 
+    @pytest.mark.parametrize("numba", (True, False))
+    @pytest.mark.parametrize(
+        ("spectral_model", "sigma"),
+        (
+            (GaussianSpectrum(truncate=None), "per row"),
+            (GaussianSpectrum(truncate=5.0), "per row"),
+            (GaussianSpectrum(truncate=5.0), "constant"),
+            (DiracDeltaSpectrum(), None),
+            (_TopHatSpectrum(), None),
+        ),
+    )
+    def test_flat_spectra_single_row(
+        self, spectral_model, sigma, numba, monkeypatch, dense_spectra
+    ):
+        """
+        Check that a single row gives the same spectrum as within several rows.
+
+        A batch of spectra can have a single row (e.g. a source with one particle), its
+        extra data are then arrays of one element.
+        """
+        if numba:
+            pytest.importorskip("numba", reason="numba not available.")
+        monkeypatch.setattr(spectral_model, "_numba_enabled", numba)
+        edges = np.linspace(260, 160, 17) * U.km / U.s
+        vmids = np.array([[203.0], [221.0]]) * U.km / U.s
+        extra_data = {}
+        if sigma == "per row":
+            extra_data["sigma"] = np.array([[7.0], [12.0]]) * U.km / U.s
+        elif sigma == "constant":
+            extra_data["sigma"] = 7 * U.km / U.s
+        both, _ = dense_spectra(
+            spectral_model._eval_flat_spectra(edges, vmids, extra_data), 16
+        )
+        for row in (0, 1):
+            row_extra_data = {
+                key: value if np.ndim(value) == 0 else value[row : row + 1]
+                for key, value in extra_data.items()
+            }
+            single, _ = dense_spectra(
+                spectral_model._eval_flat_spectra(
+                    edges, vmids[row : row + 1], row_extra_data
+                ),
+                16,
+            )
+            assert single.sum() > 0
+            assert np.allclose(single[0], both[row], rtol=1e-12, atol=1e-15)
+
     @pytest.mark.parametrize("truncate", (0, -1.0))
     def test_truncate_validation(self, truncate):
         """Check that a truncation must be positive."""
