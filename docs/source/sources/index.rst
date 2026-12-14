@@ -402,14 +402,12 @@ or
     source = SPHSource(...)
     source.rotate(L_coords=L_coords(incl=60 * U.deg, az_rot=0 * U.deg, pa=20 * U.deg))
 
-.. warning::
+.. note::
 
-   A subtlety to be aware of is that repeatedly using :class:`~martini._L_coords.L_coords`
-   on the same object will give a different orientation each time because of the form used
-   for the arbitrary choice used to fix the remaining degree of freedom. This is not
-   recommended. To be clear, initializing the source and using
-   :class:`~martini._L_coords.L_coords` once (with a given set of angles) will always give
-   the same result.
+   An :class:`~martini._L_coords.L_coords` rotation sets the orientation of the source
+   relative to the axes of the coordinates passed in to MARTINI, whatever rotations were
+   applied before: using the same :class:`~martini._L_coords.L_coords` repeatedly gives
+   the same orientation each time.
 
 Saving and loading coordinate transformations
 +++++++++++++++++++++++++++++++++++++++++++++

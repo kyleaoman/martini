@@ -1262,14 +1262,20 @@ class SPHSource(_Recorded, _ParticleCarrier):
             do_rot = rotation.as_matrix()
 
         if L_coords is not None:
-            do_rot = np.eye(3)
+            # The reference vectors of L_align are fixed in the axes of the input
+            # coordinates (rotated with the source so far), so that the orientation set by
+            # L_coords does not depend on earlier rotations: for the current rotation R,
+            # this gives the alignment of the de-rotated particles followed by R^-1.
+            current_rotation = self.current_rotation
             do_rot = L_align(
                 self._coordinates_g.get_xyz(),
                 self._coordinates_g.differentials["s"].get_d_xyz(),
                 np.broadcast_to(self._m_g * self._fHI_g, (self._n_total,), subok=True),
                 frac=0.3,
                 Laxis="x",
-            ).dot(do_rot)
+                reference=current_rotation.dot(np.array([1.0, 1.0, 1.0]) / np.sqrt(3)),
+                fallback_axis=current_rotation.dot(np.array([0.0, 0.0, 1.0])),
+            )
             do_rot = (
                 Rotation.from_euler("x", L_coords.az_rot.to_value(U.rad))
                 .as_matrix()

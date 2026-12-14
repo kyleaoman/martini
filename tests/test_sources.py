@@ -832,6 +832,112 @@ class TestSPHSource:
             s.rotate(L_coords=L_coords(incl=incl, az_rot=az_rot, pa=pa))
         assert np.allclose(s.current_rotation, rotmat)
 
+    _L_COORDS = L_coords(incl=60 * U.deg, az_rot=35 * U.deg, pa=200 * U.deg)
+
+    def test_L_coords_repeated(self, s):
+        """Check that rotating twice with the same L_coords changes nothing."""
+        s.rotate(L_coords=self._L_COORDS)
+        expected_rotation = s.current_rotation.copy()
+        expected_xyz = s.coordinates_g.get_xyz().copy()
+        rotation = s.rotate(L_coords=self._L_COORDS)
+        assert np.allclose(rotation.as_matrix(), np.eye(3))
+        assert np.allclose(s.current_rotation, expected_rotation)
+        assert U.allclose(s.coordinates_g.get_xyz(), expected_xyz, atol=1e-9 * U.kpc)
+
+    @pytest.mark.parametrize("seed", (1, 2, 3))
+    def test_L_coords_after_rotation(self, s, seed):
+        """Check that the orientation set by L_coords is independent of rotations."""
+        s.rotate(L_coords=self._L_COORDS)
+        expected_rotation = s.current_rotation.copy()
+        expected_xyz = s.coordinates_g.get_xyz().copy()
+        expected_vxyz = s.coordinates_g.differentials["s"].get_d_xyz().copy()
+        s.rotate(Rotation.random(random_state=seed))
+        before = s.current_rotation.copy()
+        rotation = s.rotate(L_coords=self._L_COORDS)
+        assert np.allclose(s.current_rotation, expected_rotation)
+        assert U.allclose(s.coordinates_g.get_xyz(), expected_xyz, atol=1e-9 * U.kpc)
+        assert U.allclose(
+            s.coordinates_g.differentials["s"].get_d_xyz(),
+            expected_vxyz,
+            atol=1e-9 * U.km / U.s,
+        )
+        # the rotation returned is the one done in the call:
+        assert np.allclose(rotation.as_matrix().dot(before), s.current_rotation)
+
+    def test_L_coords_after_rotation_zero_angular_momentum(self, many_particle_source):
+        """Check that without net L the fallback axis is also fixed to the input axes."""
+        source = many_particle_source(vxyz_g=np.zeros((100, 3)) * U.km / U.s)
+        with pytest.warns(RuntimeWarning, match="zero net angular momentum"):
+            source.rotate(L_coords=self._L_COORDS)
+        expected_rotation = source.current_rotation.copy()
+        source.rotate(Rotation.random(random_state=4))
+        with pytest.warns(RuntimeWarning, match="zero net angular momentum"):
+            source.rotate(L_coords=self._L_COORDS)
+        assert np.allclose(source.current_rotation, expected_rotation)
+
+    def test_L_coords_mask(self, many_particle_source):
+        """
+        Check that L_coords uses the angular momentum of the unmasked particles.
+
+        With at most 100 particles, ``L_align`` uses them all, so after an ``L_coords``
+        rotation with ``incl=0`` the net angular momentum of the remaining particles is
+        along ``x``.
+        """
+        source = many_particle_source()
+        xyz = source.coordinates_g.get_xyz().value
+        vxyz = source.coordinates_g.differentials["s"].get_d_xyz().value
+        L_all = np.cross(xyz, vxyz, axis=0).sum(axis=1)  # equal masses
+        source.rotate(Rotation.random(random_state=5))
+        source.apply_mask(np.arange(100) < 50)
+        source.rotate(L_coords=L_coords(incl=0 * U.deg))
+        xyz = source.coordinates_g.get_xyz().value
+        vxyz = source.coordinates_g.differentials["s"].get_d_xyz().value
+        L = np.cross(xyz, vxyz, axis=0).sum(axis=1)
+        assert np.allclose(L / np.linalg.norm(L), [1, 0, 0])
+        # the masked particles mattered: all particles would not align with x:
+        L_all = source.current_rotation.dot(L_all)
+        assert not np.allclose(L_all / np.linalg.norm(L_all), [1, 0, 0], atol=1e-3)
+
+    def test_L_coords_recentred(self, many_particle_source):
+        """
+        Check that L_coords uses the angular momentum about the current centre.
+
+        With at most 100 particles, ``L_align`` uses them all, so after an ``L_coords``
+        rotation with ``incl=0`` the net angular momentum about the (recentred) origin
+        is along ``x``.
+        """
+        offset = np.array([5.0, -3.0, 2.0]) * U.kpc
+        voffset = np.array([50.0, 20.0, -30.0]) * U.km / U.s
+        centred = many_particle_source()
+        source = many_particle_source(
+            xyz_g=centred.coordinates_g.get_xyz().T + offset,
+            vxyz_g=centred.coordinates_g.differentials["s"].get_d_xyz().T + voffset,
+        )
+        source.translate(-offset)
+        source.boost(-voffset)
+        source.rotate(L_coords=L_coords(incl=0 * U.deg))
+        xyz = source.coordinates_g.get_xyz().value
+        vxyz = source.coordinates_g.differentials["s"].get_d_xyz().value
+        L = np.cross(xyz, vxyz, axis=0).sum(axis=1)  # equal masses
+        assert np.allclose(L / np.linalg.norm(L), [1, 0, 0])
+
+    def test_L_align_rotated_reference(self, s):
+        """Check that rotating particles and reference vectors rotates the alignment."""
+        # shape (3, N), as SPHSource.rotate passes them:
+        xyz = s.coordinates_g.get_xyz()
+        vxyz = s.coordinates_g.differentials["s"].get_d_xyz()
+        rotmat = Rotation.random(random_state=6).as_matrix()
+        reference = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
+        aligned = L_align(xyz, vxyz, s.mHI_g, Laxis="x")
+        rotated = L_align(
+            rotmat.dot(xyz),
+            rotmat.dot(vxyz),
+            s.mHI_g,
+            Laxis="x",
+            reference=rotmat.dot(reference),
+        )
+        assert np.allclose(rotated, aligned.dot(rotmat.T))
+
     def test_composite_rotations(self, s):
         """Check that multiple rotations in a function call are blocked."""
         with pytest.raises(

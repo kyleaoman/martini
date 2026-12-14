@@ -19,6 +19,8 @@ def L_align(
     frac: float = 0.3,
     saverot: str | None = None,
     Laxis: str = "z",
+    reference: np.ndarray | None = None,
+    fallback_axis: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Determine the rotation matrix to align with the angular momentum vector of particles.
@@ -48,13 +50,27 @@ def L_align(
         One of ``"x"``, ``"y"``, ``"z"``, specifying the axis to which the angular
         momentum should be aligned.
 
+    reference : ~numpy.ndarray, optional
+        Unit vector (in the input coordinates) fixing the rotation around the angular
+        momentum axis: the first axis of the aligned frame (``x`` for ``Laxis="z"``,
+        cycling for other ``Laxis``) is its component perpendicular to the angular
+        momentum. Default ``(1, 1, 1) / sqrt(3)``. Rotating the particles and this vector
+        together gives the correspondingly rotated result.
+
+    fallback_axis : ~numpy.ndarray, optional
+        Unit vector (in the input coordinates) used in place of the angular momentum
+        vector if there are no particles, or their net angular momentum is zero. Default
+        ``(0, 0, 1)``.
+
     Returns
     -------
     ~numpy.ndarray
-        The rotation matrix to align with the angular momentum vector. If there are no
-        particles, or their net angular momentum is zero, the input z-axis is used in
-        place of the angular momentum vector.
+        The rotation matrix to align with the angular momentum vector.
     """
+    if reference is None:
+        reference = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
+    if fallback_axis is None:
+        fallback_axis = np.array([0.0, 0.0, 1.0])
     transposed = False
     if xyz.ndim != 2:
         raise ValueError(
@@ -92,22 +108,24 @@ def L_align(
         # no particles, or no net angular momentum
         if m.size > 0:
             warn(
-                "L_align: particles have zero net angular momentum, using the z-axis as"
-                " the angular momentum axis.",
+                "L_align: particles have zero net angular momentum, using the fallback "
+                "axis (by default the z-axis) as the angular momentum axis.",
                 RuntimeWarning,
             )
-        zhat = np.array([0.0, 0.0, 1.0]) * U.dimensionless_unscaled
+        zhat = np.asarray(fallback_axis, dtype=float) * U.dimensionless_unscaled
     else:
         Lhat = np.sum(L, axis=1) / Ltot
         zhat = Lhat / np.sqrt(np.sum(np.power(Lhat, 2)))  # normalized
-    xaxis = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)  # default unlikely Laxis
-    if (zhat == xaxis).all():
+    reference = np.asarray(reference, dtype=float)
+    xhat = reference - reference.dot(zhat) * zhat
+    xhat_norm = np.sqrt(np.sum(np.power(xhat, 2)))
+    if xhat_norm < 1e-12:
+        # parallel or antiparallel (up to rounding), no perpendicular component:
         raise RuntimeError(
             "Angular momentum exactly aligned with arbitrarily chosen vector, L_align"
             " failed."
         )
-    xhat = xaxis - xaxis.dot(zhat) * zhat
-    xhat = xhat / np.sqrt(np.sum(np.power(xhat, 2)))  # normalized
+    xhat = xhat / xhat_norm  # normalized
     yhat: U.Quantity = np.cross(zhat, xhat)  # guarantees right-handedness
 
     rotmat = np.vstack(

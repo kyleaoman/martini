@@ -1277,16 +1277,9 @@ class CombinedSource(SPHSource):
             rotation matrices, Euler angles, quaternions, etc. Refer to the :mod:`scipy`
             documentation for details.
         L_coords : ~martini.L_coords.L_coords, optional
-            First element containing an inclination, second element an
-            azimuthal angle (both :class:`~astropy.units.Quantity` instances with
-            dimensions of angle). The routine will first attempt to identify
-            a preferred plane based on the angular momenta of the central 1/3
-            of particles in the source. This plane will then be rotated to lie
-            in the 'y-z' plane, followed by a rotation by the azimuthal angle
-            about its angular momentum pole (rotation about 'x'), and then
-            inclined (rotation about 'y'). By default the position angle on the
-            sky is 270 degrees, but if a third element is provided it sets the
-            position angle (second rotation about 'x').
+            The angles ``incl``, ``az_rot`` and ``pa`` (see
+            :class:`~martini.L_coords.L_coords` and
+            :meth:`~martini.sources.sph_source.SPHSource.rotate`).
 
         Raises
         ------
