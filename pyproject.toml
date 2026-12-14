@@ -43,6 +43,7 @@ colibresource = [
     "swiftgalaxy",
 ]
 eaglesource = [
+    "h5py",
     "hdecompose",
     "pyread_eagle",
     "eagleSqlTools",
