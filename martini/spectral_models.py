@@ -885,6 +885,12 @@ if NUMBA_AVAILABLE:
             row = spectra[offset[i] : offset[i] + n]
             row_lower = lower[first[i] : first[i] + n]
             row_upper = upper[first[i] : first[i] + n]
+            if s_val == 0.0:
+                # zero width: the line is in the channel that has it as its upper edge
+                # (lower < v <= upper), as for DiracDeltaSpectrum
+                for k in range(n):
+                    row[k] = 1.0 if row_lower[k] < v <= row_upper[k] else 0.0
+                continue
             for k in range(n):
                 val_b = (row_upper[k] - v) / denom
                 val_a = (row_lower[k] - v) / denom
@@ -1118,8 +1124,16 @@ class GaussianSpectrum(_BaseSpectrum):
             """
             term = x - vmids  # individually small, broadcast 2D array here
             np.divide(term, np.sqrt(self.spec_dtype(2.0)), out=term)
-            np.divide(term, sigma, out=term)
+            with np.errstate(divide="ignore", invalid="ignore"):  # for zero width case
+                np.divide(term, sigma, out=term)
             term <<= U.dimensionless_unscaled
+            # replace nan's from zero-width spectra:
+            values = term.view(np.ndarray)
+            np.copyto(
+                values,
+                np.inf,
+                where=np.isnan(values) & (np.asarray(sigma.to_value(U.km / U.s)) == 0),
+            )
             erf(term, out=term)
             return term
 

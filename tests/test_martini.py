@@ -892,6 +892,46 @@ class TestMartini:
             m.insert_source_in_cube(progressbar=False, skip_validation=True)
             assert m.datacube._array.sum() > 0
 
+    @pytest.mark.parametrize("numba_enabled", (True, False))
+    def test_zero_temperature_on_channel_edge(
+        self, single_particle_source, numba_enabled
+    ):
+        """
+        Check that a line of zero (thermal) width on a channel edge gives no NaN.
+
+        The particle is at rest at the centre of the source, so its line is at the
+        systemic velocity: on the edge between the central channels of a data cube
+        with an even number of channels centred there.
+        """
+        if numba_enabled:
+            pytest.importorskip("numba", reason="numba (optional dependency) missing")
+        source = single_particle_source(
+            xyz_g=np.zeros((1, 3)) * U.kpc, T_g=np.zeros(1) * U.K
+        )
+        spectral_model = GaussianSpectrum(sigma="thermal")
+        spectral_model._numba_enabled = numba_enabled
+        with Martini(
+            source=source,
+            datacube=DataCube(
+                n_px_ra=16,
+                n_px_dec=16,
+                n_channels=16,
+                px_size=15 * U.arcsec,
+                channel_width=4 * U.km / U.s,
+                spectral_centre=source.vsys,
+                position=source.position,
+            ),
+            sph_kernel=_GaussianKernel(),
+            spectral_model=spectral_model,
+            quiet=True,
+        ) as m:
+            m._numba_enabled = numba_enabled
+            m.insert_source_in_cube(progressbar=False, skip_validation=True)
+            cube = m.datacube._array.value
+            assert not np.isnan(cube).any()
+            # all of the line in one channel:
+            assert np.count_nonzero(cube.sum(axis=(0, 1))) == 1
+
     def test_no_beam(self, single_particle_source):
         """Check that convolving without a beam fails."""
         source = single_particle_source()

@@ -1,5 +1,6 @@
 """Test spectral model modules."""
 
+import warnings
 import pytest
 import numpy as np
 from types import SimpleNamespace
@@ -577,6 +578,41 @@ class TestChannelIntervals:
             )
             assert single.sum() > 0
             assert np.allclose(single[0], both[row], rtol=1e-12, atol=1e-15)
+
+    @pytest.mark.parametrize("numba", (True, False))
+    @pytest.mark.parametrize("truncate", (None, 5.0))
+    def test_zero_width_gaussian(self, numba, truncate, monkeypatch, dense_spectra):
+        """
+        Check that a Gaussian line of zero width is a Dirac-delta line.
+
+        A thermal width is zero for gas at zero temperature. Lines on channel edges
+        are in the channel that has them as their upper edge, as for
+        :class:`~martini.spectral_models.DiracDeltaSpectrum`, rather than NaN.
+        """
+        if numba:
+            pytest.importorskip("numba", reason="numba not available.")
+        gaussian = GaussianSpectrum(sigma="thermal", truncate=truncate)
+        dirac_delta = DiracDeltaSpectrum()
+        monkeypatch.setattr(gaussian, "_numba_enabled", numba)
+        monkeypatch.setattr(dirac_delta, "_numba_enabled", numba)
+        edges = np.linspace(260, 160, 11) * U.km / U.s
+        # on edges (including the ends of the band), and inside a channel:
+        vmids = edges[[0, 3, 10]].reshape(3, 1)
+        vmids = np.concatenate((vmids, [[205.0]] * U.km / U.s))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            zero_width, _ = dense_spectra(
+                gaussian._eval_flat_spectra(
+                    edges, vmids, {"sigma": np.zeros((4, 1)) * U.km / U.s}
+                ),
+                10,
+            )
+        expected, _ = dense_spectra(
+            dirac_delta._eval_flat_spectra(edges, vmids, {}), 10
+        )
+        assert not np.isnan(zero_width).any()
+        assert np.array_equal(zero_width, expected)
+        assert np.array_equal(zero_width.sum(axis=1), [1, 1, 0, 1])
 
     @pytest.mark.parametrize("truncate", (0, -1.0))
     def test_truncate_validation(self, truncate):
