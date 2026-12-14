@@ -135,6 +135,53 @@ class TestGaussianBeam:
         elif bpa == 135 * U.deg:
             assert north_west > 2 * north_east
 
+    @pytest.mark.parametrize("bpa", (0 * U.deg, 30 * U.deg, 120 * U.deg))
+    @pytest.mark.parametrize(
+        ("rotation", "mirrored"),
+        ((0 * U.deg, False), (25 * U.deg, False), (25 * U.deg, True)),
+        ids=("aligned", "rotated", "rotated-mirrored"),
+    )
+    def test_Gaussian_beam_position_angle_rotated_pixels(self, bpa, rotation, mirrored):
+        """
+        Check the beam position angle (East of North) on the sky for rotated pixels.
+
+        A data cube from a WCS can have its pixels rotated (or mirrored) on the sky. The
+        orientation of the beam image is measured on the sky through the WCS of the
+        data cube.
+        """
+        native = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            n_channels=2,
+            px_size=1 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+        )
+        input_wcs = native.wcs.deepcopy()
+        angle = rotation.to_value(U.rad)
+        pc = np.eye(3)
+        pc[:2, :2] = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+        if mirrored:
+            input_wcs.wcs.cdelt = input_wcs.wcs.cdelt * np.array([-1, 1, 1])
+        input_wcs.wcs.pc = pc
+        d = DataCube.from_wcs(input_wcs)
+        b = GaussianBeam(bmaj=8 * U.arcsec, bmin=3 * U.arcsec, bpa=bpa, truncate=4)
+        b.init_kernel(d)
+        # offsets (East, North) on the sky of the kernel pixels, through the WCS:
+        nx, ny = b.kernel.shape
+        px, py = np.meshgrid(
+            np.arange(nx) - nx // 2, np.arange(ny) - ny // 2, indexing="ij"
+        )
+        scales = np.diag(d.wcs.wcs.cdelt[:2]) @ d.wcs.wcs.get_pc()[:2, :2]
+        east = scales[0, 0] * px + scales[0, 1] * py
+        north = scales[1, 0] * px + scales[1, 1] * py
+        w = np.clip(b.kernel.value, 0, None)  # (spline integrals can be tiny < 0)
+        cov = np.cov(np.stack((east.ravel(), north.ravel())), aweights=w.ravel())
+        eigenvalues, eigenvectors = np.linalg.eigh(cov)
+        major_east, major_north = eigenvectors[:, np.argmax(eigenvalues)]
+        measured = np.rad2deg(np.arctan2(major_east, major_north)) % 180
+        difference = (measured - bpa.to_value(U.deg) + 90) % 180 - 90
+        assert np.abs(difference) < 0.5
+
     def test_Gaussian_beam_integral(self):
         """Check that the beam integrates to 1.0."""
         px_size = 1 * U.arcsec

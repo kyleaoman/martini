@@ -81,6 +81,76 @@ def _validate_specsys(specsys: str) -> str:
     return specsys
 
 
+def _normalise_pixel_scales(input_wcs: WCS) -> WCS:
+    """
+    Express the pixel scales of a WCS with CDELT and PC, in the form used by MARTINI.
+
+    The pixel scales may be given by CDELT, CDELT with PC, or CD. The RA and Dec pixels
+    must be square, but may be rotated on the sky (e.g. with ``CROTA2``) or mirrored
+    (RA increasing towards increasing pixel index). They are expressed with the pixel
+    size as ``|CDELT|`` for RA and Dec (``CDELT`` negative for RA unless mirrored,
+    positive for Dec) and the rotation in ``PC``. Other axes are expressed with
+    ``CDELT`` alone.
+
+    Parameters
+    ----------
+    input_wcs : ~astropy.wcs.WCS
+        The WCS, modified in place.
+
+    Returns
+    -------
+    ~astropy.wcs.WCS
+        The WCS.
+
+    Raises
+    ------
+    ValueError
+        If the RA and Dec pixels are not square, or if the spectral (or Stokes) axis is
+        coupled to other axes.
+    """
+    scales = input_wcs.pixel_scale_matrix  # world axes x pixel axes
+    celestial = [input_wcs.wcs.lng, input_wcs.wcs.lat]
+    other = [i for i in range(input_wcs.wcs.naxis) if i not in celestial]
+    celestial_scales = scales[np.ix_(celestial, celestial)]
+    rotated = np.any(celestial_scales[[0, 1], [1, 0]] != 0)
+    # pixel size (exactly |CDELT| for RA unless rotated):
+    size = (
+        np.sqrt(np.abs(np.linalg.det(celestial_scales)))
+        if rotated
+        else np.abs(celestial_scales[0, 0])
+    )
+    # the other axes are not coupled to any axis:
+    uncoupled = scales.copy()
+    uncoupled[np.ix_(celestial, celestial)] = 0
+    uncoupled[other, other] = 0
+    reference = np.abs(np.concatenate(([size] * len(celestial), scales[other, other])))
+    if np.any(np.abs(uncoupled) > 1e-10 * reference[:, np.newaxis]):
+        raise ValueError(
+            "Martini requires an input WCS with the spectral axis independent of the RA "
+            "and Dec axes, but its PC or CD matrix couples them."
+        )
+    # square pixels: the celestial pixel scale matrix is the pixel size times a
+    # rotation (possibly mirrored):
+    mirrored = np.linalg.det(celestial_scales) > 0  # (CDELT1 < 0 < CDELT2 is not)
+    cdelt = np.array([size if mirrored else -size, size])
+    pc = celestial_scales / cdelt[:, np.newaxis]
+    pc = np.where(np.isclose(pc, np.round(pc), rtol=0, atol=1e-9), np.round(pc), pc)
+    if not np.allclose(pc @ pc.T, np.eye(2), rtol=0, atol=1e-9):
+        raise ValueError(
+            "Martini requires square pixels but input wcs has non-square or skewed "
+            "pixels (the pixel scales of the RA and Dec axes do not match)."
+        )
+    full_cdelt = np.diag(scales).copy()
+    full_cdelt[celestial] = cdelt
+    full_pc = np.eye(input_wcs.wcs.naxis)
+    full_pc[np.ix_(celestial, celestial)] = pc
+    if input_wcs.wcs.has_cd():
+        del input_wcs.wcs.cd
+    input_wcs.wcs.cdelt = full_cdelt
+    input_wcs.wcs.pc = full_pc
+    return input_wcs
+
+
 class DataCube(_Recorded, _Lockable):
     """
     Handles creation and management of the data cube itself.
@@ -474,6 +544,9 @@ class DataCube(_Recorded, _Lockable):
         relative to a data cube used to construct the :class:`~astropy.wcs.WCS` for
         the ``input_wcs`` argument.
 
+        The pixel scales may be given by ``CDELT``, ``CDELT`` with ``PC`` (or
+        ``CROTA``), or ``CD``. The pixels must be square, but may be rotated on the sky.
+
         Examples
         --------
         It is easy to initialize a :class:`~astropy.wcs.WCS` from a FITS-format header.
@@ -490,6 +563,7 @@ class DataCube(_Recorded, _Lockable):
             fits_wcs = wcs.WCS(fits_hdr)
             datacube = DataCube.from_wcs(fits_wcs)
         """
+        input_wcs = _normalise_pixel_scales(input_wcs.deepcopy())
         init_args: dict = {
             "n_px_ra": None,
             "n_px_dec": None,
@@ -518,9 +592,13 @@ class DataCube(_Recorded, _Lockable):
         unit_ra = U.Unit(input_wcs.world_axis_units[ax_ra], format="fits")
         unit_dec = U.Unit(input_wcs.world_axis_units[ax_dec], format="fits")
         unit_spec = U.Unit(input_wcs.world_axis_units[ax_spec], format="fits")
-        ra_px_size = np.abs(input_wcs.wcs.cdelt[ax_ra]) * unit_ra
+        if unit_ra != unit_dec:
+            raise ValueError(
+                "Martini requires an input WCS with the same units for the RA and Dec "
+                f"axes, got {unit_ra} and {unit_dec}."
+            )
+        init_args["px_size"] = np.abs(input_wcs.wcs.cdelt[ax_ra]) * unit_ra
         init_args["n_px_ra"] = input_wcs.pixel_shape[ax_ra]
-        dec_px_size = input_wcs.wcs.cdelt[ax_dec] * unit_dec
         init_args["n_px_dec"] = input_wcs.pixel_shape[ax_dec]
         init_args["channel_width"] = np.abs(input_wcs.wcs.cdelt[ax_spec]) * unit_spec
         init_args["n_channels"] = input_wcs.pixel_shape[ax_spec]
@@ -567,13 +645,6 @@ class DataCube(_Recorded, _Lockable):
                     " email kyle.a.oman@durham.ac.uk."
                 )
 
-        if ra_px_size != dec_px_size:
-            raise ValueError(
-                "Martini requires square pixels but input wcs has non-square pixels"
-                " (|CDELT| for RA and Dec axes do not match)."
-            )
-        else:
-            init_args["px_size"] = ra_px_size  # == dec_px_size
         if input_wcs.wcs.dateobs:
             init_args["obstime"] = Time(input_wcs.wcs.dateobs)
         elif np.isfinite(input_wcs.wcs.mjdobs):
@@ -696,6 +767,28 @@ class DataCube(_Recorded, _Lockable):
                     1,
                 )
         return self._wcs
+
+    @property
+    def _sky_offset_matrix(self) -> np.ndarray:
+        """
+        Matrix relating offsets on the sky for the pixel orientation of the data cube.
+
+        Data cubes made by MARTINI have RA (East) along decreasing pixel ``x`` and Dec
+        (North) along increasing pixel ``y``. A data cube from a WCS
+        (:meth:`~martini.datacube.DataCube.from_wcs`) may have its pixels rotated (or
+        mirrored) on the sky. For offsets ``(x, y)`` in pixel directions, in the sense of
+        (East, North) for MARTINI's orientation, this matrix gives the offsets (East,
+        North) on the sky. It is the identity for MARTINI's orientation.
+
+        Returns
+        -------
+        ~numpy.ndarray
+            The 2x2 matrix.
+        """
+        pc = self.wcs.wcs.get_pc()[:2, :2]
+        signs = np.diag(np.sign(self.wcs.wcs.cdelt[:2]))
+        martini_signs = np.diag([-1.0, 1.0])
+        return signs.dot(pc).dot(martini_signs)
 
     @property
     @U.quantity_input

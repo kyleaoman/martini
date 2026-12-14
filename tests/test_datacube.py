@@ -21,6 +21,7 @@ from astropy.coordinates import (
 from astropy import units as U
 from martini import DataCube
 from martini.datacube import HIfreq
+from martini._writers import _beam_fits_header, _cube_fits_header
 from martini.__version__ import __version__
 from conftest import _random_datacube
 from martini import Martini
@@ -832,6 +833,104 @@ class TestDataCubeFromWCS:
         """Check that we get an error for an invalid specsys."""
         with pytest.raises(ValueError, match="Supported specsys values are"):
             DataCube.from_wcs(dc_random.wcs, specsys="rubbish")
+
+    @pytest.mark.parametrize("form", ("cdelt", "pc", "cd"))
+    def test_pixel_scale_forms(self, dc_zeros_basic, form):
+        """
+        Check that pixel scales given by CDELT, CDELT with PC, or CD are equivalent.
+
+        The data cube's WCS expresses them as CDELT (as written to output files), and
+        the input WCS is left unchanged.
+        """
+        native = dc_zeros_basic.wcs
+        cdelt = native.wcs.cdelt.copy()
+        input_wcs = native.deepcopy()
+        if form == "pc":
+            input_wcs.wcs.cdelt = np.ones(cdelt.size)
+            input_wcs.wcs.pc = np.diag(cdelt)
+        elif form == "cd":
+            input_wcs.wcs.cdelt = np.ones(cdelt.size)  # ignored with CD
+            input_wcs.wcs.cd = np.diag(cdelt)
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size)
+        assert U.isclose(datacube.channel_width, dc_zeros_basic.channel_width)
+        assert np.allclose(datacube.wcs.wcs.cdelt, cdelt)
+        assert not datacube.wcs.wcs.has_cd()
+        assert np.array_equal(datacube.wcs.wcs.get_pc(), np.eye(cdelt.size))
+        pixels = [[0, 0, 0], [5, 9, 3], [15, 2, 7]]
+        assert np.allclose(
+            datacube.wcs.all_pix2world(pixels, 0), native.all_pix2world(pixels, 0)
+        )
+        assert input_wcs.wcs.has_cd() == (form == "cd")
+
+    @staticmethod
+    def _rotated_wcs(datacube, angle):
+        """
+        Get the WCS of a data cube with its pixels rotated on the sky.
+
+        Parameters
+        ----------
+        datacube : ~martini.datacube.DataCube
+            The data cube.
+
+        angle : ~astropy.units.Quantity
+            The rotation angle.
+
+        Returns
+        -------
+        ~astropy.wcs.WCS
+            The rotated WCS.
+        """
+        rotated_wcs = datacube.wcs.deepcopy()
+        a = angle.to_value(U.rad)
+        pc = np.eye(rotated_wcs.wcs.naxis)
+        pc[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+        rotated_wcs.wcs.pc = pc
+        return rotated_wcs
+
+    def test_rotated_pixels(self, dc_zeros_basic):
+        """
+        Check that pixels rotated on the sky are supported, and written to headers.
+
+        For instance ``CROTA2`` is common in real headers.
+        """
+        input_wcs = self._rotated_wcs(dc_zeros_basic, 10 * U.deg)
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size)
+        assert np.allclose(datacube.wcs.wcs.get_pc(), input_wcs.wcs.get_pc())
+        pixels = [[0, 0, 0], [5, 9, 3], [15, 2, 7]]
+        assert np.allclose(
+            datacube.wcs.all_pix2world(pixels, 0), input_wcs.all_pix2world(pixels, 0)
+        )
+        header = _cube_fits_header(datacube, None)
+        assert U.isclose(header["PC1_2"], -np.sin(np.deg2rad(10)))
+        assert np.allclose(
+            wcs.WCS(header).all_pix2world(pixels, 0), input_wcs.all_pix2world(pixels, 0)
+        )
+        # the beam image has the same pixel orientation:
+        beam = GaussianBeam()
+        beam.init_kernel(datacube)
+        assert _beam_fits_header(datacube, beam)["PC1_2"] == header["PC1_2"]
+        # without rotation, no PC cards:
+        assert "PC1_1" not in _cube_fits_header(dc_zeros_basic, None)
+
+    def test_skewed_pixels_rejected(self, dc_zeros_basic):
+        """Check that we refuse pixels that are not square (skewed)."""
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        pc = np.eye(3)
+        pc[0, 1] = 0.2
+        input_wcs.wcs.pc = pc
+        with pytest.raises(ValueError, match="non-square or skewed"):
+            DataCube.from_wcs(input_wcs)
+
+    def test_coupled_spectral_axis_rejected(self, dc_zeros_basic):
+        """Check that we refuse a spectral axis coupled to the RA and Dec axes."""
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        pc = np.eye(3)
+        pc[2, 0] = 0.1
+        input_wcs.wcs.pc = pc
+        with pytest.raises(ValueError, match="spectral axis independent"):
+            DataCube.from_wcs(input_wcs)
 
     def test_rectangular_pixels_rejected(self, dc_random):
         """Check that we refuse to accept rectangular pixels."""

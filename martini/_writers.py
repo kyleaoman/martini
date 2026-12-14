@@ -64,6 +64,30 @@ def _frame_cards(wcs_header: fits.Header) -> list[tuple[str, str | float]]:
     return cards
 
 
+def _pc_cards(wcs_header: fits.Header) -> list[tuple[str, float]]:
+    """
+    Get the cards of the PC matrix coupling the RA and Dec axes of a WCS, if any.
+
+    Parameters
+    ----------
+    wcs_header : ~astropy.io.fits.Header
+        The header of the WCS (see :meth:`~astropy.wcs.WCS.to_header`), with RA and Dec
+        as its first two axes. It has PC cards only if the PC matrix is not the
+        identity.
+
+    Returns
+    -------
+    list
+        The ``(keyword, value)`` cards ``PC1_1``, ``PC1_2``, ``PC2_1`` and ``PC2_2``, or
+        none if the PC matrix is the identity.
+    """
+    keys = ("PC1_1", "PC1_2", "PC2_1", "PC2_2")
+    if not any(key in wcs_header for key in keys):
+        return []
+    identity = {"PC1_1": 1.0, "PC1_2": 0.0, "PC2_1": 0.0, "PC2_2": 1.0}
+    return [(key, wcs_header.get(key, identity[key])) for key in keys]
+
+
 def _cube_fits_header(
     datacube: DataCube, beam: _BaseBeam | None, obj_name: str = "MOCK"
 ) -> fits.Header:
@@ -108,6 +132,7 @@ def _cube_fits_header(
         for key in ("CDELT", "CRPIX", "CRVAL", "CTYPE"):
             header.append((f"{key}4", wcs_header[f"{key}4"]))
         header.append(("CUNIT4", "PAR"))
+    header.extend(_pc_cards(wcs_header))
     header.extend(_frame_cards(wcs_header))
     header.append(("INSTRUME", "MARTINI", martini_version))
     header.append(("BSCALE", 1.0))
@@ -309,6 +334,7 @@ def _beam_fits_header(datacube: DataCube, beam: _BaseBeam) -> fits.Header:
     header.append(("CRPIX3", 1))
     for key in ("CDELT3", "CRVAL3", "CTYPE3", "CUNIT3", "SPECSYS"):
         header.append((key, wcs_header[key]))
+    header.extend(_pc_cards(wcs_header))
     header.append(("BMAJ", beam.bmaj.to_value(U.deg)))
     header.append(("BMIN", beam.bmin.to_value(U.deg)))
     header.append(("BPA", beam.bpa.to_value(U.deg)))

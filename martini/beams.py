@@ -292,12 +292,17 @@ class _BaseBeam(_Recorded, _Lockable, metaclass=ABCMeta):
         fine_sample_x = np.arange(-npx_x - 0.5, npx_x + 0.501, 0.1) * px_size
         fine_sample_y = np.arange(-npx_y - 0.5, npx_y + 0.501, 0.1) * px_size
         # set meshgrid indexing to avoid unintentional transpose
+        sample_x, sample_y = np.meshgrid(fine_sample_x, fine_sample_y, indexing="ij")
+        sky_offset_matrix = datacube._sky_offset_matrix
+        if not np.array_equal(sky_offset_matrix, np.eye(2)):
+            sample_x, sample_y = (
+                sky_offset_matrix[0, 0] * sample_x + sky_offset_matrix[0, 1] * sample_y,
+                sky_offset_matrix[1, 0] * sample_x + sky_offset_matrix[1, 1] * sample_y,
+            )
         rbs = scipy.interpolate.RectBivariateSpline(
             fine_sample_x.to_value(px_size_unit),
             fine_sample_y.to_value(px_size_unit),
-            self.f_kernel()(
-                *np.meshgrid(fine_sample_x, fine_sample_y, indexing="ij")
-            ).to_value(px_size_unit**-2),
+            self.f_kernel()(sample_x, sample_y).to_value(px_size_unit**-2),
             kx=3,
             ky=3,
         )
