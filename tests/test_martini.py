@@ -1697,6 +1697,43 @@ class TestMartini:
         plt.close(m_init.preview(save=tmp_path / "preview.png"))
         assert (tmp_path / "preview.png").exists()
 
+    @pytest.mark.parametrize(
+        "channel_width", (4 * U.km / U.s, 20 * U.kHz), ids=("velocity", "frequency")
+    )
+    def test_preview_channels(self, many_particle_source, channel_width):
+        """Check the velocity extent of the data cube shown, for any channels."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+        source = many_particle_source()
+        datacube = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            n_channels=16,
+            px_size=1 * U.arcmin,
+            channel_width=channel_width,
+            spectral_centre=source.vsys,
+            position=source.position,
+        )
+        m = Martini(
+            source=source,
+            datacube=datacube,
+            sph_kernel=_GaussianKernel(),
+            spectral_model=GaussianSpectrum(),
+            quiet=True,
+        )
+        figure = m.preview()
+        edges = datacube.velocity_channel_edges.to_value(U.km / U.s)
+        for axes in figure.get_axes()[1:3]:  # the position-velocity panels
+            (box,) = axes.patches
+            assert np.isclose(box.get_y(), edges.min())
+            assert np.isclose(box.get_y() + box.get_height(), edges.max())
+        plt.close(figure)
+
     def test_preview_warning_ra_dec(self):
         """Check that we warn if the datacube is too big in RA."""
         pytest.importorskip(

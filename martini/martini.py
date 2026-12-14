@@ -1606,16 +1606,15 @@ class _BaseMartini(_Recorded):
             .to_value(U.deg)
         )
         z_cube = self._datacube.dec.to_value(U.deg)
-        v_cube = self._datacube.spectral_centre.to_value(U.km / U.s)
+        v_edges = self._datacube.velocity_channel_edges.to_value(U.km / U.s)
+        v_cube = 0.5 * (v_edges.max() + v_edges.min())
         dy_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_ra).to_value(
             U.deg
         )  # half-length
         dz_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_dec).to_value(
             U.deg
         )  # half-length
-        dv_cube = 0.5 * (
-            self._datacube.channel_width * self._datacube.n_channels
-        ).to_value(U.km / U.s)
+        dv_cube = 0.5 * (v_edges.max() - v_edges.min())
         if dy_cube > 5:
             warn("DataCube RA range > 5deg, preview is very approximate!")
         if dz_cube > 5:
