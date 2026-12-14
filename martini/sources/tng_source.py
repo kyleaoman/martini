@@ -19,11 +19,15 @@ from .._util import (
 )
 from ..sph_kernels import _CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
-from typing import Any
-from requests.models import Response
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from requests.models import Response
 
 
-def api_get(path: str, *, params: dict | None = None, api_key: str) -> Response | dict:
+def api_get(
+    path: str, *, params: dict | None = None, api_key: str
+) -> "Response | dict":
     """
     Make a request to the TNG web API service.
 
@@ -242,6 +246,7 @@ class TNGSource(SPHSource):
             data_sub = {}
             data_g = {}
             from requests import HTTPError
+            from requests.models import Response
 
             if api_key is None:
                 raise ValueError(

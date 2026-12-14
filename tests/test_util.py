@@ -303,3 +303,40 @@ class TestPositionHelpers:
         assert _validate_position(proper_motion_only) is proper_motion_only
         with pytest.raises(ValueError, match="must include a radial velocity"):
             _validate_position(proper_motion_only, source=True)
+
+
+def test_import_without_optional_dependencies():
+    """
+    Check that martini imports without any optional dependency.
+
+    The optional dependencies (``pyproject.toml`` extras) are blocked in a fresh
+    interpreter, so that they cannot be imported, as if they were not installed.
+    """
+    optional = (
+        "requests",
+        "h5py",
+        "matplotlib",
+        "numba",
+        "swiftgalaxy",
+        "swiftsimio",
+        "pyread_eagle",
+        "eagleSqlTools",
+        "Hdecompose",
+        "illustris_python",
+        "g3read",
+        "gizmo_analysis",
+        "halo_analysis",
+        "utilities",
+    )
+    code = (
+        "import sys\n"
+        f"for name in {optional!r}:\n"
+        "    sys.modules[name] = None\n"
+        "import martini, martini.sources\n"
+        "print('imported')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "imported"
