@@ -2063,10 +2063,8 @@ class TestTNGSource:
         snapshot = 98  # a mini snapshot
         subhalo_id = 270239
         cutout_dir = str(tmp_path_factory.mktemp("tng_cutouts"))
-        try:
-            with pytest.warns(
-                UserWarning, match="NeutralHydrogenAbundance not available"
-            ):
+        with pytest.warns(UserWarning, match="NeutralHydrogenAbundance not available"):
+            try:
                 # happy enough if we don't crash creating the source:
                 TNGSource(
                     simulation,
@@ -2077,10 +2075,10 @@ class TestTNGSource:
                     position=SkyCoord(0.0 * U.deg, 0.0 * U.deg, distance=4 * U.Mpc),
                     rotation=Rotation.identity(),
                 )
-        except RequestException as error:
-            if tng_server_issue(str(error)):
-                pytest.xfail("Failed, but due to TNG server issue.")
-            raise
+            except RequestException as error:
+                if tng_server_issue(str(error)):
+                    pytest.xfail("Failed, but due to TNG server issue.")
+                raise
         halo_id = np.load(
             os.path.join(
                 cutout_dir,

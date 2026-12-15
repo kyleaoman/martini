@@ -114,7 +114,7 @@ def _find_git_commit() -> str:
     try:
         toplevel = os.path.realpath(git("rev-parse", "--show-toplevel"))
         if toplevel != os.path.dirname(package_dir):
-            return ""
+            return ""  # pragma: no cover (installed inside some other git repository)
         return git("describe", "--always")
     except (subprocess.CalledProcessError, FileNotFoundError):  # pragma: no cover
         return ""

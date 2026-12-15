@@ -65,22 +65,20 @@ def _fits_specsys(specsys: str) -> str:
     return _FITS_SPECSYS.get(specsys, specsys)
 
 
-def _specsys_depends_on_time(specsys: str | None) -> bool:
+def _specsys_depends_on_time(specsys: str) -> bool:
     """
     Check whether a spectral reference frame (``specsys``) depends on time.
 
     Parameters
     ----------
-    specsys : str or None
-        The name of the frame (or ``None``).
+    specsys : str
+        The name of the frame.
 
     Returns
     -------
     bool
         ``True`` if the frame has an ``obstime`` attribute (e.g. ``"gcrs"``).
     """
-    if specsys is None:
-        return False
     return "obstime" in frame_transform_graph.lookup_name(specsys).frame_attributes
 
 
@@ -103,7 +101,7 @@ def _validate_specsys(specsys: str) -> str:
     ValueError
         If the specsys is not one recognized by :mod:`astropy`.
     """
-    if specsys is not None and specsys not in _supported_specsys:
+    if specsys not in _supported_specsys:
         raise ValueError(f"Supported specsys values are {_supported_specsys}.")
     return specsys
 
@@ -620,11 +618,6 @@ class DataCube(_Recorded, _Lockable):
         unit_ra = U.Unit(input_wcs.world_axis_units[ax_ra], format="fits")
         unit_dec = U.Unit(input_wcs.world_axis_units[ax_dec], format="fits")
         unit_spec = U.Unit(input_wcs.world_axis_units[ax_spec], format="fits")
-        if unit_ra != unit_dec:
-            raise ValueError(
-                "Martini requires an input WCS with the same units for the RA and Dec "
-                f"axes, got {unit_ra} and {unit_dec}."
-            )
         init_args["px_size"] = np.abs(input_wcs.wcs.cdelt[ax_ra]) * unit_ra
         init_args["n_px_ra"] = input_wcs.pixel_shape[ax_ra]
         init_args["n_px_dec"] = input_wcs.pixel_shape[ax_dec]
@@ -668,9 +661,8 @@ class DataCube(_Recorded, _Lockable):
                     " email kyle.a.oman@durham.ac.uk."
                 )
 
-        if init_args["specsys"] is not None:
-            # written as a FITS standard value, if there is one:
-            input_wcs.wcs.specsys = _fits_specsys(init_args["specsys"])
+        # written as a FITS standard value, if there is one:
+        input_wcs.wcs.specsys = _fits_specsys(init_args["specsys"])
         if input_wcs.wcs.dateobs:
             init_args["obstime"] = Time(input_wcs.wcs.dateobs)
         elif np.isfinite(input_wcs.wcs.mjdobs):

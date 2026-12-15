@@ -561,7 +561,7 @@ def _validate_position(
         # distance, which data cube positions may lack. We just need the direction
         # so assume a huge distance, just for conversion purposes.
         if not isinstance(position.data, UnitSphericalRepresentation):
-            raise
+            raise  # pragma: no cover (not a missing distance)
         transformed = SkyCoord(
             position.frame.realize_frame(
                 SphericalRepresentation(
