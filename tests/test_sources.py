@@ -2377,6 +2377,23 @@ class TestColibreSource:
 class TestCombinedSource:
     """Test the functionality of the combined source module."""
 
+    def test_sources_copied(self, single_particle_source):
+        """Check that later changes to the list of sources do not change the source."""
+        sources = [single_particle_source() for _ in range(2)]
+        combined = CombinedSource(sources)
+        extra = single_particle_source()
+        sources.append(extra)
+        assert len(combined.sources) == 2
+        assert combined.npart == 2
+        assert not extra._locked
+        assert isinstance(combined.sources, tuple)  # (cannot be changed either)
+
+    def test_sources_from_generator(self, single_particle_source):
+        """Check that the sources can be given by any iterable (e.g. a generator)."""
+        combined = CombinedSource(single_particle_source() for _ in range(3))
+        assert len(combined.sources) == 3
+        assert combined.npart == 3
+
     def test_preferred_kernel(self, single_particle_source):
         """Check that the preferred kernel is the one shared by all sources, if any."""
         sources = [single_particle_source() for _ in range(3)]

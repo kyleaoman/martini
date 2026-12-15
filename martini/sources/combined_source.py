@@ -24,6 +24,7 @@ from .._recording import _recorded_init, _recorded_call
 from ..datacube import DataCube
 from ..L_coords import L_coords
 from scipy.spatial.transform import Rotation
+from collections.abc import Iterable
 from types import EllipsisType
 from typing import TYPE_CHECKING
 
@@ -69,7 +70,7 @@ class CombinedSource(SPHSource):
     Parameters
     ----------
     sources : list
-        List of source objects to be combined (of type
+        List (or other iterable) of source objects to be combined (of type
         :class:`~martini.sources.sph_source.SPHSource` or derived classes).
 
     Examples
@@ -185,12 +186,14 @@ class CombinedSource(SPHSource):
         "mask) before creating the CombinedSource."
     )
 
+    sources: tuple[SPHSource, ...]
     _coordinate_frame: BaseRADecFrame
     _has_storage: bool
     _particle_index: np.ndarray | None
 
     @_recorded_init
-    def __init__(self, sources: list[SPHSource]) -> None:
+    def __init__(self, sources: Iterable[SPHSource]) -> None:
+        sources = tuple(sources)  # an immutable copy of container (not contents)
         self._owner = None
         self._n_active = None
         self._has_storage = False
