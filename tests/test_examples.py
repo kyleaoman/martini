@@ -49,9 +49,7 @@ class TestExamples:
         try:
             result = nbr.execute()
             if result.error is not None:
-                if "HTTPError" in result.error.summary and tng_server_issue(
-                    result.error.summary
-                ):
+                if tng_server_issue(result.error.summary):
                     pytest.xfail("Notebook failed, but due to TNG server issue.")
                 else:
                     raise NotebookFailedException(result)

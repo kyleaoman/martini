@@ -38,12 +38,19 @@ if TYPE_CHECKING:
 
 np.random.seed(0)
 
-# HTTP errors from the TNG web API that indicate a server issue rather than a test failure
 TNG_SERVER_ERRORS = (
     "500 Server Error",
     "502 Server Error",
     "503 Server Error",
     "504 Server Error",
+)
+TNG_CONNECTION_ERRORS = (
+    "Connection to www.tng-project.org timed out",
+    "Read timed out",
+    "Max retries exceeded",
+    "Failed to establish a new connection",
+    "Connection aborted",
+    "Connection reset by peer",
 )
 
 
@@ -51,7 +58,8 @@ def tng_server_issue(message: str) -> bool:
     """
     Check whether an error from the TNG web API is a server issue, not a test failure.
 
-    Server errors (see ``TNG_SERVER_ERRORS``) are server issues. The API also refuses
+    Server errors (see ``TNG_SERVER_ERRORS``) and failures to connect to the server (see
+    ``TNG_CONNECTION_ERRORS``) are server issues. The API also refuses
     requests (``403 Forbidden``) both for an invalid or missing API key and
     intermittently, so a refused request is a server issue unless the reason given by
     the API (added to the error message by
@@ -67,7 +75,7 @@ def tng_server_issue(message: str) -> bool:
     bool
         ``True`` if the error is a server issue.
     """
-    if any(error in message for error in TNG_SERVER_ERRORS):
+    if any(error in message for error in TNG_SERVER_ERRORS + TNG_CONNECTION_ERRORS):
         return True
     return "403 Client Error" in message and "API-Key" not in message
 

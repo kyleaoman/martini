@@ -6,7 +6,7 @@ import warnings
 import contextlib
 import pytest
 import numpy as np
-from requests.exceptions import HTTPError
+from requests.exceptions import RequestException
 from scipy.spatial.transform import Rotation
 from astropy import units as U
 from martini.datacube import DataCube, HIfreq
@@ -1956,7 +1956,7 @@ class TestTNGSource:
                 cutout_dir=cutout_dir,
                 position=position,
             )
-        except HTTPError as error:
+        except RequestException as error:
             if tng_server_issue(str(error)):
                 pytest.xfail("Failed, but due to TNG server issue.")
             raise
@@ -1973,6 +1973,26 @@ class TestTNGSource:
         assert isinstance(source.coordinate_frame, FK5)
         assert source.vpeculiar == 50 * U.km / U.s
         assert (source.mHI_g >= 0).all() and (source.mHI_g > 0).any()
+
+    @pytest.mark.parametrize(
+        ("message", "server_issue"),
+        (
+            ("502 Server Error: Bad Gateway for url", True),
+            ("403 Client Error: Forbidden for url (request throttled)", True),
+            ("403 Client Error: Forbidden for url (API-Key invalid)", False),
+            (
+                "HTTPConnectionPool(host='www.tng-project.org', port=80): Max retries "
+                "exceeded with url: /api/ (Caused by ConnectTimeoutError(..., "
+                "'Connection to www.tng-project.org timed out. (connect timeout=None)'))",
+                True,
+            ),
+            ("ReadTimeout: Read timed out. (read timeout=None)", True),
+            ("ValueError: something else", False),
+        ),
+    )
+    def test_server_issue_messages(self, message, server_issue):
+        """Check which errors from the TNG web API are treated as server issues."""
+        assert tng_server_issue(message) == server_issue
 
     def test_notebook_version(self):
         """Check that notebook installs current verison of martini."""
@@ -2008,9 +2028,7 @@ class TestTNGSource:
         try:
             result = nbr.execute()
             if result.error is not None:
-                if "HTTPError" in result.error.summary and tng_server_issue(
-                    result.error.summary
-                ):
+                if tng_server_issue(result.error.summary):
                     pytest.xfail("Notebook failed, but due to TNG server issue.")
                 else:
                     raise NotebookFailedException(result)
@@ -2045,8 +2063,10 @@ class TestTNGSource:
         snapshot = 98  # a mini snapshot
         subhalo_id = 270239
         cutout_dir = str(tmp_path_factory.mktemp("tng_cutouts"))
-        with pytest.warns(UserWarning, match="NeutralHydrogenAbundance not available"):
-            try:
+        try:
+            with pytest.warns(
+                UserWarning, match="NeutralHydrogenAbundance not available"
+            ):
                 # happy enough if we don't crash creating the source:
                 TNGSource(
                     simulation,
@@ -2057,24 +2077,21 @@ class TestTNGSource:
                     position=SkyCoord(0.0 * U.deg, 0.0 * U.deg, distance=4 * U.Mpc),
                     rotation=Rotation.identity(),
                 )
-                halo_id = np.load(
-                    os.path.join(
-                        cutout_dir,
-                        f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
-                    )
-                )
-                with h5py.File(
-                    os.path.join(
-                        cutout_dir, cutout_file(simulation, snapshot, halo_id)
-                    ),
-                    "r",
-                ) as f:
-                    # this was actually a mini snapshot:
-                    assert "CenterOfMass" not in f["PartType0"].keys()
-            except HTTPError as error:
-                if tng_server_issue(str(error)):
-                    pytest.xfail("Failed, but due to TNG server issue.")
-                raise
+        except RequestException as error:
+            if tng_server_issue(str(error)):
+                pytest.xfail("Failed, but due to TNG server issue.")
+            raise
+        halo_id = np.load(
+            os.path.join(
+                cutout_dir,
+                f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
+            )
+        )
+        with h5py.File(
+            os.path.join(cutout_dir, cutout_file(simulation, snapshot, halo_id)), "r"
+        ) as f:
+            # this was actually a mini snapshot:
+            assert "CenterOfMass" not in f["PartType0"].keys()
 
     @pytest.mark.slow
     def test_periodic_wrap(self, tmp_path_factory, h5py):
@@ -2108,7 +2125,7 @@ class TestTNGSource:
                 position=SkyCoord(0.0 * U.deg, 0.0 * U.deg, distance=4 * U.Mpc),
                 rotation=Rotation.identity(),
             )
-        except HTTPError as error:
+        except RequestException as error:
             if tng_server_issue(str(error)):
                 pytest.xfail("Failed, but due to TNG server issue.")
             raise
