@@ -356,12 +356,12 @@ class _BaseMartini(_Recorded):
 
     Notes
     -----
-    The components given to the object (source, data cube, beam, noise and SPH kernel)
-    are locked while it uses them: they cannot be changed, or used by another such
-    object. Create the object in a ``with`` block (e.g. ``with Martini(...) as m:``) to
-    release them at the end of the block, so that they can be used again (after release,
-    only the results of the object, such as its data cube, can be accessed). Otherwise
-    they remain locked as long as the object exists.
+    The components given to the object (source, data cube, beam, noise, SPH kernel and
+    spectral model) are locked while it uses them: they cannot be changed, or used by
+    another such object. Create the object in a ``with`` block (e.g.
+    ``with Martini(...) as m:``) to release them at the end of the block, so that they
+    can be used again (after release, only the results of the object, such as its data
+    cube, can be accessed). Otherwise they remain locked as long as the object exists.
     """
 
     _source: SPHSource
@@ -500,7 +500,7 @@ class _BaseMartini(_Recorded):
 
     def _lock_components(self) -> None:
         """
-        Lock the components (source, data cube, beam, noise, SPH kernel) for use.
+        Lock the components (source, data cube, beam, noise, SPH kernel, spectral model).
 
         Raises
         ------
@@ -514,6 +514,7 @@ class _BaseMartini(_Recorded):
             self._beam,
             self._noise,
             self._sph_kernel,
+            self._spectral_model,
         )
         locked: list = []
         try:

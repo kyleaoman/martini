@@ -47,12 +47,13 @@ Using the component modules
 +++++++++++++++++++++++++++
 
 The :class:`~martini.martini.Martini` object takes ownership of the module instances
-passed to it (source, data cube, beam, noise and SPH kernel) while it uses them: they are
-"locked", so they cannot be modified (for instance the source cannot be rotated) or passed
-to another :class:`~martini.martini.Martini` object at the same time. Creating the
-:class:`~martini.martini.Martini` object in a ``with`` block, as above, unlocks the
-component modules at the end of the block, so that they can be used again - for example to
-make another mock observation of the same source from a different viewing angle:
+passed to it (source, data cube, beam, noise, SPH kernel and spectral model) while it uses
+them: they are "locked", so they cannot be modified (for instance the source cannot be
+rotated) or passed to another :class:`~martini.martini.Martini` object at the same time.
+Creating the :class:`~martini.martini.Martini` object in a ``with`` block, as above,
+unlocks the component modules at the end of the block, so that they can be used again -
+for example to make another mock observation of the same source from a different viewing
+angle:
 
 .. code-block:: python
 

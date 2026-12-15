@@ -638,3 +638,66 @@ class TestChannelIntervals:
         assert truncated.values.size < full.values.size / 3
         lost = 1 - truncated.values.sum() / full.values.sum()
         assert 0 <= lost < 1e-6
+
+
+class _Owner:
+    """Stand-in for an object (e.g. :class:`~martini.martini.Martini`) using a model."""
+
+
+class TestSpectralModelLocking:
+    """Test locking spectral models for use by another object."""
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        (
+            ("sigma_mode", 10 * U.km / U.s),
+            ("truncate", 3.0),
+            ("spec_dtype", np.float32),
+        ),
+    )
+    def test_locked_model_rejects_changes(self, name, value):
+        """Check that a locked spectral model cannot be changed."""
+        spectral_model = GaussianSpectrum()
+        owner = _Owner()  # kept alive, so the spectral model stays locked
+        spectral_model._lock(owner)
+        with pytest.raises(
+            RuntimeError, match="spectral model that is in use by a _Owner"
+        ):
+            setattr(spectral_model, name, value)
+        spectral_model._unlock(owner)
+        setattr(spectral_model, name, value)  # allowed once released
+        assert getattr(spectral_model, name) == value
+
+    def test_martini_locks_model(self, many_particle_source, dc_zeros_basic):
+        """Check that a Martini object locks its spectral model while it uses it."""
+        from martini import Martini
+        from martini.sph_kernels import _GaussianKernel
+
+        spectral_model = GaussianSpectrum()
+
+        def make_martini():
+            """
+            Make a Martini object using the spectral model.
+
+            Returns
+            -------
+            ~martini.martini.Martini
+                The Martini object.
+            """
+            return Martini(
+                source=many_particle_source(),
+                datacube=dc_zeros_basic.copy(),
+                sph_kernel=_GaussianKernel(),
+                spectral_model=spectral_model,
+                quiet=True,
+            )
+
+        with make_martini():
+            with pytest.raises(RuntimeError, match="in use"):
+                spectral_model.sigma_mode = 10 * U.km / U.s
+            with pytest.raises(RuntimeError, match="in use"):
+                make_martini()
+        # once released, it can be changed (recorded) and used again:
+        spectral_model.sigma_mode = 10 * U.km / U.s
+        with make_martini() as m:
+            assert ".sigma_mode = 10.0 km / s" in str(m)

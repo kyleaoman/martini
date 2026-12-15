@@ -12,6 +12,7 @@ from martini.sources import SPHSource
 from martini._unit_conversion import MHI_to_Jy_inplace
 from martini._util import NUMBA_AVAILABLE, numba_threads
 from martini._recording import _Recorded, _recorded_init
+from martini._locking import _Lockable
 
 if NUMBA_AVAILABLE:
     import math
@@ -196,7 +197,7 @@ def _flat_rows_and_channels(
     return rows, channels
 
 
-class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
+class _BaseSpectrum(_Recorded, _Lockable, metaclass=ABCMeta):
     """
     Abstract base class for implementions of spectral models to inherit from.
 
@@ -234,6 +235,12 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
     attributes of the source that it reads, so that they can be made available where
     there is no source of particles (e.g. interpolated onto cells).
 
+    A spectral model used by a :mod:`martini` object (for example
+    :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
+    used by another such object at the same time, and its parameters cannot be changed
+    (derived classes list theirs in ``_protected_attributes``). Changes made while it is
+    not locked are recorded.
+
     Parameters
     ----------
     spec_dtype : type, optional
@@ -248,6 +255,8 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
 
     spec_dtype: type
     _numba_enabled: bool = NUMBA_AVAILABLE  # enables switching off in tests
+    _lock_message_name = "spectral model"
+    _protected_attributes = frozenset(("spec_dtype",))
 
     @_recorded_init
     def __init__(self, spec_dtype: type = np.float64) -> None:
@@ -932,6 +941,11 @@ class GaussianSpectrum(_BaseSpectrum):
     martini.spectral_models._BaseSpectrum
     martini.spectral_models.DiracDeltaSpectrum
     """
+
+    _protected_attributes = _BaseSpectrum._protected_attributes | {
+        "sigma_mode",
+        "truncate",
+    }
 
     @_recorded_init
     def __init__(
