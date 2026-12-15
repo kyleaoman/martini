@@ -959,6 +959,42 @@ class TestDataCubeFromWCS:
         with pytest.raises(ValueError, match="spectral axis independent"):
             DataCube.from_wcs(input_wcs)
 
+    def test_square_pixels_rounding(self, dc_zeros_basic):
+        """
+        Check that pixels square within rounding errors are accepted as square.
+
+        For instance ``CDELT1`` and ``CDELT2`` written to a FITS header from different
+        calculations can differ in their last digits.
+        """
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        cdelt = input_wcs.wcs.cdelt.copy()
+        cdelt[0] = np.nextafter(np.nextafter(cdelt[0], -1), -1)  # 2 ulp larger size
+        input_wcs.wcs.cdelt = cdelt
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size, rtol=1e-14)
+        # no (spurious) rotation:
+        assert np.array_equal(np.abs(datacube.wcs.wcs.get_pc()), np.eye(3))
+
+    @pytest.mark.parametrize("ra_sign", (-1, 1))
+    def test_negative_dec_cdelt(self, dc_zeros_basic, ra_sign):
+        """
+        Check that pixels with Dec decreasing along the pixel axis are supported.
+
+        With RA also decreasing (the usual orientation), the pixels are rotated by 180
+        degrees, otherwise they are mirrored.
+        """
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        cdelt = input_wcs.wcs.cdelt.copy()
+        cdelt[0] = ra_sign * np.abs(cdelt[0])
+        cdelt[1] = -np.abs(cdelt[1])
+        input_wcs.wcs.cdelt = cdelt
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size)
+        pixels = [[0, 0, 0], [5, 9, 3], [15, 2, 7]]
+        assert np.allclose(
+            datacube.wcs.all_pix2world(pixels, 0), input_wcs.all_pix2world(pixels, 0)
+        )
+
     def test_rectangular_pixels_rejected(self, dc_random):
         """Check that we refuse to accept rectangular pixels."""
         if dc_random.stokes_axis:
