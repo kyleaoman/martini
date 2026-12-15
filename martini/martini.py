@@ -2236,7 +2236,7 @@ class Martini(_BaseMartini):
         ----------
         filename : str
             Name of the file to write. ``'.hdf5'`` will be appended if not already
-            present.
+            present. The file cannot be compressed as a whole (e.g. ``'.hdf5.gz'``).
 
         overwrite : bool, optional
             Whether to allow overwriting existing files.
@@ -2270,7 +2270,7 @@ class Martini(_BaseMartini):
         ):
             import h5py
 
-            filename = _output_filename(filename, ".hdf5")
+            filename = _output_filename(filename, ".hdf5", compressible=False)
             step.end = f"Wrote HDF5 file {filename}"
 
             data = _cube_fits_data(self._datacube)

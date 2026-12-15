@@ -1066,6 +1066,12 @@ class TestMartini:
             assert ("Statistics" in f["0"]) is not compact
             assert ("SwizzledData" in f["0"]) is not compact
 
+    def test_write_hdf5_compressed_rejected(self, m_init, tmp_path, h5py):
+        """Check that HDF5 files named as compressed (e.g. .gz) are rejected."""
+        with pytest.raises(ValueError, match="remove the .gz extension"):
+            m_init.write_hdf5(tmp_path / "cube.hdf5.gz")
+        assert not any(tmp_path.iterdir())
+
     def test_write_hdf5_memmap(self, m_init, tmp_path, h5py):
         """Check that writing hdf5 with ``memmap=True`` returns the open file."""
         f = m_init.write_hdf5(str(tmp_path / "cube.hdf5"), memmap=True)

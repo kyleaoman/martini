@@ -162,13 +162,13 @@ def _cube_fits_header(
     return header
 
 
-def _output_filename(filename: str, suffix: str) -> str:
+def _output_filename(filename: str, suffix: str, compressible: bool = True) -> str:
     """
     Append a suffix to a file name, unless it already ends with it.
 
-    A compression extension (e.g. ``".gz"``, see ``_FITS_COMPRESSED_EXTENSIONS``) after
-    the suffix is allowed, e.g. ``"cube.fits.gz"`` is kept as is. Zip compression
-    (``".zip"``) cannot be written.
+    For a ``compressible`` format (e.g. FITS), a compression extension (e.g. ``".gz"``,
+    see ``_FITS_COMPRESSED_EXTENSIONS``) after the suffix is allowed, e.g.
+    ``"cube.fits.gz"``. HDF5 compression at the whole-file level is not supported.
 
     Parameters
     ----------
@@ -178,6 +178,9 @@ def _output_filename(filename: str, suffix: str) -> str:
     suffix : str
         The suffix, e.g. ``".fits"``.
 
+    compressible : bool, optional
+        Whether the file can be compressed (as a whole, according to its extension).
+
     Returns
     -------
     str
@@ -186,7 +189,8 @@ def _output_filename(filename: str, suffix: str) -> str:
     Raises
     ------
     ValueError
-        If the file name ends with ``".zip"``.
+        If the file name ends with ``".zip"``, or with a compression extension for a
+        format that cannot be compressed.
     """
     filename = str(filename)
     stem, extension = os.path.splitext(filename)
@@ -194,6 +198,11 @@ def _output_filename(filename: str, suffix: str) -> str:
         raise ValueError(
             f"Cannot write zip-compressed file {filename} (astropy can only read zip "
             "compression), use '.gz', '.bz2' or '.xz' compression instead."
+        )
+    if extension.lower() in _FITS_COMPRESSED_EXTENSIONS and not compressible:
+        raise ValueError(
+            f"Cannot write {suffix} file {filename} compressed (as a whole), remove "
+            f"the {extension} extension."
         )
     if extension not in _FITS_COMPRESSED_EXTENSIONS:
         stem = filename

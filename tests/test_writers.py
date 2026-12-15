@@ -380,6 +380,13 @@ def test_output_filename(filename, suffix, expected):
     assert _output_filename(filename, suffix) == expected
 
 
+@pytest.mark.parametrize("filename", ("cube.hdf5.gz", "cube.hdf5.bz2", "cube.XZ"))
+def test_output_filename_not_compressible(filename):
+    """Check that compression is rejected for formats that cannot be compressed."""
+    with pytest.raises(ValueError, match="remove the .* extension"):
+        _output_filename(filename, ".hdf5", compressible=False)
+
+
 @pytest.mark.parametrize("filename", ("cube.fits.zip", "cube.zip", "cube.hdf5.ZIP"))
 def test_output_filename_zip(filename):
     """Check that zip compression (which astropy cannot write) is rejected."""
