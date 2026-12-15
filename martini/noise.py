@@ -33,12 +33,13 @@ class _BaseNoise(_Recorded, _Lockable, metaclass=ABCMeta):
     used by another such object at the same time, and its parameters (including the
     random number generator) cannot be changed. When it is released, its random number
     generator is reset (see :meth:`~martini.noise._BaseNoise.reset_rng`), so that it
-    produces the same noise if it is used again.
+    produces the same noise if it is used again (if it has a ``seed``).
 
     Parameters
     ----------
     seed : int, optional
-        The integer to seed the random number generator.
+        The integer to seed the random number generator (default ``0``). If ``None``,
+        the generator is seeded from fresh entropy each time it is reset.
 
     See Also
     --------
@@ -118,8 +119,9 @@ class _BaseNoise(_Recorded, _Lockable, metaclass=ABCMeta):
         """
         Reset the random number generator to its initial state, given by the seed.
 
-        The generator is reset in place (it is the same object afterwards). Not allowed
-        while the noise model is locked (used by a :mod:`martini` object).
+        The generator is reset in place (it is the same object afterwards). Without a seed
+        (``seed=None``) it is reset from fresh entropy, so it gives different noise. Not
+        allowed while the noise model is locked (used by a :mod:`martini` object).
         """
         self._check_unlocked(action="reset the random number generator of")
         self._reset_rng()
@@ -152,7 +154,8 @@ class GaussianNoise(_BaseNoise):
         beam.
 
     seed : int, optional
-        Seed for random number generator.
+        Seed for random number generator (default ``0``). If ``None``, the generator is
+        seeded from fresh entropy each time it is reset.
     """
 
     target_rms: U.Quantity[U.Jy * U.beam**-1]
@@ -162,7 +165,7 @@ class GaussianNoise(_BaseNoise):
     def __init__(
         self,
         rms: U.Quantity[U.Jy * U.beam**-1] = 1.0 * U.Jy * U.beam**-1,
-        seed: int = 0,
+        seed: int | None = 0,
     ) -> None:
         self.target_rms = rms
 
