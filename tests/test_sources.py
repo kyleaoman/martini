@@ -65,36 +65,24 @@ class TestSourceUtilities:
         _xyz = np.array([[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]])
         _vxyz = np.array([[0, 1, 0], [-1, 0, 0], [0, -1, 0], [1, 0, 0]])
         # tile outwards to make a 4-armed "windmill"
-        xyz = np.vstack((_xyz * np.arange(1, 201).reshape(200, 1, 1))) * U.kpc
-        vxyz = np.vstack((_vxyz * np.arange(1, 201).reshape(200, 1, 1))) * U.km / U.s
-        m = np.ones(xyz.shape[0]) * U.Msun
+        # shape (3, N):
+        xyz = np.vstack((_xyz * np.arange(1, 201).reshape(200, 1, 1))).T * U.kpc
+        vxyz = np.vstack((_vxyz * np.arange(1, 201).reshape(200, 1, 1))).T * U.km / U.s
+        m = np.ones(xyz.shape[1]) * U.Msun
         # rotating zhat to align with zhat should stay aligned with zhat
         # (but might arbitrarily rotate x-y plane)
         assert np.allclose(
-            np.array([[0, 0, 1]]).dot(L_align(xyz, vxyz, m, Laxis="z")),
+            L_align(xyz, vxyz, m, Laxis="z").dot(np.array([0, 0, 1])),
             np.array([0, 0, 1]),
         )
         # rotating zhat to align with xhat should align with xhat
         assert np.allclose(
-            np.array([[0, 0, 1]]).dot(L_align(xyz, vxyz, m, Laxis="x")),
+            L_align(xyz, vxyz, m, Laxis="x").dot(np.array([0, 0, 1])),
             np.array([1, 0, 0]),
         )
         # rotating zhat to align with yhat should align with yhat
         assert np.allclose(
-            np.array([[0, 0, 1]]).dot(L_align(xyz, vxyz, m, Laxis="y")),
-            np.array([0, 1, 0]),
-        )
-        # and also check transposed cases
-        assert np.allclose(
-            L_align(xyz.T, vxyz.T, m, Laxis="z").dot(np.array([0, 0, 1])),
-            np.array([0, 0, 1]),
-        )
-        assert np.allclose(
-            L_align(xyz.T, vxyz.T, m, Laxis="x").dot(np.array([0, 0, 1])),
-            np.array([1, 0, 0]),
-        )
-        assert np.allclose(
-            L_align(xyz.T, vxyz.T, m, Laxis="y").dot(np.array([0, 0, 1])),
+            L_align(xyz, vxyz, m, Laxis="y").dot(np.array([0, 0, 1])),
             np.array([0, 1, 0]),
         )
         # finally check that saving to file works
@@ -103,26 +91,30 @@ class TestSourceUtilities:
         saved_rotmat = np.load(testfile)
         assert np.allclose(rotmat, saved_rotmat)
 
-    @pytest.mark.parametrize(
-        ("shape", "match"),
-        (
-            ((3,), "ndim != 2"),
-            ((3, 3), r"shape \(3, 3\)"),
-            ((4, 5), "one dim must be 3"),
-        ),
-    )
-    def test_L_align_bad_shape(self, shape, match):
-        """Check that we refuse to guess the coordinate axis for ambiguous input."""
+    @pytest.mark.parametrize("shape", ((3,), (4, 5), (5, 3), (3, 3, 2)))
+    def test_L_align_bad_shape(self, shape):
+        """Check that coordinates of shapes other than (3, N) are rejected."""
         xyz = np.ones(shape) * U.kpc
         vxyz = np.ones(shape) * U.km / U.s
         m = np.ones(shape[-1]) * U.Msun
-        with pytest.raises(ValueError, match=match):
+        with pytest.raises(ValueError, match=r"must have shape \(3, N\)"):
             L_align(xyz, vxyz, m)
+
+    def test_L_align_three_particles(self):
+        """Check exactly 3 particles (coordinates of shape (3, 3), unambiguous)."""
+        rng = np.random.default_rng(0)
+        xyz = rng.normal(size=(3, 3)) * U.kpc
+        vxyz = rng.normal(size=(3, 3)) * 100 * U.km / U.s
+        m = np.ones(3) * U.Msun
+        rotmat = L_align(xyz, vxyz, m)
+        # the angular momentum is aligned with z:
+        L = np.cross(xyz.value, vxyz.value, axis=0).sum(axis=1)
+        assert np.allclose(rotmat.dot(L / np.linalg.norm(L)), [0, 0, 1])
 
     def test_L_align_bad_Laxis(self):
         """Check that we reject an invalid axis to align with."""
-        xyz = np.array([[1, 0, 0], [0, 1, 0]]) * U.kpc
-        vxyz = np.array([[0, 1, 0], [-1, 0, 0]]) * U.km / U.s
+        xyz = np.array([[1, 0, 0], [0, 1, 0]]).T * U.kpc
+        vxyz = np.array([[0, 1, 0], [-1, 0, 0]]).T * U.km / U.s
         m = np.ones(2) * U.Msun
         with pytest.raises(ValueError, match="Laxis must be one of"):
             L_align(xyz, vxyz, m, Laxis="w")
@@ -130,8 +122,8 @@ class TestSourceUtilities:
     def test_L_align_degenerate(self):
         """Check that we raise if L is exactly along the arbitrary reference vector."""
         # L = r x v = (1, 1, 1) exactly
-        xyz = np.array([[1, -1, 0]]) * U.kpc
-        vxyz = np.array([[0, 1, -1]]) * U.km / U.s
+        xyz = np.array([[1, -1, 0]]).T * U.kpc
+        vxyz = np.array([[0, 1, -1]]).T * U.km / U.s
         m = np.ones(1) * U.Msun
         with pytest.raises(RuntimeError, match="exactly aligned"):
             L_align(xyz, vxyz, m)
@@ -151,22 +143,21 @@ class TestSourceUtilities:
         assert np.isclose(np.linalg.det(rotmat), 1)
         assert np.allclose(rotmat.dot(np.array([0, 0, 1])), [0, 0, 1])
 
-    @pytest.mark.parametrize("shape", ((0, 3), (3, 0)))
-    def test_L_align_no_particles(self, shape):
+    def test_L_align_no_particles(self):
         """Check that without particles we get a rotation with z as the L axis."""
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             rotmat = L_align(
-                np.zeros(shape) * U.kpc,
-                np.zeros(shape) * U.km / U.s,
+                np.zeros((3, 0)) * U.kpc,
+                np.zeros((3, 0)) * U.km / U.s,
                 np.zeros(0) * U.Msun,
             )
         self._assert_z_aligned_rotation(rotmat)
 
     def test_L_align_zero_angular_momentum(self):
         """Check that we warn and use z as the L axis if there is no net L."""
-        xyz = np.ones((5, 3)) * U.kpc
-        vxyz = np.zeros((5, 3)) * U.km / U.s
+        xyz = np.ones((3, 5)) * U.kpc
+        vxyz = np.zeros((3, 5)) * U.km / U.s
         m = np.ones(5) * U.Msun
         with pytest.warns(RuntimeWarning, match="zero net angular momentum"):
             rotmat = L_align(xyz, vxyz, m)

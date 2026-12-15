@@ -29,11 +29,11 @@ def L_align(
     ----------
     xyz : ~astropy.units.Quantity
         :class:`~astropy.units.Quantity`, with dimensions of length.
-        Particle coordinates.
+        Particle coordinates, shape ``(3, N)``.
 
     vxyz : ~astropy.units.Quantity
         :class:`~astropy.units.Quantity`, with dimensions of velocity.
-        Particle velocities.
+        Particle velocities, shape ``(3, N)``.
 
     m : ~astropy.units.Quantity
         :class:`~astropy.units.Quantity`, with dimensions of mass.
@@ -71,24 +71,10 @@ def L_align(
         reference = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
     if fallback_axis is None:
         fallback_axis = np.array([0.0, 0.0, 1.0])
-    transposed = False
-    if xyz.ndim != 2:
+    if xyz.ndim != 2 or xyz.shape[0] != 3 or vxyz.shape != xyz.shape:
         raise ValueError(
-            "L_align: cannot guess coordinate axis for input with ndim != 2."
-        )
-    elif (xyz.shape[0] == 3) and (xyz.shape[1] == 3):
-        raise ValueError(
-            "L_align: cannot guess coordinate axis for input with shape (3, 3)."
-        )
-    elif xyz.shape[1] == 3:
-        xyz = xyz.T
-        vxyz = vxyz.T
-        transposed = True
-    elif (xyz.shape[0] != 3) and (xyz.shape[1] != 3):
-        raise ValueError(
-            "L_align: coordinate array shape "
-            + str(xyz.shape)
-            + " invalid (one dim must be 3)."
+            "L_align: coordinates and velocities must have shape (3, N), got "
+            f"{xyz.shape} and {vxyz.shape}."
         )
 
     rsort = np.argsort(np.sum(np.power(xyz, 2), axis=0), kind="quicksort")
@@ -144,8 +130,6 @@ def L_align(
     else:
         raise ValueError("L_align: Laxis must be one of 'x', 'y' or 'z'.")
 
-    if transposed:
-        rotmat = rotmat.T
     if saverot is not None:
         np.save(saverot, rotmat)
 
