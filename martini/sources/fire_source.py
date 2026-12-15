@@ -1,5 +1,5 @@
 """
-Provides the :class:`~martini.sources.magneticum_source.MagneticumSource` class.
+Provides the :class:`~martini.sources.fire_source.FIRESource` class.
 
 Facilitates working with FIRE simulations.
 """

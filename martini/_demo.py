@@ -100,7 +100,7 @@ def demo(
     """
     Demonstrate basic usage of MARTINI.
 
-    Creates a (very!) crude toy model of a galaxy with a linearly rising
+    Creates a (very!) crude toy model of a galaxy with an arctan
     rotation curve, exponential disk profile, exponential vertical structure. A
     basic configuration of MARTINI is initialized and used to create and output
     a datacube and an image of the beam.

@@ -77,9 +77,14 @@ class CombinedSource(SPHSource):
     --------
     .. code-block:: python
 
+        import numpy as np
         from astropy import units as U
         from astropy.coordinates import SkyCoord
+        from martini import DataCube, Martini
+        from martini.beams import GaussianBeam
         from martini.sources import SPHSource, CombinedSource
+        from martini.sph_kernels import GaussianKernel
+        from martini.spectral_models import GaussianSpectrum
         from scipy.spatial.transform import Rotation
 
         n = 1000
