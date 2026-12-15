@@ -2,12 +2,30 @@
 
 import pytest
 import os
+import warnings
 import numpy as np
+from astropy.time import Time
 from astropy import wcs
-from astropy.coordinates import FK5, ICRS, Galactic, Longitude, SkyCoord
+from astropy.coordinates import (
+    frame_transform_graph,
+    FK4,
+    FK5,
+    GCRS,
+    HCRS,
+    ICRS,
+    LSR,
+    LSRD,
+    LSRK,
+    Galactic,
+    Longitude,
+    SkyCoord,
+    UnitSphericalRepresentation,
+)
 from astropy import units as U
 from martini import DataCube
 from martini.datacube import HIfreq
+from martini._writers import _beam_fits_header, _cube_fits_header
+from martini.__version__ import __version__
 from conftest import _random_datacube
 from martini import Martini
 from martini.beams import GaussianBeam
@@ -20,6 +38,7 @@ _INIT_OPTIONS = dict(
     stokes_axis=True,
     position=SkyCoord(0 * U.deg, 0 * U.deg, frame=FK5(equinox="J1975")),
     specsys="galactocentric",
+    obstime=Time("2026-03-20T00:00:00", scale="tt"),
     cube_dtype=np.float32,
 )
 
@@ -38,6 +57,10 @@ def _check_init_options_match(dc, other):
     """
     assert other.stokes_axis == dc.stokes_axis
     assert other.specsys == dc.specsys
+    if isinstance(dc.obstime, Time):
+        assert other.obstime == dc.obstime and other.obstime.scale == dc.obstime.scale
+    else:
+        assert other.obstime == dc.obstime == "now"
     assert type(other.coordinate_frame) is type(dc.coordinate_frame)
     assert other.coordinate_frame.is_equivalent_frame(dc.coordinate_frame)
     assert other.cube_dtype == dc.cube_dtype
@@ -370,6 +393,24 @@ class TestDataCube:
         # a reloaded cube can itself be saved:
         loaded.save_state(str(tmp_path / "resave.hdf5"))
 
+    @pytest.mark.parametrize("saved_version", ("0.0.1", None))
+    def test_load_state_other_version(
+        self, dc_zeros_basic, tmp_path, h5py, saved_version
+    ):
+        """Check that only states saved by this version of martini can be loaded."""
+        filename = str(tmp_path / "savestate.hdf5")
+        dc_zeros_basic.save_state(filename)
+        with h5py.File(filename, "r") as f:
+            assert f["_array"].attrs["martini_version"] == __version__
+        with h5py.File(filename, "r+") as f:
+            if saved_version is None:  # saved before the version was recorded
+                del f["_array"].attrs["martini_version"]
+            else:
+                f["_array"].attrs["martini_version"] = saved_version
+        expected = "unknown" if saved_version is None else saved_version
+        with pytest.raises(ValueError, match=f"saved by martini version {expected}"):
+            DataCube.load_state(filename)
+
     def test_init_with_mixed_spectral_centre_and_channel_width_units(
         self, frequency_channels
     ):
@@ -496,7 +537,7 @@ class TestDataCube:
     def test_n_px_deprecated(self):
         """Check that the old n_px_x and n_px_y arguments are deprecated."""
         with pytest.warns(
-            DeprecationWarning, match="Keyword argument 'n_px_x' is deprecated"
+            FutureWarning, match="Keyword argument 'n_px_x' is deprecated"
         ):
             DataCube(
                 n_px_x=16,
@@ -506,7 +547,7 @@ class TestDataCube:
                 channel_width=4 * U.km / U.s,
             )
         with pytest.warns(
-            DeprecationWarning, match="Keyword argument 'n_px_y' is deprecated"
+            FutureWarning, match="Keyword argument 'n_px_y' is deprecated"
         ):
             DataCube(
                 n_px_ra=16,
@@ -543,6 +584,7 @@ class TestDataCubePosition:
             dict(ra=10 * U.deg),
             dict(dec=20 * U.deg),
             dict(ra=10 * U.deg, dec=20 * U.deg, coordinate_frame=FK5(equinox="J1975")),
+            dict(ra=10 * U.deg, dec=20 * U.deg, coordinate_frame=LSRK()),
             dict(coordinate_frame=None),
         ),
     )
@@ -557,7 +599,7 @@ class TestDataCubePosition:
                 frame=ICRS() if frame is None else frame,
             ),
         )
-        with pytest.warns(DeprecationWarning, match="Use 'position' instead"):
+        with pytest.warns(FutureWarning, match="Use 'position' instead"):
             dc = DataCube(**self._SIZE, **old_kwargs)
         assert U.isclose(dc.ra, expected.ra)
         assert U.isclose(dc.dec, expected.dec)
@@ -566,7 +608,7 @@ class TestDataCubePosition:
 
     def test_mixed_args_rejected(self):
         """Check that the position cannot be combined with the old arguments."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(TypeError, match="'position' cannot be combined"):
                 DataCube(
                     **self._SIZE,
@@ -605,6 +647,85 @@ class TestDataCubePosition:
         )
         assert U.isclose(centre.separation(position), 0 * U.deg, atol=1e-6 * U.arcsec)
 
+    @pytest.mark.parametrize("frame", (GCRS(), HCRS(), LSRK()))
+    def test_frame_without_wcs(self, frame):
+        """Check that RA and Dec frames that a WCS cannot represent become ICRS."""
+        # e.g. the position of a source, which may be in such a frame:
+        position = SkyCoord(
+            10 * U.deg,
+            20 * U.deg,
+            distance=3 * U.Mpc,
+            radial_velocity=50 * U.km / U.s,
+            frame=frame,
+        )
+        dc = DataCube(**self._SIZE, position=position)
+        assert isinstance(dc.position.frame, ICRS)
+        assert dc.wcs.wcs.radesys == "ICRS"
+        # the velocity is ignored (only a radial velocity cannot be transformed):
+        expected = SkyCoord(
+            position.frame.realize_frame(position.data.without_differentials())
+        ).transform_to(ICRS())
+        centre = dc.wcs.celestial.pixel_to_world(
+            (dc.n_px_ra - 1) / 2, (dc.n_px_dec - 1) / 2
+        )
+        assert U.isclose(centre.separation(expected), 0 * U.deg, atol=1e-6 * U.arcsec)
+
+    @pytest.mark.parametrize("frame", (GCRS(), HCRS(), LSRK(), LSRD(), LSR()))
+    def test_frame_without_wcs_no_distance(self, frame):
+        """
+        Check that positions without a distance in such frames become ICRS.
+
+        The transformations from some frames (e.g. LSRK or HCRS) need a distance, the
+        position is then a direction (infinitely distant).
+        """
+        position = SkyCoord(10 * U.deg, 20 * U.deg, frame=frame)
+        dc = DataCube(**self._SIZE, position=position)
+        assert isinstance(dc.position.frame, ICRS)
+        assert isinstance(dc.position.data, UnitSphericalRepresentation)
+        if isinstance(frame, GCRS):
+            # transformed without a distance (aberration changes the direction):
+            expected = position.transform_to(ICRS())
+            assert U.isclose(dc.ra, expected.ra, rtol=1e-15)
+            assert U.isclose(dc.dec, expected.dec, rtol=1e-15)
+        else:
+            # frames aligned with ICRS, with origins offset (HCRS) or moving (LSR):
+            # directions are the same
+            assert U.isclose(dc.ra, 10 * U.deg, rtol=1e-15)
+            assert U.isclose(dc.dec, 20 * U.deg, rtol=1e-15)
+
+    @pytest.mark.parametrize("frame", (GCRS(), HCRS(), LSRK()))
+    def test_source_frame_without_wcs(
+        self, frame, single_particle_source, default_datacube, mock_martini
+    ):
+        """Check inserting a source in such a frame, with the cube at its position."""
+        source = single_particle_source(
+            position=SkyCoord(
+                10 * U.deg,
+                20 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=0 * U.km / U.s,
+                frame=frame,
+            )
+        )
+        datacube = default_datacube(
+            position=source.position, spectral_centre=source.vsys
+        )
+        m = mock_martini(source, datacube)
+        m.insert_source_in_cube(progressbar=False)
+        # the particle is at the centre of the (even-sized) cube:
+        image = m.datacube._array.sum(axis=2).value
+        peak = np.unravel_index(np.argmax(image), image.shape)
+        assert set(peak) <= {datacube.n_px_ra // 2 - 1, datacube.n_px_ra // 2}
+
+    @pytest.mark.parametrize("frame", (ICRS(), FK5(equinox="J1975"), FK4()))
+    def test_frame_with_wcs(self, frame):
+        """Check that RA and Dec frames that a WCS can represent are kept."""
+        dc = DataCube(
+            **self._SIZE, position=SkyCoord(10 * U.deg, 20 * U.deg, frame=frame)
+        )
+        assert dc.position.frame.is_equivalent_frame(frame)
+        assert np.allclose(dc.wcs.wcs.crval[:2], [10, 20])
+
     def test_read_only_attributes(self):
         """Check that the position-derived attributes cannot be set."""
         dc = DataCube(**self._SIZE)
@@ -615,6 +736,105 @@ class TestDataCubePosition:
         ):
             with pytest.raises(AttributeError):
                 setattr(dc, attr, value)
+
+
+class TestDataCubeObstime:
+    """Test the time of observation of a data cube."""
+
+    _SIZE = dict(
+        n_px_ra=4,
+        n_px_dec=4,
+        n_channels=4,
+        px_size=10 * U.arcsec,
+        channel_width=4 * U.km / U.s,
+    )
+
+    @pytest.mark.parametrize("specsys", ("icrs", "lsrk"))
+    def test_default(self, specsys):
+        """Check the default (time of writing), without warning for these frames."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            dc = DataCube(**self._SIZE, specsys=specsys)
+        assert dc.obstime == "now"
+        assert dc._specsys_frame == specsys
+
+    @pytest.mark.parametrize(
+        "obstime",
+        ("2026-03-20T00:00:00", Time("2026-03-20T00:00:00"), Time(61119, format="mjd")),
+    )
+    def test_set(self, obstime):
+        """Check that a time of observation is kept as a Time."""
+        dc = DataCube(**self._SIZE, obstime=obstime)
+        assert isinstance(dc.obstime, Time)
+        assert dc.obstime == Time(obstime)
+        assert "obstime=" in str(dc)
+
+    def test_invalid(self):
+        """Check that an invalid time of observation is rejected."""
+        with pytest.raises(ValueError):
+            DataCube(**self._SIZE, obstime="not a time")
+
+    def test_time_dependent_specsys_warns(self):
+        """Check the warning for a time-dependent specsys without a set time."""
+        with pytest.warns(UserWarning, match="specsys='gcrs' depend on the time"):
+            dc = DataCube(**self._SIZE, specsys="gcrs")
+        assert dc._specsys_frame == "gcrs"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            dc = DataCube(**self._SIZE, specsys="gcrs", obstime="2026-03-20")
+        assert dc._specsys_frame.obstime == Time("2026-03-20")
+
+    def test_from_wcs(self, dc_zeros_basic):
+        """Check that the time of observation is taken from a WCS that has one."""
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        assert DataCube.from_wcs(input_wcs).obstime == "now"
+        input_wcs.wcs.dateobs = "2026-03-20T00:00:00"
+        assert DataCube.from_wcs(input_wcs).obstime == Time("2026-03-20T00:00:00")
+        input_wcs.wcs.dateobs = ""
+        input_wcs.wcs.mjdobs = 61119.0
+        assert DataCube.from_wcs(input_wcs).obstime == Time(61119.0, format="mjd")
+
+    @pytest.mark.parametrize("specsys", ("gcrs", "lsrk"))
+    def test_specsys_velocities(self, single_particle_source, specsys):
+        """Check that velocities in a time-dependent specsys use the set time."""
+        source = single_particle_source(
+            position=SkyCoord(
+                10 * U.deg,
+                20 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=0 * U.km / U.s,
+            )
+        )
+        source._init_skycoords()
+        velocities = {}
+        for obstime in ("now", "2026-03-20", "2026-09-20"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)  # gcrs with "now"
+                dc = DataCube(
+                    **self._SIZE,
+                    spectral_centre=source.vsys,
+                    specsys=specsys,
+                    obstime=obstime,
+                )
+            source._init_pixcoords(dc)
+            velocities[obstime] = source.specsys_velocities[0]
+            frame = (
+                frame_transform_graph.lookup_name(specsys)(obstime=Time(obstime))
+                if specsys == "gcrs" and obstime != "now"
+                else specsys  # by name: J2000 for gcrs, no time for lsrk
+            )
+            expected = source.spectralcoords.with_observer_stationary_relative_to(
+                frame
+            ).to(U.km / U.s)
+            assert U.isclose(velocities[obstime], expected[0])
+        if specsys == "gcrs":
+            # the velocity of the Earth changes the velocities by tens of km/s:
+            assert np.abs(velocities["2026-03-20"] - velocities["2026-09-20"]) > (
+                10 * U.km / U.s
+            )
+        else:
+            assert U.isclose(velocities["now"], velocities["2026-03-20"])
+            assert U.isclose(velocities["now"], velocities["2026-09-20"])
 
 
 class TestDataCubeFromWCS:
@@ -630,6 +850,42 @@ class TestDataCubeFromWCS:
         from_wcs = DataCube.from_wcs(dc_random.wcs)
         assert from_wcs.specsys == "icrs"
 
+    @pytest.mark.parametrize(
+        ("specsys", "fits_specsys"),
+        (
+            ("icrs", "BARYCENT"),
+            ("gcrs", "GEOCENTR"),
+            ("hcrs", "HELIOCEN"),
+            ("lsrk", "LSRK"),
+            ("lsrd", "LSRD"),
+            ("lsr", "lsr"),  # no FITS standard value, the astropy name
+        ),
+    )
+    def test_fits_specsys(self, specsys, fits_specsys):
+        """Check that SPECSYS has the FITS standard value, and is read back."""
+        dc = DataCube(
+            n_px_ra=4,
+            n_px_dec=4,
+            n_channels=4,
+            px_size=10 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+            specsys=specsys,
+            obstime="2026-03-20",  # (for the time-dependent frames, e.g. gcrs)
+        )
+        assert dc.wcs.wcs.specsys == fits_specsys
+        header = _cube_fits_header(dc, None)
+        assert header["SPECSYS"] == fits_specsys
+        # read back from the header written (with the time, DATE-OBS):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", wcs.FITSFixedWarning)
+            header_wcs = wcs.WCS(header)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no warning reading it back
+            assert DataCube.from_wcs(header_wcs).specsys == specsys
+            # also given as an argument of from_wcs:
+            from_arg = DataCube.from_wcs(header_wcs, specsys=specsys)
+        assert from_arg.wcs.wcs.specsys == fits_specsys
+
     def test_unrecognized_specsys(self, dc_random):
         """Check that we get an error for a specsys that we can't understand."""
         dc_random.wcs.wcs.specsys = "rubbish"
@@ -640,6 +896,140 @@ class TestDataCubeFromWCS:
         """Check that we get an error for an invalid specsys."""
         with pytest.raises(ValueError, match="Supported specsys values are"):
             DataCube.from_wcs(dc_random.wcs, specsys="rubbish")
+
+    @pytest.mark.parametrize("form", ("cdelt", "pc", "cd"))
+    def test_pixel_scale_forms(self, dc_zeros_basic, form):
+        """
+        Check that pixel scales given by CDELT, CDELT with PC, or CD are equivalent.
+
+        The data cube's WCS expresses them as CDELT (as written to output files), and
+        the input WCS is left unchanged.
+        """
+        native = dc_zeros_basic.wcs
+        cdelt = native.wcs.cdelt.copy()
+        input_wcs = native.deepcopy()
+        if form == "pc":
+            input_wcs.wcs.cdelt = np.ones(cdelt.size)
+            input_wcs.wcs.pc = np.diag(cdelt)
+        elif form == "cd":
+            input_wcs.wcs.cdelt = np.ones(cdelt.size)  # ignored with CD
+            input_wcs.wcs.cd = np.diag(cdelt)
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size)
+        assert U.isclose(datacube.channel_width, dc_zeros_basic.channel_width)
+        assert np.allclose(datacube.wcs.wcs.cdelt, cdelt)
+        assert not datacube.wcs.wcs.has_cd()
+        assert np.array_equal(datacube.wcs.wcs.get_pc(), np.eye(cdelt.size))
+        pixels = [[0, 0, 0], [5, 9, 3], [15, 2, 7]]
+        assert np.allclose(
+            datacube.wcs.all_pix2world(pixels, 0), native.all_pix2world(pixels, 0)
+        )
+        assert input_wcs.wcs.has_cd() == (form == "cd")
+
+    @staticmethod
+    def _rotated_wcs(datacube, angle):
+        """
+        Get the WCS of a data cube with its pixels rotated on the sky.
+
+        Parameters
+        ----------
+        datacube : ~martini.datacube.DataCube
+            The data cube.
+
+        angle : ~astropy.units.Quantity
+            The rotation angle.
+
+        Returns
+        -------
+        ~astropy.wcs.WCS
+            The rotated WCS.
+        """
+        rotated_wcs = datacube.wcs.deepcopy()
+        a = angle.to_value(U.rad)
+        pc = np.eye(rotated_wcs.wcs.naxis)
+        pc[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+        rotated_wcs.wcs.pc = pc
+        return rotated_wcs
+
+    def test_rotated_pixels(self, dc_zeros_basic):
+        """
+        Check that pixels rotated on the sky are supported, and written to headers.
+
+        For instance ``CROTA2`` is common in real headers.
+        """
+        input_wcs = self._rotated_wcs(dc_zeros_basic, 10 * U.deg)
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size)
+        assert np.allclose(datacube.wcs.wcs.get_pc(), input_wcs.wcs.get_pc())
+        pixels = [[0, 0, 0], [5, 9, 3], [15, 2, 7]]
+        assert np.allclose(
+            datacube.wcs.all_pix2world(pixels, 0), input_wcs.all_pix2world(pixels, 0)
+        )
+        header = _cube_fits_header(datacube, None)
+        assert U.isclose(header["PC1_2"], -np.sin(np.deg2rad(10)))
+        assert np.allclose(
+            wcs.WCS(header).all_pix2world(pixels, 0), input_wcs.all_pix2world(pixels, 0)
+        )
+        # the beam image has the same pixel orientation:
+        beam = GaussianBeam()
+        beam.init_kernel(datacube)
+        assert _beam_fits_header(datacube, beam)["PC1_2"] == header["PC1_2"]
+        # without rotation, no PC cards:
+        assert "PC1_1" not in _cube_fits_header(dc_zeros_basic, None)
+
+    def test_skewed_pixels_rejected(self, dc_zeros_basic):
+        """Check that we refuse pixels that are not square (skewed)."""
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        pc = np.eye(3)
+        pc[0, 1] = 0.2
+        input_wcs.wcs.pc = pc
+        with pytest.raises(ValueError, match="non-square or skewed"):
+            DataCube.from_wcs(input_wcs)
+
+    def test_coupled_spectral_axis_rejected(self, dc_zeros_basic):
+        """Check that we refuse a spectral axis coupled to the RA and Dec axes."""
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        pc = np.eye(3)
+        pc[2, 0] = 0.1
+        input_wcs.wcs.pc = pc
+        with pytest.raises(ValueError, match="spectral axis independent"):
+            DataCube.from_wcs(input_wcs)
+
+    def test_square_pixels_rounding(self, dc_zeros_basic):
+        """
+        Check that pixels square within rounding errors are accepted as square.
+
+        For instance ``CDELT1`` and ``CDELT2`` written to a FITS header from different
+        calculations can differ in their last digits.
+        """
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        cdelt = input_wcs.wcs.cdelt.copy()
+        cdelt[0] = np.nextafter(np.nextafter(cdelt[0], -1), -1)  # 2 ulp larger size
+        input_wcs.wcs.cdelt = cdelt
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size, rtol=1e-14)
+        # no (spurious) rotation:
+        assert np.array_equal(np.abs(datacube.wcs.wcs.get_pc()), np.eye(3))
+
+    @pytest.mark.parametrize("ra_sign", (-1, 1))
+    def test_negative_dec_cdelt(self, dc_zeros_basic, ra_sign):
+        """
+        Check that pixels with Dec decreasing along the pixel axis are supported.
+
+        With RA also decreasing (the usual orientation), the pixels are rotated by 180
+        degrees, otherwise they are mirrored.
+        """
+        input_wcs = dc_zeros_basic.wcs.deepcopy()
+        cdelt = input_wcs.wcs.cdelt.copy()
+        cdelt[0] = ra_sign * np.abs(cdelt[0])
+        cdelt[1] = -np.abs(cdelt[1])
+        input_wcs.wcs.cdelt = cdelt
+        datacube = DataCube.from_wcs(input_wcs)
+        assert U.isclose(datacube.px_size, dc_zeros_basic.px_size)
+        pixels = [[0, 0, 0], [5, 9, 3], [15, 2, 7]]
+        assert np.allclose(
+            datacube.wcs.all_pix2world(pixels, 0), input_wcs.all_pix2world(pixels, 0)
+        )
 
     def test_rectangular_pixels_rejected(self, dc_random):
         """Check that we refuse to accept rectangular pixels."""
@@ -739,17 +1129,14 @@ class TestDataCubeFromWCS:
         with pytest.warns(wcs.FITSFixedWarning):
             hdr_wcs = wcs.WCS(hdr)
         if hdr_wcs.wcs.specsys == "":
-            with pytest.warns(
-                UserWarning,
-                match="Input WCS did not specify 'SPECSYS'",
-            ):
-                dc = DataCube.from_wcs(hdr_wcs)
+            with pytest.raises(ValueError, match="does not specify 'SPECSYS'"):
+                DataCube.from_wcs(hdr_wcs)
+            dc = DataCube.from_wcs(hdr_wcs, specsys="icrs")
+            assert dc.specsys == "icrs"
         else:  # the sample headers have SPECSYS unset or BARYCENT
             assert hdr_wcs.wcs.specsys == "BARYCENT"
-            with pytest.warns(
-                UserWarning, match="Assuming ICRS barycentric reference system."
-            ):
-                dc = DataCube.from_wcs(hdr_wcs)
+            dc = DataCube.from_wcs(hdr_wcs)
+            assert dc.specsys == "icrs"
         assert dc.stokes_axis == (hdr_wcs.naxis == 4)
         centre_coords = hdr_wcs.all_pix2world(
             [[n_px // 2 + (1 + n_px % 2) / 2 for n_px in hdr_wcs.pixel_shape]],
@@ -817,17 +1204,21 @@ class TestDataCubeLocking:
             ("position", SkyCoord(1 * U.deg, 1 * U.deg)),
             ("stokes_axis", True),
             ("specsys", "galactocentric"),
+            ("obstime", "2026-01-01T00:00:00"),
             ("cube_dtype", np.float32),
         ),
     )
-    def test_locked_cube_rejects_changes(self, dc_zeros_basic, name, value):
-        """Check that the configuration of a locked cube cannot be changed."""
+    def test_settings_read_only(self, dc_zeros_basic, name, value):
+        """Check that the configuration of a cube cannot be changed, locked or not."""
+        before = str(dc_zeros_basic)
+        with pytest.raises(AttributeError, match=f"The {name} of a DataCube cannot"):
+            setattr(dc_zeros_basic, name, value)
         owner = _Owner()  # kept alive, so the cube stays locked
         dc_zeros_basic._lock(owner)
-        with pytest.raises(RuntimeError, match="datacube that is in use by a _Owner"):
+        with pytest.raises(AttributeError, match=f"The {name} of a DataCube cannot"):
             setattr(dc_zeros_basic, name, value)
         dc_zeros_basic._unlock(owner)
-        setattr(dc_zeros_basic, name, value)  # allowed once released
+        assert str(dc_zeros_basic) == before  # nothing recorded
 
     def test_lock_by_another_raises(self, dc_zeros_basic):
         """Check that a locked cube cannot be used by another object."""
@@ -862,7 +1253,7 @@ class TestDataCubeLocking:
         copy = dc_zeros_basic.copy()
         assert not copy._locked
         assert (copy.pad_ra, copy.pad_dec) == (2, 3)
-        copy.px_size = 1 * U.arcsec
+        copy._lock(_Owner())  # usable by another object
 
 
 class TestWithoutPad:

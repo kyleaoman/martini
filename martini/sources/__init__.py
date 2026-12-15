@@ -1,4 +1,4 @@
-"""Provide classes to load many simuation data formats and create an HI source."""
+"""Provide classes to load many simulation data formats and create an HI source."""
 
 # generic source class:
 from .sph_source import SPHSource, EmptySourceWarning

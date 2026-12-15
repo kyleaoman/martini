@@ -6,7 +6,7 @@ import warnings
 import contextlib
 import pytest
 import numpy as np
-from requests.exceptions import HTTPError
+from requests.exceptions import RequestException
 from scipy.spatial.transform import Rotation
 from astropy import units as U
 from martini.datacube import DataCube, HIfreq
@@ -40,6 +40,7 @@ from astropy.coordinates import (
     SkyCoord,
     SpectralCoord,
     ICRS,
+    FK4,
     FK5,
     Angle,
     Galactic,
@@ -48,7 +49,7 @@ from astropy.coordinates import (
 )
 from martini.__version__ import __version__
 from conftest import (
-    TNG_SERVER_ERRORS,
+    tng_server_issue,
     _SINGLE_PARTICLE,
     _NO_PARTICLES,
     _MANY_PARTICLES,
@@ -64,36 +65,24 @@ class TestSourceUtilities:
         _xyz = np.array([[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]])
         _vxyz = np.array([[0, 1, 0], [-1, 0, 0], [0, -1, 0], [1, 0, 0]])
         # tile outwards to make a 4-armed "windmill"
-        xyz = np.vstack((_xyz * np.arange(1, 201).reshape(200, 1, 1))) * U.kpc
-        vxyz = np.vstack((_vxyz * np.arange(1, 201).reshape(200, 1, 1))) * U.km / U.s
-        m = np.ones(xyz.shape[0]) * U.Msun
+        # shape (3, N):
+        xyz = np.vstack((_xyz * np.arange(1, 201).reshape(200, 1, 1))).T * U.kpc
+        vxyz = np.vstack((_vxyz * np.arange(1, 201).reshape(200, 1, 1))).T * U.km / U.s
+        m = np.ones(xyz.shape[1]) * U.Msun
         # rotating zhat to align with zhat should stay aligned with zhat
         # (but might arbitrarily rotate x-y plane)
         assert np.allclose(
-            np.array([[0, 0, 1]]).dot(L_align(xyz, vxyz, m, Laxis="z")),
+            L_align(xyz, vxyz, m, Laxis="z").dot(np.array([0, 0, 1])),
             np.array([0, 0, 1]),
         )
         # rotating zhat to align with xhat should align with xhat
         assert np.allclose(
-            np.array([[0, 0, 1]]).dot(L_align(xyz, vxyz, m, Laxis="x")),
+            L_align(xyz, vxyz, m, Laxis="x").dot(np.array([0, 0, 1])),
             np.array([1, 0, 0]),
         )
         # rotating zhat to align with yhat should align with yhat
         assert np.allclose(
-            np.array([[0, 0, 1]]).dot(L_align(xyz, vxyz, m, Laxis="y")),
-            np.array([0, 1, 0]),
-        )
-        # and also check transposed cases
-        assert np.allclose(
-            L_align(xyz.T, vxyz.T, m, Laxis="z").dot(np.array([0, 0, 1])),
-            np.array([0, 0, 1]),
-        )
-        assert np.allclose(
-            L_align(xyz.T, vxyz.T, m, Laxis="x").dot(np.array([0, 0, 1])),
-            np.array([1, 0, 0]),
-        )
-        assert np.allclose(
-            L_align(xyz.T, vxyz.T, m, Laxis="y").dot(np.array([0, 0, 1])),
+            L_align(xyz, vxyz, m, Laxis="y").dot(np.array([0, 0, 1])),
             np.array([0, 1, 0]),
         )
         # finally check that saving to file works
@@ -102,26 +91,30 @@ class TestSourceUtilities:
         saved_rotmat = np.load(testfile)
         assert np.allclose(rotmat, saved_rotmat)
 
-    @pytest.mark.parametrize(
-        ("shape", "match"),
-        (
-            ((3,), "ndim != 2"),
-            ((3, 3), r"shape \(3, 3\)"),
-            ((4, 5), "one dim must be 3"),
-        ),
-    )
-    def test_L_align_bad_shape(self, shape, match):
-        """Check that we refuse to guess the coordinate axis for ambiguous input."""
+    @pytest.mark.parametrize("shape", ((3,), (4, 5), (5, 3), (3, 3, 2)))
+    def test_L_align_bad_shape(self, shape):
+        """Check that coordinates of shapes other than (3, N) are rejected."""
         xyz = np.ones(shape) * U.kpc
         vxyz = np.ones(shape) * U.km / U.s
         m = np.ones(shape[-1]) * U.Msun
-        with pytest.raises(ValueError, match=match):
+        with pytest.raises(ValueError, match=r"must have shape \(3, N\)"):
             L_align(xyz, vxyz, m)
+
+    def test_L_align_three_particles(self):
+        """Check exactly 3 particles (coordinates of shape (3, 3), unambiguous)."""
+        rng = np.random.default_rng(0)
+        xyz = rng.normal(size=(3, 3)) * U.kpc
+        vxyz = rng.normal(size=(3, 3)) * 100 * U.km / U.s
+        m = np.ones(3) * U.Msun
+        rotmat = L_align(xyz, vxyz, m)
+        # the angular momentum is aligned with z:
+        L = np.cross(xyz.value, vxyz.value, axis=0).sum(axis=1)
+        assert np.allclose(rotmat.dot(L / np.linalg.norm(L)), [0, 0, 1])
 
     def test_L_align_bad_Laxis(self):
         """Check that we reject an invalid axis to align with."""
-        xyz = np.array([[1, 0, 0], [0, 1, 0]]) * U.kpc
-        vxyz = np.array([[0, 1, 0], [-1, 0, 0]]) * U.km / U.s
+        xyz = np.array([[1, 0, 0], [0, 1, 0]]).T * U.kpc
+        vxyz = np.array([[0, 1, 0], [-1, 0, 0]]).T * U.km / U.s
         m = np.ones(2) * U.Msun
         with pytest.raises(ValueError, match="Laxis must be one of"):
             L_align(xyz, vxyz, m, Laxis="w")
@@ -129,8 +122,8 @@ class TestSourceUtilities:
     def test_L_align_degenerate(self):
         """Check that we raise if L is exactly along the arbitrary reference vector."""
         # L = r x v = (1, 1, 1) exactly
-        xyz = np.array([[1, -1, 0]]) * U.kpc
-        vxyz = np.array([[0, 1, -1]]) * U.km / U.s
+        xyz = np.array([[1, -1, 0]]).T * U.kpc
+        vxyz = np.array([[0, 1, -1]]).T * U.km / U.s
         m = np.ones(1) * U.Msun
         with pytest.raises(RuntimeError, match="exactly aligned"):
             L_align(xyz, vxyz, m)
@@ -150,22 +143,21 @@ class TestSourceUtilities:
         assert np.isclose(np.linalg.det(rotmat), 1)
         assert np.allclose(rotmat.dot(np.array([0, 0, 1])), [0, 0, 1])
 
-    @pytest.mark.parametrize("shape", ((0, 3), (3, 0)))
-    def test_L_align_no_particles(self, shape):
+    def test_L_align_no_particles(self):
         """Check that without particles we get a rotation with z as the L axis."""
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             rotmat = L_align(
-                np.zeros(shape) * U.kpc,
-                np.zeros(shape) * U.km / U.s,
+                np.zeros((3, 0)) * U.kpc,
+                np.zeros((3, 0)) * U.km / U.s,
                 np.zeros(0) * U.Msun,
             )
         self._assert_z_aligned_rotation(rotmat)
 
     def test_L_align_zero_angular_momentum(self):
         """Check that we warn and use z as the L axis if there is no net L."""
-        xyz = np.ones((5, 3)) * U.kpc
-        vxyz = np.zeros((5, 3)) * U.km / U.s
+        xyz = np.ones((3, 5)) * U.kpc
+        vxyz = np.zeros((3, 5)) * U.km / U.s
         m = np.ones(5) * U.Msun
         with pytest.warns(RuntimeWarning, match="zero net angular momentum"):
             rotmat = L_align(xyz, vxyz, m)
@@ -351,7 +343,7 @@ class TestSPHSource:
         """Check that coordinates rotate before translation to observed position."""
         xyz_g = np.arange(3).reshape((1, 3)) * U.kpc
         vxyz_g = np.arange(3).reshape((1, 3)) * U.km / U.s
-        mHI_g = np.zeros(3) * U.Msun
+        mHI_g = np.zeros(1) * U.Msun
         s = SPHSource(
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
@@ -388,7 +380,7 @@ class TestSPHSource:
         # avoid 0 values to check vhubble per particle works:
         xyz_g = np.arange(1, 4).reshape((1, 3)) * U.kpc
         vxyz_g = np.arange(1, 4).reshape((1, 3)) * U.km / U.s
-        mHI_g = np.ones(3) * U.Msun
+        mHI_g = np.ones(1) * U.Msun
         s = SPHSource(
             xyz_g=xyz_g,
             vxyz_g=vxyz_g,
@@ -424,6 +416,36 @@ class TestSPHSource:
         )
         assert U.allclose(placed.xyz.T, displaced_positions)
         assert U.allclose(placed.differentials["s"].d_xyz.T, displaced_velocities)
+
+    def test_set_position_and_h(self, s):
+        """Check that velocities follow a new position or h, which are recorded."""
+        s.position = SkyCoord(
+            10 * U.deg, 20 * U.deg, distance=30 * U.Mpc, radial_velocity=50 * U.km / U.s
+        )
+        assert U.isclose(s.distance, 30 * U.Mpc)
+        assert U.isclose(s.vhubble, 0.7 * 100 * 30 * U.km / U.s)
+        assert U.isclose(s.vsys, s.vhubble + 50 * U.km / U.s)
+        s.h = 0.5
+        assert U.isclose(s.vhubble, 0.5 * 100 * 30 * U.km / U.s)
+        assert U.isclose(s.vsys, s.vhubble + 50 * U.km / U.s)
+        records = [line for line in str(s).splitlines() if line.startswith(".")]
+        assert records[-2].startswith(".position = <SkyCoord")
+        assert records[-1] == ".h = 0.5"
+        with pytest.raises(AttributeError):
+            s.vsys = 0 * U.km / U.s  # derived, not set
+
+    def test_set_position_validated(self, s):
+        """Check that a new position is checked like one given at construction."""
+        galactic = SkyCoord(
+            l=30 * U.deg, b=10 * U.deg, distance=3 * U.Mpc, frame=Galactic()
+        )
+        s.position = galactic
+        assert isinstance(s.position.frame, ICRS)
+        assert U.isclose(s.position.separation(galactic), 0 * U.deg, atol=1e-9 * U.deg)
+        before = str(s)
+        with pytest.raises(ValueError, match="must include a distance"):
+            s.position = SkyCoord(10 * U.deg, 20 * U.deg)
+        assert str(s) == before  # the failed assignment is not recorded
 
     def test_init_skycoords_leaves_source(self, s):
         """Check that initialising skycoords does not change the particle coordinates."""
@@ -667,19 +689,70 @@ class TestSPHSource:
         s._init_pixcoords(dc_zeros)
         assert s.pixcoords.shape == (3, mask.sum())
 
-    def test_apply_badmask(self, s):
-        """Check that bad masks are rejected."""
-        with pytest.raises(
-            ValueError, match="Mask must have same length as particle arrays."
-        ):
-            s.apply_mask(np.array([1, 2, 3]))
+    @pytest.mark.parametrize(
+        "indices",
+        (
+            [4, 0, 2],  # reordered
+            [2, 2, 0],  # repeated
+            [-1, 1],  # counted from the end
+            np.array([3], dtype=np.uint8),
+            slice(2, 8, 3),
+            slice(None, 3),
+            slice(-2, None),
+            slice(3, None, -2),
+            ...,  # all particles
+        ),
+    )
+    def test_apply_mask_indices(self, s, indices):
+        """Check that integer indices (or a slice, or ...) select particles as numpy."""
+        xyz = s.coordinates_g.get_xyz()
+        expected = xyz[:, indices]
+        s.apply_mask(indices)
+        assert s.npart == expected.shape[1]
+        assert U.allclose(s.coordinates_g.get_xyz(), expected)
 
-    @pytest.mark.parametrize("dtype", (bool, int))
-    def test_apply_mask_all(self, s, dc_zeros, dtype):
+    @pytest.mark.parametrize("function", (np.nonzero, np.where))
+    def test_apply_mask_nonzero(self, s, function):
+        """Check that the tuple of indices from np.nonzero (or np.where) can be used."""
+        xyz = s.coordinates_g.get_xyz()
+        selected = xyz[0] > 0 * U.kpc
+        s.apply_mask(function(selected))
+        assert U.allclose(s.coordinates_g.get_xyz(), xyz[:, selected])
+
+    @pytest.mark.parametrize(
+        ("mask", "error", "match"),
+        (
+            (np.ones(3, dtype=bool), ValueError, "Mask must have same length"),
+            (np.array([[0, 1]]), ValueError, "must be one-dimensional"),
+            (np.ones(1000, dtype=float), IndexError, None),
+            ((np.array([1]), np.array([2])), ValueError, "single index"),
+            ([(1,), (2,)], ValueError, "must be one-dimensional"),
+            (3, ValueError, "must be one-dimensional"),
+            (np.array([0, 1000]), IndexError, None),
+        ),
+    )
+    def test_apply_badmask(self, s, mask, error, match):
+        """Check that bad masks are rejected, leaving the source unchanged."""
+        assert s.npart == 1000
+        with pytest.raises(error, match=match):
+            s.apply_mask(mask)
+        assert s.npart == 1000
+
+    @pytest.mark.parametrize(
+        "mask",
+        (
+            np.zeros(1000, dtype=bool),
+            np.array([], dtype=int),
+            [],
+            slice(0, 0),
+            np.nonzero(np.zeros(1000, dtype=bool)),
+        ),
+    )
+    def test_apply_mask_all(self, s, dc_zeros, mask):
         """Check that masking out all particles leaves a consistent empty source."""
         s._init_skycoords()
         s._init_pixcoords(dc_zeros, n_px_los=8)
-        s.apply_mask(np.zeros(s.npart, dtype=dtype))
+        s.apply_mask(mask)
         assert s.npart == 0
         assert s.coordinates_g.shape == (0,)
         assert s.skycoords.shape == (0,)
@@ -709,7 +782,7 @@ class TestSPHSource:
             _SINGLE_PARTICLE if has_particle else _NO_PARTICLES, "position"
         )
         with contextlib.ExitStack() as stack:
-            stack.enter_context(pytest.warns(DeprecationWarning, match="deprecated"))
+            stack.enter_context(pytest.warns(FutureWarning, match="deprecated"))
             if not has_particle:
                 stack.enter_context(pytest.warns(EmptySourceWarning))
             source = SPHSource(**kwargs, distance=3 * U.Mpc, coordinate_frame=None)
@@ -786,13 +859,13 @@ class TestSPHSource:
         rotmat = Rotation.from_euler("y", incl.to_value(U.rad)).as_matrix().dot(rotmat)
         if incl >= 0:
             rotmat = (
-                Rotation.from_euler("x", (pa - 90 * U.deg).to_value(U.rad))
+                Rotation.from_euler("x", (90 * U.deg - pa).to_value(U.rad))
                 .as_matrix()
                 .dot(rotmat)
             )
         else:
             rotmat = (
-                Rotation.from_euler("x", (pa - 270 * U.deg).to_value(U.rad))
+                Rotation.from_euler("x", (270 * U.deg - pa).to_value(U.rad))
                 .as_matrix()
                 .dot(rotmat)
             )
@@ -801,6 +874,142 @@ class TestSPHSource:
         else:
             s.rotate(L_coords=L_coords(incl=incl, az_rot=az_rot, pa=pa))
         assert np.allclose(s.current_rotation, rotmat)
+
+    @pytest.mark.parametrize("incl", (30 * U.deg, 60 * U.deg, -60 * U.deg))
+    @pytest.mark.parametrize(
+        "pa", (0 * U.deg, 30 * U.deg, 120 * U.deg, 200 * U.deg, 330 * U.deg)
+    )
+    def test_L_coords_position_angle(self, s, incl, pa):
+        """
+        Check that the receding side is at the position angle, East of North.
+
+        Regression test: previously the rotation was right-handed, should be left-handed.
+        """
+        s.rotate(L_coords=L_coords(incl=incl, pa=pa))
+        s._init_skycoords()
+        # the disc rotates as a solid body: its line-of-sight velocities are a plane on
+        # the sky, increasing most steeply towards the receding side
+        d_east, d_north = s.position.spherical_offsets_to(s.skycoords)
+        (grad_east, grad_north, _), *_ = np.linalg.lstsq(
+            np.stack(
+                (d_east.to_value(U.deg), d_north.to_value(U.deg), np.ones(s.npart)),
+                axis=1,
+            ),
+            s.skycoords.radial_velocity.to_value(U.km / U.s),
+            rcond=None,
+        )
+        measured = np.arctan2(grad_east, grad_north) * U.rad
+        assert U.isclose(
+            (measured - pa + 180 * U.deg) % (360 * U.deg) - 180 * U.deg,
+            0 * U.deg,
+            atol=1 * U.deg,
+        )
+
+    _L_COORDS = L_coords(incl=60 * U.deg, az_rot=35 * U.deg, pa=200 * U.deg)
+
+    def test_L_coords_repeated(self, s):
+        """Check that rotating twice with the same L_coords changes nothing."""
+        s.rotate(L_coords=self._L_COORDS)
+        expected_rotation = s.current_rotation.copy()
+        expected_xyz = s.coordinates_g.get_xyz().copy()
+        rotation = s.rotate(L_coords=self._L_COORDS)
+        assert np.allclose(rotation.as_matrix(), np.eye(3))
+        assert np.allclose(s.current_rotation, expected_rotation)
+        assert U.allclose(s.coordinates_g.get_xyz(), expected_xyz, atol=1e-9 * U.kpc)
+
+    @pytest.mark.parametrize("seed", (1, 2, 3))
+    def test_L_coords_after_rotation(self, s, seed):
+        """Check that the orientation set by L_coords is independent of rotations."""
+        s.rotate(L_coords=self._L_COORDS)
+        expected_rotation = s.current_rotation.copy()
+        expected_xyz = s.coordinates_g.get_xyz().copy()
+        expected_vxyz = s.coordinates_g.differentials["s"].get_d_xyz().copy()
+        s.rotate(Rotation.random(random_state=seed))
+        before = s.current_rotation.copy()
+        rotation = s.rotate(L_coords=self._L_COORDS)
+        assert np.allclose(s.current_rotation, expected_rotation)
+        assert U.allclose(s.coordinates_g.get_xyz(), expected_xyz, atol=1e-9 * U.kpc)
+        assert U.allclose(
+            s.coordinates_g.differentials["s"].get_d_xyz(),
+            expected_vxyz,
+            atol=1e-9 * U.km / U.s,
+        )
+        # the rotation returned is the one done in the call:
+        assert np.allclose(rotation.as_matrix().dot(before), s.current_rotation)
+
+    def test_L_coords_after_rotation_zero_angular_momentum(self, many_particle_source):
+        """Check that without net L the fallback axis is also fixed to the input axes."""
+        source = many_particle_source(vxyz_g=np.zeros((100, 3)) * U.km / U.s)
+        with pytest.warns(RuntimeWarning, match="zero net angular momentum"):
+            source.rotate(L_coords=self._L_COORDS)
+        expected_rotation = source.current_rotation.copy()
+        source.rotate(Rotation.random(random_state=4))
+        with pytest.warns(RuntimeWarning, match="zero net angular momentum"):
+            source.rotate(L_coords=self._L_COORDS)
+        assert np.allclose(source.current_rotation, expected_rotation)
+
+    def test_L_coords_mask(self, many_particle_source):
+        """
+        Check that L_coords uses the angular momentum of the unmasked particles.
+
+        With at most 100 particles, ``L_align`` uses them all, so after an ``L_coords``
+        rotation with ``incl=0`` the net angular momentum of the remaining particles is
+        along ``x``.
+        """
+        source = many_particle_source()
+        xyz = source.coordinates_g.get_xyz().value
+        vxyz = source.coordinates_g.differentials["s"].get_d_xyz().value
+        L_all = np.cross(xyz, vxyz, axis=0).sum(axis=1)  # equal masses
+        source.rotate(Rotation.random(random_state=5))
+        source.apply_mask(np.arange(100) < 50)
+        source.rotate(L_coords=L_coords(incl=0 * U.deg))
+        xyz = source.coordinates_g.get_xyz().value
+        vxyz = source.coordinates_g.differentials["s"].get_d_xyz().value
+        L = np.cross(xyz, vxyz, axis=0).sum(axis=1)
+        assert np.allclose(L / np.linalg.norm(L), [1, 0, 0])
+        # the masked particles mattered: all particles would not align with x:
+        L_all = source.current_rotation.dot(L_all)
+        assert not np.allclose(L_all / np.linalg.norm(L_all), [1, 0, 0], atol=1e-3)
+
+    def test_L_coords_recentred(self, many_particle_source):
+        """
+        Check that L_coords uses the angular momentum about the current centre.
+
+        With at most 100 particles, ``L_align`` uses them all, so after an ``L_coords``
+        rotation with ``incl=0`` the net angular momentum about the (recentred) origin
+        is along ``x``.
+        """
+        offset = np.array([5.0, -3.0, 2.0]) * U.kpc
+        voffset = np.array([50.0, 20.0, -30.0]) * U.km / U.s
+        centred = many_particle_source()
+        source = many_particle_source(
+            xyz_g=centred.coordinates_g.get_xyz().T + offset,
+            vxyz_g=centred.coordinates_g.differentials["s"].get_d_xyz().T + voffset,
+        )
+        source.translate(-offset)
+        source.boost(-voffset)
+        source.rotate(L_coords=L_coords(incl=0 * U.deg))
+        xyz = source.coordinates_g.get_xyz().value
+        vxyz = source.coordinates_g.differentials["s"].get_d_xyz().value
+        L = np.cross(xyz, vxyz, axis=0).sum(axis=1)  # equal masses
+        assert np.allclose(L / np.linalg.norm(L), [1, 0, 0])
+
+    def test_L_align_rotated_reference(self, s):
+        """Check that rotating particles and reference vectors rotates the alignment."""
+        # shape (3, N), as SPHSource.rotate passes them:
+        xyz = s.coordinates_g.get_xyz()
+        vxyz = s.coordinates_g.differentials["s"].get_d_xyz()
+        rotmat = Rotation.random(random_state=6).as_matrix()
+        reference = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
+        aligned = L_align(xyz, vxyz, s.mHI_g, Laxis="x")
+        rotated = L_align(
+            rotmat.dot(xyz),
+            rotmat.dot(vxyz),
+            s.mHI_g,
+            Laxis="x",
+            reference=rotmat.dot(reference),
+        )
+        assert np.allclose(rotated, aligned.dot(rotmat.T))
 
     def test_composite_rotations(self, s):
         """Check that multiple rotations in a function call are blocked."""
@@ -969,7 +1178,7 @@ class TestSourcePosition:
                 **position_kwargs,
             ),
         )
-        with pytest.warns(DeprecationWarning, match="Use 'position' instead"):
+        with pytest.warns(FutureWarning, match="Use 'position' instead"):
             source = SPHSource(
                 **particles_without(_SINGLE_PARTICLE, "position"), **old_kwargs
             )
@@ -987,13 +1196,13 @@ class TestSourcePosition:
 
     def test_mixed_args_rejected(self):
         """Check that the position cannot be combined with the old arguments."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(TypeError, match="'position' cannot be combined"):
                 SPHSource(**_SINGLE_PARTICLE, ra=10 * U.deg)
 
     def test_position_required(self, particles_without):
         """Check that a source needs a position."""
-        with pytest.raises(TypeError, match="requires a position"):
+        with pytest.raises(TypeError, match="required.*'position'"):
             SPHSource(**particles_without(_SINGLE_PARTICLE, "position"))
 
     def test_distance_required(self, particles_without):
@@ -1003,7 +1212,7 @@ class TestSourcePosition:
                 **particles_without(_SINGLE_PARTICLE, "position"),
                 position=SkyCoord(10 * U.deg, 20 * U.deg),
             )
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(ValueError, match="must include a distance"):
                 SPHSource(
                     **particles_without(_SINGLE_PARTICLE, "position"), ra=10 * U.deg
@@ -1022,6 +1231,50 @@ class TestSourcePosition:
                     pm_dec=1 * U.mas / U.yr,
                 ),
             )
+
+    def test_fk4_rejected(self, particles_without):
+        """
+        Check that a source position in FK4 is rejected.
+
+        astropy transforms velocities from FK4 numerically, which fails at extragalactic
+        distances (radial velocities become zero or NaN).
+        """
+        with pytest.raises(ValueError, match="cannot be in the FK4 frame"):
+            SPHSource(
+                **particles_without(_SINGLE_PARTICLE, "position"),
+                position=SkyCoord(
+                    10 * U.deg,
+                    20 * U.deg,
+                    distance=3 * U.Mpc,
+                    radial_velocity=100 * U.km / U.s,
+                    frame=FK4(),
+                ),
+            )
+
+    def test_fk4_datacube(self, particles_without):
+        """Check that a data cube in FK4 gets the velocities of a source correctly."""
+        source = SPHSource(
+            **particles_without(_SINGLE_PARTICLE, "position"),
+            position=SkyCoord(
+                10 * U.deg,
+                20 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=0 * U.km / U.s,
+            ),
+        )
+        datacube = DataCube(
+            n_px_ra=8,
+            n_px_dec=8,
+            n_channels=8,
+            px_size=15 * U.arcsec,
+            channel_width=4 * U.km / U.s,
+            spectral_centre=source.vsys,
+            position=SkyCoord(10 * U.deg, 20 * U.deg).transform_to(FK4()),
+        )
+        source._init_skycoords()
+        source._init_pixcoords(datacube)
+        assert U.allclose(source.specsys_velocities, source.vsys)
+        assert np.isfinite(source.pixcoords).all()
 
     def test_radec_frame_kept(self, particles_without):
         """Check that a position in an RA and Dec frame keeps its frame."""
@@ -1266,7 +1519,7 @@ class TestFromCoordinatesInFrame:
         assert U.allclose(cubes[0], cubes[1], rtol=0, atol=1e-10 * cubes[0].max())
 
     def test_mass_forms(self, placed_source):
-        """Check that masses can be given as m_g and fHI_g, or as deprecated mHI_g."""
+        """Check that masses are given as m_g and fHI_g."""
         coordinates = self._peculiar_coordinates(placed_source, ICRS())
         full = SPHSource.from_coordinates_in_frame(
             coordinates,
@@ -1274,13 +1527,11 @@ class TestFromCoordinatesInFrame:
             m_g=2 * placed_source.mHI_g,
             fHI_g=0.5,
         )
-        with pytest.warns(DeprecationWarning, match="'mHI_g' is deprecated"):
-            hi_only = SPHSource.from_coordinates_in_frame(
+        assert U.allclose(full.mHI_g, placed_source.mHI_g)
+        with pytest.raises(TypeError, match="missing a required argument: 'm_g'"):
+            SPHSource.from_coordinates_in_frame(
                 coordinates, position=placed_source.position, mHI_g=placed_source.mHI_g
             )
-        assert U.allclose(full.mHI_g, placed_source.mHI_g)
-        assert U.allclose(hi_only.m_g, placed_source.mHI_g)
-        assert hi_only.fHI_g == 1
 
     def test_radec_frame_kept(self, placed_source):
         """Check that particles in an RA and Dec frame keep their frame."""
@@ -1532,6 +1783,64 @@ class TestEagleSource:
             in nb_content
         )
 
+    @pytest.mark.skipif(
+        not (
+            os.path.isdir("examples/RefL0025N0376")
+            and os.path.isfile("examples/eagle_db.password")
+        ),
+        reason="sample data not locally available",
+    )
+    def test_density_units(self, monkeypatch, tmp_path):
+        """
+        Check that densities and SFRs are given in physical units for HI fractions.
+
+        Regression test: previously density was off by a factor of ~1e30.
+        """
+        import Hdecompose.atomic_frac
+        from eagleSqlTools import _eagleSqlTools
+
+        # the database session cookies are saved to a relative path, keep them out of
+        # the working directory:
+        monkeypatch.setattr(
+            _eagleSqlTools.cookie_jar, "filename", str(tmp_path / "sql_cookies.txt")
+        )
+
+        calls = []
+        atomic_frac = Hdecompose.atomic_frac.atomic_frac
+
+        def recording_atomic_frac(*args, **kwargs):
+            calls.append((args, kwargs))
+            return atomic_frac(*args, **kwargs)
+
+        monkeypatch.setattr(
+            Hdecompose.atomic_frac, "atomic_frac", recording_atomic_frac
+        )
+        snap_path = "examples/RefL0025N0376/snapshot_028_z000p000"
+        snap_base = "snap_028_z000p000"
+        with open("examples/eagle_db.password") as f:
+            db_key = f.read()
+        source = EAGLESource(
+            snapPath=snap_path,
+            snapBase=snap_base,
+            fof=39,
+            sub=0,
+            db_user="jdw115",
+            db_key=db_key,
+            subBoxSize=50 * U.kpc,
+            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=4 * U.Mpc),
+        )
+        (((redshift, nH, T, rho, Habundance), kwargs),) = calls
+        # star formation rates (only their sign is used) with units, some positive:
+        assert kwargs["SFR"].unit == U.Msun / U.yr
+        assert np.any(kwargs["SFR"] > 0)
+        # physical hydrogen number densities of gas in and around a galaxy (the bug
+        # gave about 1e30 times too much):
+        assert rho.unit == U.g * U.cm**-3
+        nH = nH.to_value(U.cm**-3)
+        assert 1e-8 < np.min(nH) and 0.1 < np.max(nH) < 1e4
+        # a few 1e9 Msun of HI (about 7.6e9 Msun), a fraction of the gas mass:
+        assert 1e9 * U.Msun < source.mHI_g.sum() < 0.5 * source.m_g.sum()
+
     @pytest.mark.slow
     @pytest.mark.skipif(
         not os.path.isdir("examples/RefL0025N0376"),
@@ -1611,58 +1920,79 @@ class TestSimbaSource:
 class TestTNGSource:
     """Test the functionality of the TNG-specific source module."""
 
-    def test_local_cutout(self, tmp_path, h5py):
+    @pytest.mark.slow
+    def test_local_cutout(self, tmp_path_factory):
         """
         Check a TNGSource made from a local cutout (no download needed).
 
-        The cutout is a tiny fake (full snapshot) cutout. The coordinate frame and
-        peculiar velocity given must reach the source.
+        A cutout is downloaded once (to a ``cutout_dir``), then used from the local
+        copy (with no valid API key). The coordinate frame and peculiar velocity given
+        must reach the source.
         """
-        from martini.sources.tng_source import cutout_file
-
-        simulation, snapshot, subhalo_id, halo_id = "TNG100-1", 99, 7, 3
-        n = 5
-        np.save(
-            tmp_path / f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
-            halo_id,
+        assert "TNG_API_KEY" in os.environ or os.path.isfile("examples/tng_api.key")
+        # if the secret isn't available (e.g. github workflow on fork) then skip
+        if "TNG_API_KEY" in os.environ and not os.environ["TNG_API_KEY"]:
+            pytest.skip("TNG API key not available.")
+        if "TNG_API_KEY" in os.environ:
+            api_key = os.environ["TNG_API_KEY"]
+        else:  # running locally
+            with open("examples/tng_api.key") as f:
+                api_key = f.read()
+        simulation, snapshot, subhalo_id = "TNG100-1", 99, 694695
+        cutout_dir = str(tmp_path_factory.mktemp("tng_cutouts"))
+        position = SkyCoord(
+            0 * U.deg,
+            0 * U.deg,
+            distance=4 * U.Mpc,
+            radial_velocity=50 * U.km / U.s,
+            frame=FK5(),
         )
-        rng = np.random.default_rng(0)
-        position = np.array([1000.0, 2000.0, 3000.0])  # ckpc/h
-        with h5py.File(tmp_path / cutout_file(simulation, snapshot, halo_id), "w") as f:
-            f.create_group("Header").attrs.update(
-                {"HubbleParam": 0.7, "Redshift": 0.0, "Time": 1.0}
+        try:
+            downloaded = TNGSource(
+                simulation,
+                snapshot,
+                subhalo_id,
+                api_key=api_key,
+                cutout_dir=cutout_dir,
+                position=position,
             )
-            f.create_group(f"{subhalo_id}").attrs.update(
-                {"pos": position, "vel": np.zeros(3)}
-            )
-            gas = f.create_group("PartType0")
-            gas["Masses"] = np.full(n, 1.0e-4)  # 1e10 Msun / h
-            gas["Velocities"] = rng.normal(0, 50, (n, 3))  # km/s
-            gas["InternalEnergy"] = np.full(n, 100.0)  # (km/s)^2
-            gas["ElectronAbundance"] = np.full(n, 0.01)
-            gas["NeutralHydrogenAbundance"] = np.full(n, 0.9)
-            gas["StarFormationRate"] = np.zeros(n)  # Msun / yr
-            gas["Density"] = np.full(n, 1.0e-3)  # 1e10 Msun / h / (ckpc / h)^3
-            gas["CenterOfMass"] = position + rng.normal(0, 5, (n, 3))  # ckpc/h
-            gas["GFM_Metals"] = np.tile([0.76] + [0.0] * 9, (n, 1))
+        except RequestException as error:
+            if tng_server_issue(str(error)):
+                pytest.xfail("Failed, but due to TNG server issue.")
+            raise
         source = TNGSource(
             simulation,
             snapshot,
             subhalo_id,
             api_key="not used with a local cutout",
-            cutout_dir=str(tmp_path),
-            position=SkyCoord(
-                0 * U.deg,
-                0 * U.deg,
-                distance=4 * U.Mpc,
-                radial_velocity=50 * U.km / U.s,
-                frame=FK5(),
-            ),
+            cutout_dir=cutout_dir,
+            position=position,
         )
-        assert source.npart == n
+        assert source.npart == downloaded.npart > 0
+        assert U.allclose(source.m_g, downloaded.m_g)
         assert isinstance(source.coordinate_frame, FK5)
         assert source.vpeculiar == 50 * U.km / U.s
-        assert (source.mHI_g > 0).all()
+        assert (source.mHI_g >= 0).all() and (source.mHI_g > 0).any()
+
+    @pytest.mark.parametrize(
+        ("message", "server_issue"),
+        (
+            ("502 Server Error: Bad Gateway for url", True),
+            ("403 Client Error: Forbidden for url (request throttled)", True),
+            ("403 Client Error: Forbidden for url (API-Key invalid)", False),
+            (
+                "HTTPConnectionPool(host='www.tng-project.org', port=80): Max retries "
+                "exceeded with url: /api/ (Caused by ConnectTimeoutError(..., "
+                "'Connection to www.tng-project.org timed out. (connect timeout=None)'))",
+                True,
+            ),
+            ("ReadTimeout: Read timed out. (read timeout=None)", True),
+            ("ValueError: something else", False),
+        ),
+    )
+    def test_server_issue_messages(self, message, server_issue):
+        """Check which errors from the TNG web API are treated as server issues."""
+        assert tng_server_issue(message) == server_issue
 
     def test_notebook_version(self):
         """Check that notebook installs current verison of martini."""
@@ -1698,9 +2028,7 @@ class TestTNGSource:
         try:
             result = nbr.execute()
             if result.error is not None:
-                if "HTTPError" in result.error.summary and any(
-                    error in result.error.summary for error in TNG_SERVER_ERRORS
-                ):
+                if tng_server_issue(result.error.summary):
                     pytest.xfail("Notebook failed, but due to TNG server issue.")
                 else:
                     raise NotebookFailedException(result)
@@ -1747,26 +2075,74 @@ class TestTNGSource:
                     position=SkyCoord(0.0 * U.deg, 0.0 * U.deg, distance=4 * U.Mpc),
                     rotation=Rotation.identity(),
                 )
-                halo_id = np.load(
-                    os.path.join(
-                        cutout_dir,
-                        f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
-                    )
-                )
-                with h5py.File(
-                    os.path.join(
-                        cutout_dir, cutout_file(simulation, snapshot, halo_id)
-                    ),
-                    "r",
-                ) as f:
-                    # this was actually a mini snapshot:
-                    assert "CenterOfMass" not in f["PartType0"].keys()
-            except HTTPError as error:
-                if any(
-                    server_error in str(error) for server_error in TNG_SERVER_ERRORS
-                ):
+            except RequestException as error:
+                if tng_server_issue(str(error)):
                     pytest.xfail("Failed, but due to TNG server issue.")
                 raise
+        halo_id = np.load(
+            os.path.join(
+                cutout_dir,
+                f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
+            )
+        )
+        with h5py.File(
+            os.path.join(cutout_dir, cutout_file(simulation, snapshot, halo_id)), "r"
+        ) as f:
+            # this was actually a mini snapshot:
+            assert "CenterOfMass" not in f["PartType0"].keys()
+
+    @pytest.mark.slow
+    def test_periodic_wrap(self, tmp_path_factory, h5py):
+        """
+        Check that the particles of a halo across the edge of the box are wrapped.
+
+        Subhalo 694695 of TNG100-1 (snapshot 99) is 0.6 ckpc/h from the ``x = 0`` face of
+        the periodic box, so many of the gas cells of its group have coordinates near
+        the opposite face (``x`` near the box size).
+        """
+        from martini.sources.tng_source import cutout_file
+
+        assert "TNG_API_KEY" in os.environ or os.path.isfile("examples/tng_api.key")
+        # if the secret isn't available (e.g. github workflow on fork) then skip
+        if "TNG_API_KEY" in os.environ and not os.environ["TNG_API_KEY"]:
+            pytest.skip("TNG API key not available.")
+        if "TNG_API_KEY" in os.environ:
+            api_key = os.environ["TNG_API_KEY"]
+        else:  # running locally
+            with open("examples/tng_api.key") as f:
+                api_key = f.read()
+        simulation, snapshot, subhalo_id = "TNG100-1", 99, 694695
+        cutout_dir = str(tmp_path_factory.mktemp("tng_cutouts"))
+        try:
+            source = TNGSource(
+                simulation,
+                snapshot,
+                subhalo_id,
+                api_key=api_key,
+                cutout_dir=cutout_dir,
+                position=SkyCoord(0.0 * U.deg, 0.0 * U.deg, distance=4 * U.Mpc),
+                rotation=Rotation.identity(),
+            )
+        except RequestException as error:
+            if tng_server_issue(str(error)):
+                pytest.xfail("Failed, but due to TNG server issue.")
+            raise
+        halo_id = np.load(
+            os.path.join(
+                cutout_dir,
+                f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
+            )
+        )
+        with h5py.File(
+            os.path.join(cutout_dir, cutout_file(simulation, snapshot, halo_id)), "r"
+        ) as f:
+            box_size = f["Header"].attrs["BoxSize"]
+            x = f["PartType0/CenterOfMass"][:, 0]
+        # the group is across the box edge:
+        assert (x < 0.01 * box_size).any() and (x > 0.99 * box_size).any()
+        # the particles are wrapped around the centre, on both sides:
+        assert np.abs(source.coordinates_g.get_xyz()).max() < 1 * U.Mpc
+        assert (source.coordinates_g.x < 0).any() and (source.coordinates_g.x > 0).any()
 
 
 class TestFIRESource:
@@ -1831,6 +2207,21 @@ class TestSOSource:
         raise NotImplementedError
 
 
+class TestSWIFTGalaxyNotebook:
+    """Test the swiftgalaxy example notebook (without running it)."""
+
+    def test_notebook_version(self):
+        """Check that notebook installs current verison of martini."""
+        with open("examples/martini_swiftgalaxy.ipynb") as f:
+            nb_content = f.read()
+        assert (
+            '"!{sys.executable} -m pip install '
+            '\\"astromartini[swiftgalaxysource,parallel]=='
+            + __version__ + '\\""'
+            in nb_content
+        )
+
+
 # the example data are downloaded (about 350 MB), once for the group:
 @pytest.mark.slow
 @pytest.mark.xdist_group("swiftgalaxy")
@@ -1838,6 +2229,36 @@ class TestSWIFTGalaxySource:
     """Test the functionality of the swiftgalaxy-specific source module."""
 
     position = SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc)
+
+    def test_swiftgalaxy_notebook(self, swiftgalaxy_web_examples, monkeypatch):
+        """Check that the swiftgalaxy example notebook runs."""
+        pytest.importorskip(
+            "nbmake", reason="nbmake (optional dependency) not available"
+        )
+        from nbmake.nb_run import NotebookRun
+        from nbmake.pytest_items import NotebookFailedException
+        import pathlib
+
+        # the notebook uses the example data downloaded for the test session (see the
+        # nbmake metadata of the notebook cell importing web_examples):
+        monkeypatch.setenv(
+            "MARTINI_SWIFTGALAXY_DEMO_DATA",
+            str(swiftgalaxy_web_examples._demo_data_dir),
+        )
+        nbr = NotebookRun(pathlib.Path("examples/martini_swiftgalaxy.ipynb"), 3600)
+        try:
+            result = nbr.execute()
+            if result.error is not None:
+                raise NotebookFailedException(result)
+        finally:
+            files_to_cleanup = (
+                "examples/swiftgalaxy_martini_demo_beam.fits",
+                "examples/swiftgalaxy_martini_demo.fits",
+                "examples/swiftgalaxy_martini_demo.hdf5",
+            )
+            for file_to_cleanup in files_to_cleanup:
+                if os.path.isfile(file_to_cleanup):
+                    os.remove(file_to_cleanup)
 
     def test_particles(self, swift_galaxy):
         """Check that the source holds the gas particles of the galaxy."""
@@ -1922,7 +2343,7 @@ class TestSWIFTGalaxySource:
         mHI_g = swift_galaxy.gas.atomic_hydrogen_masses
         if to_astropy:
             mHI_g = mHI_g.to_astropy()
-        with pytest.warns(DeprecationWarning, match="'_mHI_g' is deprecated"):
+        with pytest.warns(FutureWarning, match="'_mHI_g' is deprecated"):
             source = SWIFTGalaxySource(
                 swift_galaxy, position=self.position, _mHI_g=mHI_g
             )
@@ -1938,7 +2359,7 @@ class TestSWIFTGalaxySource:
 
     def test_deprecated_position(self, swift_galaxy):
         """Check that deprecated position arguments are combined into a position."""
-        with pytest.warns(DeprecationWarning, match="'distance' is deprecated"):
+        with pytest.warns(FutureWarning, match="'distance' is deprecated"):
             source = SWIFTGalaxySource(swift_galaxy, distance=3 * U.Mpc)
         assert U.isclose(source.distance, 3 * U.Mpc)
 
@@ -1961,6 +2382,23 @@ class TestColibreSource:
 
 class TestCombinedSource:
     """Test the functionality of the combined source module."""
+
+    def test_sources_copied(self, single_particle_source):
+        """Check that later changes to the list of sources do not change the source."""
+        sources = [single_particle_source() for _ in range(2)]
+        combined = CombinedSource(sources)
+        extra = single_particle_source()
+        sources.append(extra)
+        assert len(combined.sources) == 2
+        assert combined.npart == 2
+        assert not extra._locked
+        assert isinstance(combined.sources, tuple)  # (cannot be changed either)
+
+    def test_sources_from_generator(self, single_particle_source):
+        """Check that the sources can be given by any iterable (e.g. a generator)."""
+        combined = CombinedSource(single_particle_source() for _ in range(3))
+        assert len(combined.sources) == 3
+        assert combined.npart == 3
 
     def test_preferred_kernel(self, single_particle_source):
         """Check that the preferred kernel is the one shared by all sources, if any."""
@@ -2091,11 +2529,14 @@ class TestCombinedSource:
     def test_unsupported_operations(self, combined_source, tmp_path_factory):
         """Check that unsupported function calls raise."""
         tp = tmp_path_factory.mktemp("transforms")
-        with pytest.raises(NotImplementedError, match="Rotate individual sources"):
+        before_combining = "individual sources before combining them"
+        with pytest.raises(NotImplementedError, match=f"Rotate the {before_combining}"):
             combined_source.rotate(Rotation.from_matrix(np.eye(3)))
-        with pytest.raises(NotImplementedError, match="Translate individual sources"):
+        with pytest.raises(
+            NotImplementedError, match=f"Translate the {before_combining}"
+        ):
             combined_source.translate(np.ones(3) * U.kpc)
-        with pytest.raises(NotImplementedError, match="Translate individual sources"):
+        with pytest.raises(NotImplementedError, match=f"Boost the {before_combining}"):
             combined_source.boost(np.ones(3) * U.km / U.s)
         with pytest.raises(NotImplementedError, match="Current rotation not available"):
             combined_source.current_rotation
@@ -2232,8 +2673,15 @@ class TestCombinedSource:
         first_spectralcoords = combined_source.spectralcoords
         first_pixcoords = combined_source.pixcoords
         first_los_distance_pixcoords = combined_source.los_distance_pixcoords
-        combined_source.sources[0].translate(np.array([0, 10, 0]) * U.kpc)
-        combined_source.sources[0].boost(np.array([10, 0, 0]) * U.km / U.s)
+        # changed through the combined source (its sources cannot be changed directly):
+        coordinates = translate(
+            combined_source.coordinates_g, np.array([0, 10, 0]) * U.kpc
+        )
+        combined_source.coordinates_g = coordinates.with_differentials(
+            translate_d(
+                coordinates.differentials["s"], np.array([10, 0, 0]) * U.km / U.s
+            )
+        )
         combined_source._init_skycoords()
         dc_zeros.add_pad((2, 3))
         combined_source._init_pixcoords(dc_zeros, n_px_los=10)
@@ -2315,37 +2763,32 @@ class TestCombinedSource:
         combined_source.los_distance_pixcoords = None
         assert combined_source.los_distance_pixcoords is None
 
-    def test_input_fields_follow_sources(self, combined_source):
-        """Check that the combined input fields follow changes to the sources."""
-        # read all combined fields before modifying the sources:
-        for field in ("T_g", "m_g", "fHI_g", "mHI_g", "hsm_g", "coordinates_g"):
-            getattr(combined_source, field)
+    def test_sources_cannot_change(self, combined_source):
+        """Check that combined sources only change through the combined source."""
         source = combined_source.sources[0]
-        source.translate(np.array([1, 2, 3]) * U.kpc)
-        source.rotate(Rotation.from_euler("x", 30, degrees=True))
-        source.boost(np.array([10, 0, 0]) * U.km / U.s)
-        source.T_g = 2 * source.T_g
-        source.m_g = 2 * source.m_g
-        source.fHI_g = 0.5
-        source.hsm_g = 2 * source.hsm_g
-        for field in ("T_g", "m_g", "mHI_g", "hsm_g"):
-            assert U.allclose(
-                getattr(combined_source, field),
-                np.concatenate([getattr(s, field) for s in combined_source.sources]),
-            )
+        before = str(combined_source)
+        for change in (
+            lambda: source.translate(np.array([1, 2, 3]) * U.kpc),
+            lambda: source.rotate(Rotation.from_euler("x", 30, degrees=True)),
+            lambda: source.boost(np.array([10, 0, 0]) * U.km / U.s),
+            lambda: source.apply_mask(np.ones(source.npart, dtype=bool)),
+            lambda: setattr(source, "T_g", None),  # (fields can't become inconsistent)
+            lambda: setattr(source, "m_g", 2 * source.m_g),
+        ):
+            with pytest.raises(
+                RuntimeError, match="before creating the CombinedSource"
+            ):
+                change()
+        with pytest.raises(RuntimeError, match="already in use by a CombinedSource"):
+            CombinedSource([source])
+        assert str(combined_source) == before  # the record still describes the sources
+        # changes through the combined source reach its sources, and are recorded:
+        combined_source.m_g = 2 * combined_source.m_g
         assert U.allclose(
-            combined_source.coordinates_g.xyz,
-            np.hstack([s.coordinates_g.xyz for s in combined_source.sources]),
+            combined_source.m_g,
+            np.concatenate([s.m_g for s in combined_source.sources]),
         )
-        assert U.allclose(
-            combined_source.coordinates_g.differentials["s"].d_xyz,
-            np.hstack(
-                [
-                    s.coordinates_g.differentials["s"].d_xyz
-                    for s in combined_source.sources
-                ]
-            ),
-        )
+        assert str(combined_source).splitlines()[-1].startswith(".m_g = ")
 
     @pytest.mark.parametrize(
         "field, unit", [("T_g", U.K), ("m_g", U.Msun), ("hsm_g", U.kpc)]
@@ -2503,6 +2946,39 @@ class TestCombinedSource:
         assert combined_source.spectralcoords.target.shape == (n2,)
         assert combined_source.pixcoords.shape == (3, n2)
 
+    def test_apply_mask_indices(self, combined_source):
+        """
+        Check that integer indices select particles across the combined sources.
+
+        The particles of each combined source remain together.
+        """
+        n1 = combined_source.sources[0].npart
+        xyz = combined_source.coordinates_g.get_xyz()
+        selected = [n1 + 1, 0, n1 - 1, 0]  # from both sources, reordered, repeated
+        combined_source.apply_mask(selected)
+        assert combined_source.sources[0].npart == 3
+        assert combined_source.sources[1].npart == 1
+        assert U.allclose(
+            combined_source.coordinates_g.get_xyz(), xyz[:, [0, n1 - 1, 0, n1 + 1]]
+        )
+
+    def test_apply_mask_nonzero_and_ellipsis(self, combined_source):
+        """Check np.nonzero indices and ``...`` (all particles) for combined sources."""
+        npart = combined_source.npart
+        combined_source._init_skycoords()  # derived per-particle fields are masked too
+        xyz = combined_source.coordinates_g.get_xyz()
+        skycoords = combined_source.skycoords
+        combined_source.apply_mask(...)
+        assert combined_source.npart == npart
+        selected = np.arange(npart) % 2 == 0
+        combined_source.apply_mask(np.nonzero(selected))
+        assert U.allclose(combined_source.coordinates_g.get_xyz(), xyz[:, selected])
+        assert combined_source.skycoords.shape == (selected.sum(),)
+        assert U.allclose(
+            combined_source.skycoords.cartesian.xyz,
+            skycoords.cartesian.xyz[:, selected],
+        )
+
     def test_apply_badmask(self, combined_source):
         """Check that a mask of the wrong length is rejected."""
         with pytest.raises(
@@ -2585,17 +3061,29 @@ class TestCombinedSource:
     @pytest.mark.parametrize("prop", ("distance", "vsys"))
     def test_scalar_properties(self, combined_source, prop):
         """Check that distance and vsys are the mass-weighted mean of those of sources."""
-        masses = U.Quantity([source.mHI_g.sum() for source in combined_source.sources])
-        assert np.isclose(
-            getattr(combined_source, prop),
-            np.sum(
-                U.Quantity(
-                    [getattr(source, prop) for source in combined_source.sources]
-                )
-                * masses
-            )
-            / masses.sum(),
-        )
+
+        def expected():
+            """
+            Get the mass-weighted mean of the property of the sources.
+
+            Returns
+            -------
+            ~astropy.units.Quantity
+                The mean.
+            """
+            masses = U.Quantity([s.mHI_g.sum() for s in combined_source.sources])
+            values = U.Quantity([getattr(s, prop) for s in combined_source.sources])
+            return np.sum(values * masses) / masses.sum()
+
+        before = getattr(combined_source, prop)
+        assert np.isclose(before, expected())
+        # follows changes of the masses (made through the combined source):
+        n1 = combined_source.sources[0].npart
+        scale = np.ones(combined_source.npart)
+        scale[:n1] = 10
+        combined_source.m_g = combined_source.m_g * scale
+        assert np.isclose(getattr(combined_source, prop), expected())
+        assert not np.isclose(getattr(combined_source, prop), before)
 
 
 class _Owner:
@@ -2690,6 +3178,41 @@ class TestSourceLocking:
         s._lock(owner)
         with pytest.raises(ValueError, match="Mask must have same length"):
             s._prune_particles(np.ones(s.npart + 1, dtype=bool))
+
+    @pytest.mark.parametrize("combined", (False, True))
+    @pytest.mark.parametrize("read", ("npart", "m_g", "pixcoords"))
+    def test_stale_lock_released_on_read(
+        self, s, combined_source, dc_zeros_basic, read, combined
+    ):
+        """
+        Check that a source whose owner was deleted is released when particles are read.
+
+        The owner (e.g. a Martini object not used in a ``with`` block) did not release
+        it, so it still hides its pruned particles until it is used again.
+        """
+        source = combined_source if combined else s
+        n = source.npart
+        owner = _Owner()
+        source._lock(owner)
+        source._init_skycoords()
+        source._init_pixcoords(dc_zeros_basic)
+        source._prune_particles(np.arange(n) < 2)
+        assert source.npart == 2
+        del owner
+        gc.collect()
+        if read == "pixcoords" and combined:
+            # derived for the owner, discarded with the release (a combined source
+            # raises for an uninitialized field):
+            with pytest.raises(RuntimeError, match="before accessing pixcoords"):
+                getattr(source, read)
+        else:
+            value = getattr(source, read)
+            if read == "pixcoords":
+                assert value is None  # derived for the owner, discarded
+            elif read == "m_g":
+                assert value.size == n
+        assert source._owner is None
+        assert source.npart == n
 
     @pytest.mark.parametrize("combined", (False, True))
     def test_unlock_restores(self, s, combined_source, dc_zeros_basic, combined):
@@ -2803,28 +3326,27 @@ class TestSourceLocking:
         plt.close(figure)
 
     def test_combined_locks_sources(self, combined_source):
-        """Check that locking a combined source locks the sources it combines."""
-        combined_source._lock(owner := _Owner())
+        """Check that a combined source locks its sources from its creation."""
         for source in combined_source.sources:
-            assert source._locked
-            with pytest.raises(RuntimeError, match="in use by a CombinedSource"):
-                source.rotate(Rotation.from_euler("x", 30, degrees=True))
+            assert source._owner() is combined_source and source._locked
+        assert not combined_source._locked
+        combined_source._lock(owner := _Owner())
+        combined_source._unlock(owner)
+        # (unlocking the combined source does not release its sources)
+        for source in combined_source.sources:
+            assert source._owner() is combined_source
             with pytest.raises(RuntimeError, match="in use by a CombinedSource"):
                 source._lock(_Owner())
-        combined_source._unlock(owner)
-        for source in combined_source.sources:
-            assert not source._locked
-            source.rotate(Rotation.from_euler("x", 30, degrees=True))
 
-    def test_combined_lock_rollback(self, combined_source):
-        """Check that a combined source is not locked if one of its sources is in use."""
-        first, second = combined_source.sources
+    def test_combined_lock_rollback(self, single_particle_source):
+        """Check that sources are not combined if one of them is in use."""
+        first, second = single_particle_source(), single_particle_source()
         second._lock(other := _Owner())
         with pytest.raises(RuntimeError, match="in use by a _Owner"):
-            combined_source._lock(_Owner())
-        assert not combined_source._locked
+            CombinedSource([first, second])
         assert not first._locked
         assert second._owner() is other
+        first.rotate(Rotation.from_euler("x", 30, degrees=True))  # usable
 
     def test_combined_prune_leaves_sources(self, combined_source):
         """Check that pruning a combined source prunes its own copy of the particles."""
@@ -2866,19 +3388,23 @@ class TestSourceLocking:
         assert U.allclose(combined_source.skycoords.ra, ra[mask])
         assert U.allclose(combined_source.los_distance_pixcoords, los[mask])
 
-    def test_combined_deleted_owner_releases(self, combined_source):
-        """Check that sources locked through a combined source are released with it."""
+    def test_combined_deleted_owner_releases(self, single_particle_source):
+        """Check deleting the owner of a combined source, then the combined source."""
+        first = single_particle_source()
+        combined = CombinedSource([first, single_particle_source()])
         owner = _Owner()
-        combined_source._lock(owner)
-        first = combined_source.sources[0]
+        combined._lock(owner)
         del owner
         gc.collect()
+        assert not combined._locked
+        combined._lock(new_owner := _Owner())  # the stale lock is released
+        assert combined._owner() is new_owner
+        assert first._owner() is combined  # still held by the combined source
+        combined._unlock(new_owner)
+        del combined
+        gc.collect()
         assert not first._locked
-        first.rotate(Rotation.from_euler("x", 30, degrees=True))
-        assert not combined_source._has_storage
-        new_owner = _Owner()  # kept alive, so the source stays locked
-        combined_source._lock(new_owner)
-        assert first._locked
+        first.rotate(Rotation.from_euler("x", 30, degrees=True))  # usable again
 
     def test_combined_preview_remaining(self, combined_source):
         """Check that a pruned combined source previews only the remaining particles."""
@@ -2913,14 +3439,42 @@ class TestSourceLocking:
             [single_particle_source(**{field: None}) for _ in range(2)]
         )
         assert getattr(missing, field) is None
-        partly = CombinedSource([single_particle_source(**{field: None}), array])
         with pytest.raises(ValueError, match="only some have"):
-            getattr(partly, field)
+            CombinedSource([single_particle_source(**{field: None}), array])
+
+    def test_combined_position_not_set(self, combined_source, single_particle_source):
+        """
+        Check the estimated position, velocities and h of a combined source.
+
+        They cannot be set, and a combined source cannot be created from coordinates.
+        """
+        before = str(combined_source)
+        with pytest.raises(AttributeError, match="set their positions instead"):
+            combined_source.position = combined_source.sources[0].position
+        with pytest.raises(AttributeError, match="set theirs instead"):
+            combined_source.h = 0.5
+        assert str(combined_source) == before
+        assert combined_source.h == combined_source.sources[0].h
+        assert U.isclose(
+            combined_source.vsys, combined_source.vhubble + combined_source.vpeculiar
+        )
+        assert combined_source.vpeculiar != 0 * U.km / U.s
+        with pytest.raises(ValueError, match="different values of h"):
+            CombinedSource(
+                [single_particle_source(h=0.7), single_particle_source(h=0.6)]
+            ).h
+        with pytest.raises(TypeError, match="use SPHSource.from_coordinates_in_frame"):
+            CombinedSource.from_coordinates_in_frame(
+                SkyCoord(np.zeros(1) * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                position=SkyCoord(0 * U.deg, 0 * U.deg, distance=3 * U.Mpc),
+                m_g=np.ones(1) * U.Msun,
+                fHI_g=1.0,
+            )
 
     def test_particle_field_on_class(self):
         """Check that the particle fields are descriptors on the class."""
-        assert SPHSource.m_g.name == "m_g"
-        assert SPHSource.m_g._private_name == "_m_g"
+        assert SPHSource.skycoords.name == "skycoords"
+        assert SPHSource.skycoords._private_name == "_skycoords"
 
     def test_combined_pixcoords_need_skycoords(self, combined_source, dc_zeros_basic):
         """Check that combined pixel coordinates need the sky coordinates first."""
@@ -2935,7 +3489,7 @@ class TestGasMasses:
         """Check that HI masses alone are deprecated, and taken as the gas masses."""
         mHI_g = np.linspace(1, 2, 100) * 1e4 * U.Msun
         with pytest.warns(
-            DeprecationWarning, match="'mHI_g' is deprecated. Use 'm_g' and 'fHI_g'"
+            FutureWarning, match="'mHI_g' is deprecated. Use 'm_g' and 'fHI_g'"
         ):
             source = SPHSource(
                 **particles_without(_MANY_PARTICLES, "m_g", "fHI_g"), mHI_g=mHI_g
@@ -2981,6 +3535,21 @@ class TestGasMasses:
                 m.insert_source_in_cube(progressbar=False)
                 cubes.append(m.datacube._array.copy())
         assert U.allclose(cubes[0], cubes[1], rtol=1e-12)
+        # also when set, and in each field's unit:
+        source.m_g = m_g.to(unit)
+        assert source.m_g.unit == U.Msun and U.allclose(source.m_g, m_g)
+        for field, value in (("T_g", 1e4 * U.K), ("hsm_g", 1e3 * U.pc)):
+            setattr(source, field, value)
+        assert source.hsm_g.unit == U.kpc and U.isclose(source.hsm_g, 1 * U.kpc)
+        before = str(source)
+        for field, value in (
+            ("m_g", m_g.value),
+            ("T_g", 1 * U.Msun),
+            ("hsm_g", 1 * U.K),
+        ):
+            with pytest.raises((TypeError, U.UnitsError)):  # no unit, or wrong unit
+                setattr(source, field, value)
+        assert str(source) == before  # rejected values are not recorded
 
     def test_scalar_gas_mass(self, particles_without):
         """Check that a single gas mass and HI fraction give per-particle HI masses."""
@@ -2992,6 +3561,20 @@ class TestGasMasses:
         assert source.mHI_g.shape == (100,)
         assert U.allclose(source.mHI_g, 0.5e4 * U.Msun)
         assert U.isclose(source.input_mass, 100 * 0.5e4 * U.Msun)
+        # set fields need a single value or one per particle, like when given:
+        for field, value in (
+            ("m_g", np.ones(99) * U.Msun),
+            ("fHI_g", np.ones(101)),
+            ("T_g", np.ones((100, 2)) * U.K),
+            ("hsm_g", np.ones(3) * U.kpc),
+        ):
+            with pytest.raises(ValueError, match=f"{field} must have one value per"):
+                setattr(source, field, value)
+        with pytest.raises(TypeError):
+            source.m_g = None  # not optional
+        source.T_g = None  # optional
+        with pytest.raises(ValueError, match="coordinates_g must have one value per"):
+            source.coordinates_g = source.coordinates_g[:50]
 
     @pytest.mark.parametrize(
         "masses, match",
@@ -3016,7 +3599,7 @@ class TestGasMasses:
     )
     def test_mHI_g_not_combined(self, masses, particles_without):
         """Check that the deprecated HI masses cannot be combined with m_g or fHI_g."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             with pytest.raises(
                 TypeError, match="cannot be combined with the deprecated"
             ):
@@ -3035,6 +3618,9 @@ class TestGasMasses:
                 m_g=np.ones(100) * U.Msun,
                 fHI_g=fHI_g,
             )
+        source = SPHSource(**_MANY_PARTICLES)
+        with pytest.warns(UserWarning, match="outside the range"):
+            source.fHI_g = fHI_g  # also when set
 
     def test_mHI_g_read_only(self):
         """Check that the HI masses cannot be set (set m_g and fHI_g instead)."""

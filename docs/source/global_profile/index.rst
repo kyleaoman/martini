@@ -129,9 +129,9 @@ axis in the figure.
         n_channels=128,
         channel_width=2.5 * U.km * U.s**-1,
         spectral_centre=source.vsys,
-        channels="velocity",
     )
     gp.plot_spectrum(
+        channels="velocity",
         show_vsys=True,
     )
 

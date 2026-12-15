@@ -7,7 +7,10 @@ uses, so that they cannot be changed while in use. Modules with per-particle pro
 restore them when released.
 """
 
+import contextlib
 import weakref
+from collections.abc import Generator
+from types import EllipsisType
 from typing import Generic, TypeVar, Union, cast
 import numpy as np
 import astropy.units as U
@@ -156,10 +159,12 @@ class _ParticleField(Generic[_FieldType]):
         -------
         object
             The field, a view of its remaining particles (or this descriptor if accessed
-            on the class).
+            on the class). If the object that locked the carrier was deleted without
+            releasing it, it is released first (restoring all particles).
         """
         if carrier is None:
             return cast(_FieldType, self)
+        carrier._release_if_stale()
         return cast(
             _FieldType, carrier._active_view(getattr(carrier, self._private_name))
         )
@@ -187,7 +192,8 @@ class _Lockable(object):
     methods that would change the object should call
     :meth:`~martini._locking._Lockable._check_unlocked` first. The object that locked
     it is referenced weakly: if it is deleted without releasing the lock, the lock is
-    released the next time the object is locked or changed.
+    released the next time the object is locked or changed. The object that locked it
+    can still change it, see :meth:`~martini._locking._Lockable._changes_by_owner`.
     """
 
     # what the class is called in messages:
@@ -214,9 +220,8 @@ class _Lockable(object):
         ):
             self._check_unlocked(action=f"set '{name}' of")
         if name in self._protected_attributes and isinstance(self, _Recorded):
-            # record a change made by the user (not internally), see martini._recording:
-            self._record_assignment(name, value)
-            with _suppress_recording():
+            # record a change made by the user (unless it fails):
+            with self._recording(self._assignment_record(name, value)):
                 super().__setattr__(name, value)
             return
         super().__setattr__(name, value)
@@ -226,38 +231,55 @@ class _Lockable(object):
         """
         Whether the object is locked (used by another object).
 
-        An object locked by another lockable object (e.g. a source combined in a
-        :class:`~martini.sources.combined_source.CombinedSource`) is locked only while
-        that object is locked.
-
         Returns
         -------
         bool
-            ``True`` if the object that locked this one still exists (and is locked
-            itself, if it is lockable).
+            ``True`` if the object that locked this one still exists.
         """
-        owner = None if self._owner is None else self._owner()
-        if owner is None:
-            return False
-        if isinstance(owner, _Lockable):
-            return owner._locked
-        return True
+        return self._owner is not None and self._owner() is not None
 
     def _release_if_stale(self) -> None:
-        """
-        Release the lock if the object that locked this one no longer uses it.
-
-        This happens if that object was deleted (or, if it is lockable, released) without
-        releasing this one.
-        """
+        """Release the lock if the object that locked this one was deleted."""
         if self._owner is None or self._locked:
             return
-        owner = self._owner()
         with _suppress_recording():
-            if isinstance(owner, _Lockable):
-                owner._release()  # also releases this object
-            else:
-                self._release()
+            self._release()
+
+    def _hint_for_locked(self) -> str:
+        """
+        Get the advice given in errors about the object being locked.
+
+        Returns
+        -------
+        str
+            The advice of the object that locked this one (its ``_locked_hint``
+            attribute), or the default advice (use a ``with`` block).
+        """
+        owner = None if self._owner is None else self._owner()
+        return getattr(owner, "_locked_hint", _LOCKED_HINT)
+
+    @contextlib.contextmanager
+    def _changes_by_owner(self, owner: object) -> Generator[None, None, None]:
+        """
+        Let the object that locked this one change it, within this block.
+
+        Parameters
+        ----------
+        owner : object
+            The object that locked this one.
+
+        Yields
+        ------
+        None
+            Nothing.
+        """
+        assert self._owner is not None and self._owner() is owner
+        owner_ref = self._owner
+        self._owner = None
+        try:
+            yield
+        finally:
+            self._owner = owner_ref
 
     def _check_unlocked(self, action: str) -> None:
         """
@@ -277,7 +299,7 @@ class _Lockable(object):
         if self._owner is not None:
             raise RuntimeError(
                 f"Cannot {action} a {self._lock_message_name} that is in use by a "
-                f"{type(self._owner()).__name__} object. {_LOCKED_HINT}"
+                f"{type(self._owner()).__name__} object. {self._hint_for_locked()}"
             )
 
     def _lock(self, owner: object) -> None:
@@ -301,7 +323,7 @@ class _Lockable(object):
                     return
                 raise RuntimeError(
                     f"This {self._lock_message_name} is already in use by a "
-                    f"{type(self._owner()).__name__} object. {_LOCKED_HINT}"
+                    f"{type(self._owner()).__name__} object. {self._hint_for_locked()}"
                 )
             self._acquire()
             self._owner = weakref.ref(owner)
@@ -334,6 +356,54 @@ class _Lockable(object):
     def _release(self) -> None:
         """Unlock the object."""
         self._owner = None
+
+
+def _particle_index(
+    mask: np.ndarray | list | tuple | slice | EllipsisType, n_particles: int
+) -> np.ndarray | slice | EllipsisType:
+    """
+    Check a selection of particles, and get it as an index for per-particle fields.
+
+    Parameters
+    ----------
+    mask : ~numpy.ndarray, list, tuple, slice or Ellipsis
+        Boolean mask with one element per particle, or integer indices or a slice of the
+        selected particles, used as a :mod:`numpy` index (e.g. integer indices may
+        reorder or repeat particles).
+
+    n_particles : int
+        The number of particles.
+
+    Returns
+    -------
+    ~numpy.ndarray or slice
+        The index.
+
+    Raises
+    ------
+    ValueError
+        If a boolean mask does not have one element per particle, if an index array
+        is not one-dimensional, or if a tuple does not contain a single index.
+    """
+    if mask is Ellipsis or isinstance(mask, slice):
+        return mask
+    if isinstance(mask, tuple):
+        # e.g. from np.nonzero or np.where (one index per axis, and there is one axis)
+        if len(mask) != 1:
+            raise ValueError(
+                "A tuple mask must contain a single index (e.g. from np.nonzero), "
+                f"got {len(mask)}."
+            )
+        (mask,) = mask
+        return _particle_index(mask, n_particles)
+    mask = np.asarray(mask)
+    if mask.size == 0:  # e.g. an empty list (of float type), selecting no particles
+        return np.zeros(0, dtype=np.intp)
+    if mask.ndim != 1:
+        raise ValueError("Mask must be one-dimensional.")
+    if mask.dtype == bool and mask.size != n_particles:
+        raise ValueError("Mask must have same length as particle arrays.")
+    return mask
 
 
 class _ParticleCarrier(_Lockable):
@@ -371,11 +441,15 @@ class _ParticleCarrier(_Lockable):
         """
         Number of remaining (not pruned) particles.
 
+        If the object that locked this one was deleted without releasing it, it is
+        released first (restoring all particles).
+
         Returns
         -------
         int
             The number of remaining particles.
         """
+        self._release_if_stale()
         return self._n_total if self._n_active is None else self._n_active
 
     def _active_view(self, value: _ParticleData) -> _ParticleData:
@@ -393,30 +467,34 @@ class _ParticleCarrier(_Lockable):
             The field itself if no particles are pruned, otherwise a view of the
             remaining particles, which are stored first in the arrays.
         """
+        self._release_if_stale()
         if self._n_active is None:
             return value
         return _select_particles(value, slice(0, self._n_active))
 
-    def _apply_particle_mask(self, mask: np.ndarray) -> None:
+    def _apply_particle_mask(
+        self, mask: np.ndarray | list | tuple | slice | EllipsisType
+    ) -> None:
         """
         Remove particles from all stored per-particle fields, according to a mask.
 
         Parameters
         ----------
-        mask : ~numpy.ndarray
-            Boolean mask over the particles. Particles corresponding to ``False`` values
-            are removed.
+        mask : ~numpy.ndarray or slice
+            Boolean mask over the particles (particles corresponding to ``False`` values
+            are removed), or integer indices or a slice of the particles to keep, used
+            as a :mod:`numpy` index (see :func:`_particle_index`).
 
         Raises
         ------
         ValueError
-            If the mask does not have one element per particle.
+            If a boolean mask does not have one element per particle.
         """
-        mask = np.asarray(mask, dtype=bool)
-        if mask.size != self._n_particles:
-            raise ValueError("Mask must have same length as particle arrays.")
+        index = _particle_index(mask, self._n_particles)
+        if isinstance(index, EllipsisType):
+            return
         for name in self._base_fields + self._derived_fields:
-            setattr(self, name, _select_particles(getattr(self, name), mask))
+            setattr(self, name, _select_particles(getattr(self, name), index))
 
     def _release(self) -> None:
         """Unlock, restore pruned particles and discard derived fields."""

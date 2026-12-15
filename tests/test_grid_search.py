@@ -2,6 +2,7 @@
 
 import pytest
 import numpy as np
+import martini._util
 from martini import _grid_search
 from martini._grid_search import (
     Octree,
@@ -89,6 +90,7 @@ def _unpack(
     """
     cell = np.repeat(gs.cell_indices, gs.strides[:, 1] - gs.strides[:, 0])
     order = np.lexsort((cell, gs.intersections))
+    assert gs.distances is not None
     return gs.intersections[order], cell[order], gs.distances[order]
 
 
@@ -204,12 +206,19 @@ class TestUniformGridSearch:
         )
         assert np.unique(gs.intersections).size == n
 
-    def test_empty_input_safe(self) -> None:
-        """Check that we get empty results for empty input."""
-        coords = np.empty((0, 2))
-        radii = np.empty((0,))
-        gs = find_grid_intersections((128, 128), coords, radii)
+    @pytest.mark.parametrize(
+        ("grid_shape", "n_coords"), (((128, 128), 0), ((0, 5), 1), ((5, 0), 1))
+    )
+    def test_empty_input_safe(self, grid_shape: tuple[int, int], n_coords: int) -> None:
+        """Check that we get empty results for no coordinates or an empty grid."""
+        coords = np.ones((n_coords, 2))
+        radii = np.full(n_coords, 2.0)
+        gs = find_grid_intersections(grid_shape, coords, radii)
+        assert np.array_equal(
+            count_grid_intersections(grid_shape, coords, radii), np.zeros(n_coords)
+        )
         assert gs.intersections.shape == (0,)
+        assert gs.distances is not None
         assert gs.distances.shape == (0, 2)
         assert gs.cell_indices.shape == (0,)
         assert gs.strides.shape == (0, 2)
@@ -263,6 +272,7 @@ class TestUniformGridSearch:
         grid_size = (37, 64)
         coords, radii = _random_input(grid_size, 50, 3.0)
         gs = find_grid_intersections(grid_size, coords, radii, dist_dtype=np.float32)
+        assert gs.distances is not None
         assert gs.distances.dtype == np.float32
 
     def test_input_validation(self) -> None:
@@ -280,15 +290,24 @@ class TestUniformGridSearch:
             count_grid_intersections((10, 10, 10), coords, radii)
         with pytest.raises(ValueError, match="radii must have"):
             count_grid_intersections((10, 10), coords, radii[:-1])
+        # (the compiled and uncompiled searches would treat these differently):
+        nan_coords, nan_radii = coords.copy(), radii.copy()
+        nan_coords[0, 1] = np.nan
+        nan_radii[0] = np.nan
+        for search in (find_grid_intersections, count_grid_intersections):
+            with pytest.raises(ValueError, match="coords must be finite"):
+                search((10, 10), nan_coords, radii)
+            with pytest.raises(ValueError, match="radii must not be NaN"):
+                search((10, 10), coords, nan_radii)
 
     def test_without_numba_threads(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Check that the search runs without numba thread control."""
         coords, radii = _random_input((37, 64), 50, 3.0)
         expected = find_grid_intersections((37, 64), coords, radii)
-        monkeypatch.setattr(_grid_search, "NUMBA_AVAILABLE", False)
+        monkeypatch.setattr(martini._util, "NUMBA_AVAILABLE", False)
         gs = find_grid_intersections((37, 64), coords, radii)
         for a, b in zip(gs, expected):
-            assert np.array_equal(a, b)
+            assert np.array_equal(a, b)  # type: ignore[arg-type]
 
 
 def _bisected_grid(
@@ -465,7 +484,9 @@ class TestOctreeSearch:
 
         monkeypatch.setattr(Octree, "_build_octree", staticmethod(no_build))
         tree = Octree._from_arrays(
-            built._octree, cell_centres.astype(np.float32), list(cell_sizes)
+            built._octree,
+            cell_centres.astype(np.float32),
+            list(cell_sizes),  # type: ignore[arg-type]  # (a list is converted)
         )
         assert tree._octree is built._octree
         for attr in ("cell_centres", "cell_sizes"):
@@ -524,6 +545,7 @@ class TestOctreeSearch:
         gs = Octree(cell_centres, np.ones(len(cell_centres))).find(coords, radii)
         for field in ("intersections", "cell_indices", "strides"):
             assert np.array_equal(getattr(gs, field), getattr(expected, field))
+        assert gs.distances is not None and expected.distances is not None
         assert np.allclose(gs.distances, expected.distances)
 
     def test_empty(self) -> None:
@@ -533,6 +555,7 @@ class TestOctreeSearch:
         for coords, radii in ((np.empty((0, 3)), np.empty(0)), far):
             gs = Octree(cell_centres, cell_sizes).find(coords, radii)
             assert gs.intersections.shape == (0,)
+            assert gs.distances is not None
             assert gs.distances.shape == (0, 3)
             assert gs.cell_indices.shape == (0,)
             assert gs.strides.shape == (0, 2)
@@ -598,6 +621,14 @@ class TestOctreeSearch:
         """
         cell_centres, cell_sizes = _bisected_grid(depth=4)
         tree = Octree._build_octree(cell_centres, cell_sizes)
+        # rounding errors in the cell sizes and centres give the same tree:
+        rng = np.random.default_rng(0)
+        rounded = Octree._build_octree(
+            cell_centres * (1 + rng.uniform(-1e-12, 1e-12, cell_centres.shape)),
+            cell_sizes * (1 + rng.uniform(-1e-12, 1e-12, cell_sizes.shape)),
+        )
+        assert np.array_equal(rounded.node_cell, tree.node_cell)
+        assert np.array_equal(rounded.first_child, tree.first_child)
         n_below = _grid_search._cells_below(tree.first_child, tree.node_cell)
         assert n_below[tree.root_nodes[tree.root_nodes >= 0]].sum() == cell_sizes.size
         work_units = Octree._work_units(tree, n_below, max_cells)
@@ -620,6 +651,7 @@ class TestOctreeSearch:
         cell_centres, cell_sizes = _small_tree_grid()
         coords, radii = _tree_input(cell_centres, 50, 3.0)
         gs = Octree(cell_centres, cell_sizes).find(coords, radii, dist_dtype=dist_dtype)
+        assert gs.distances is not None
         assert gs.distances.dtype == dist_dtype
 
     @pytest.mark.parametrize(
@@ -708,6 +740,14 @@ class TestOctreeSearch:
         bad_searches = (
             ((coords[:, :2], radii), "coords must"),
             ((coords, radii[:-1]), "radii must"),
+            (
+                (np.where(np.arange(3) == 0, np.inf, coords), radii),
+                "coords must be finite",
+            ),
+            (
+                (coords, np.where(np.arange(radii.size) == 0, np.nan, radii)),
+                "not be NaN",
+            ),
         )
         for args, message in bad_searches:
             with pytest.raises(ValueError, match=message):
@@ -722,7 +762,7 @@ class TestOctreeSearch:
         cell_centres, cell_sizes = _bisected_grid()
         coords, radii = _tree_input(cell_centres, 50, 3.0)
         expected = Octree(cell_centres, cell_sizes).find(coords, radii)
-        monkeypatch.setattr(_grid_search, "NUMBA_AVAILABLE", False)
+        monkeypatch.setattr(martini._util, "NUMBA_AVAILABLE", False)
         gs = Octree(cell_centres, cell_sizes).find(coords, radii)
         for a, b in zip(gs, expected):
-            assert np.array_equal(a, b)
+            assert np.array_equal(a, b)  # type: ignore[arg-type]

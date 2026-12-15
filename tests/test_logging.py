@@ -9,7 +9,7 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from scipy.spatial.transform import Rotation
 from martini import L_coords
-from martini.martini import Martini
+from martini.martini import GlobalProfile, Martini
 from martini.datacube import DataCube
 from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
@@ -21,7 +21,7 @@ from martini.sph_kernels import (
     _GaussianKernel,
 )
 from martini.spectral_models import DiracDeltaSpectrum, GaussianSpectrum
-from martini._logging import _ProgressLogger, _format_duration
+from martini._logging import _ProgressLogger
 from martini._writers import _add_log_history, _log_history_lines
 from martini._recording import (
     _Recorded,
@@ -30,23 +30,6 @@ from martini._recording import (
     _suppress_recording,
     _recording_is_suppressed,
 )
-
-
-class TestFormatDuration:
-    """Test formatting of durations."""
-
-    @pytest.mark.parametrize(
-        "seconds, expected",
-        (
-            (0.12345, "00:00:00.1235"),
-            (3723.5, "01:02:03.5000"),
-            (90061.0, "25:01:01.0000"),
-            (360123.5, "100:02:03.5000"),  # wider than 2 digits for hours
-        ),
-    )
-    def test_format(self, seconds, expected):
-        """Check the HH:MM:SS.ffff format, including more than 24 hours."""
-        assert _format_duration(seconds) == expected
 
 
 class TestProgressLogger:
@@ -74,11 +57,12 @@ class TestProgressLogger:
         assert re.match(log_timestamp + "  inside", lines[1])
         assert re.match(log_timestamp + "  Inner...", lines[2])
         assert re.match(
-            log_timestamp + r"  Inner finished, took \d\d:\d\d:\d\d\.\d{4} on 2 cores$",
+            log_timestamp
+            + r"  Inner finished, took \d+:\d\d:\d\d(\.\d{6})? on 2 cores$",
             lines[3],
         )
         assert re.match(
-            log_timestamp + r"Outer done, took \d\d:\d\d:\d\d\.\d{4}$", lines[4]
+            log_timestamp + r"Outer done, took \d+:\d\d:\d\d(\.\d{6})?$", lines[4]
         )
         assert len(lines) == 5
 
@@ -411,7 +395,24 @@ class TestRecording:
             toy.change(None)
         assert not _recording_is_suppressed()
         toy.change(1)
-        assert str(toy).count(".change(") == 2
+        assert str(toy).count(".change(") == 1  # the failed call is not recorded
+
+    def test_failed_not_recorded(self, many_particle_source, m_init):
+        """Check that calls and assignments that fail are not recorded."""
+        source = many_particle_source()
+        before = str(source)
+        with pytest.raises(AttributeError):
+            source.mHI_g = source.mHI_g  # read-only
+        with pytest.raises(ValueError):
+            source.rotate(rotation=Rotation.identity(), L_coords=L_coords())
+        assert str(source) == before
+        # changes to components in use by a Martini object fail:
+        before = str(m_init.source)
+        with pytest.raises(RuntimeError, match="in use"):
+            m_init.source.translate(np.ones(3) * U.kpc)
+        with pytest.raises(RuntimeError, match="in use"):
+            m_init.source.T_g = m_init.source.T_g
+        assert str(m_init.source) == before
 
     def test_on_record(self, recorded_toy):
         """Check that new records are passed to the hook."""
@@ -431,7 +432,7 @@ class TestModuleRecords:
 
     def test_source(self, many_particle_source, particles_without):
         """Check the record of a source, including deprecated arguments."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             source = SPHSource(
                 **particles_without(many_particle_source.keywords, "position"),
                 ra=1 * U.deg,
@@ -446,7 +447,7 @@ class TestModuleRecords:
 
     def test_source_mHI_g(self, many_particle_source, particles_without):
         """Check that a source made with deprecated HI masses records gas masses."""
-        with pytest.warns(DeprecationWarning):
+        with pytest.warns(FutureWarning):
             source = SPHSource(
                 **particles_without(many_particle_source.keywords, "m_g", "fHI_g"),
                 mHI_g=np.ones(100) * 1e4 * U.Msun,
@@ -654,11 +655,38 @@ class TestMartiniMessages:
         """Check that a quiet run prints nothing but still records its log."""
         m_init.quiet = True
         m_init.insert_source_in_cube(progressbar=False)
+        m_init.add_noise()
+        m_init.convolve_beam()
         assert capsys.readouterr().out == ""
-        assert any(
-            record[11:].startswith("Source inserted in data cube, took ")
-            for record in m_init._logger.records
+        messages = [record[11:] for record in m_init._logger.records]
+        for start in (
+            "Source inserted in data cube, took ",
+            # the summaries are recorded too:
+            "  Flux density in cube: ",
+            "  Noise cube RMS: ",
+            "  Data cube RMS after beam convolution: ",
+        ):
+            assert any(message.startswith(start) for message in messages), start
+
+    def test_quiet_argument(self, single_particle_source, capsys):
+        """
+        Check that the quiet argument of insertion also silences pruning.
+
+        Pruning happens with the first insertion. Its messages are still recorded.
+        """
+        source = single_particle_source()
+        gp = GlobalProfile(
+            source=source,
+            spectral_model=GaussianSpectrum(),
+            n_channels=16,
+            channel_width=4 * U.km / U.s,
+            spectral_centre=source.vsys,
+            quiet=False,
         )
+        capsys.readouterr()  # (the opening messages)
+        gp.insert_source_in_spectrum(quiet=True)
+        assert capsys.readouterr().out == ""
+        assert any("Pruning particles" in record for record in gp._logger.records)
 
     def test_global_profile_messages(self, gp, mass_percentages):
         """Check that GlobalProfile names the spectrum in its messages."""
@@ -793,6 +821,17 @@ class TestMartiniLogging:
         assert m._logger.operations[0] == "Martini("
         assert "    quiet=True," in m._logger.operations
 
+    def test_failed_not_recorded(self, m_init, tmp_path):
+        """Check that a failed call is withdrawn from the record and the log."""
+        operations = list(m_init._logger.operations)
+        record = str(m_init)
+        with pytest.raises(OSError):
+            m_init.write_fits(tmp_path / "missing_directory" / "cube.fits")
+        assert m_init._logger.operations == operations
+        assert str(m_init) == record
+        m_init.write_fits(tmp_path / "cube.fits")
+        assert m_init._logger.operations.count(".write_fits(") == 1
+
     def test_released_not_recorded(self, single_particle_source, default_datacube):
         """Check that a call on a released Martini fails without being recorded."""
         noise = GaussianNoise(seed=3)
@@ -847,7 +886,7 @@ class TestMartiniLogging:
         with f:
             log = f["0/MartiniLog"].asstr()[()]
             attrs = f["0"].attrs
-            lines = [attrs[key].decode() for key in attrs if key.startswith("MARTINI")]
+            lines = [attrs[key].decode() for key in attrs if key.startswith("MLOG")]
         # the log up to writing (only the end message of writing follows):
         assert m_init._logger.full_log().startswith(log)
         assert "\N{COCKTAIL GLASS}" in log

@@ -10,7 +10,7 @@ from martini._locking import _Lockable
 from martini._recording import _Recorded, _recorded_init, _recorded_call
 
 
-class _BaseNoise(_Recorded, _Lockable):
+class _BaseNoise(_Recorded, _Lockable, metaclass=ABCMeta):
     """
     Abstract base class to inherit for classes implementing a noise model.
 
@@ -33,29 +33,54 @@ class _BaseNoise(_Recorded, _Lockable):
     used by another such object at the same time, and its parameters (including the
     random number generator) cannot be changed. When it is released, its random number
     generator is reset (see :meth:`~martini.noise._BaseNoise.reset_rng`), so that it
-    produces the same noise if it is used again.
+    produces the same noise if it is used again (if it has a ``seed``).
 
     Parameters
     ----------
     seed : int, optional
-        The integer to seed the random number generator.
+        The integer to seed the random number generator (default ``0``). If ``None``,
+        the generator is seeded from fresh entropy each time it is reset.
 
     See Also
     --------
     martini.noise.GaussianNoise
     """
 
-    __metaclass__ = ABCMeta
     _lock_message_name = "noise model"
     _protected_attributes = frozenset(("seed", "rng", "target_rms"))
-    seed: int
+    _seed: int | None
     rng: Generator
 
     @_recorded_init
-    def __init__(self, seed: int = 0) -> None:
-        self.seed = seed
+    def __init__(self, seed: int | None = 0) -> None:
         self.rng = np.random.default_rng(seed=seed)
+        self.seed = seed
         return
+
+    @property
+    def seed(self) -> int | None:
+        """
+        The seed of the random number generator.
+
+        Returns
+        -------
+        int or None
+            The seed.
+        """
+        return self._seed
+
+    @seed.setter
+    def seed(self, value: int | None) -> None:
+        """
+        Set the seed, and reset the random number generator to the state it gives.
+
+        Parameters
+        ----------
+        value : int or None
+            The seed.
+        """
+        self._seed = value
+        self._reset_rng()
 
     @abstractmethod
     def generate(self, datacube: DataCube, beam: _BaseBeam) -> U.Quantity:
@@ -94,8 +119,9 @@ class _BaseNoise(_Recorded, _Lockable):
         """
         Reset the random number generator to its initial state, given by the seed.
 
-        The generator is reset in place (it is the same object afterwards). Not allowed
-        while the noise model is locked (used by a :mod:`martini` object).
+        The generator is reset in place (it is the same object afterwards). Without a seed
+        (``seed=None``) it is reset from fresh entropy, so it gives different noise. Not
+        allowed while the noise model is locked (used by a :mod:`martini` object).
         """
         self._check_unlocked(action="reset the random number generator of")
         self._reset_rng()
@@ -128,7 +154,8 @@ class GaussianNoise(_BaseNoise):
         beam.
 
     seed : int, optional
-        Seed for random number generator.
+        Seed for random number generator (default ``0``). If ``None``, the generator is
+        seeded from fresh entropy each time it is reset.
     """
 
     target_rms: U.Quantity[U.Jy * U.beam**-1]
@@ -138,7 +165,7 @@ class GaussianNoise(_BaseNoise):
     def __init__(
         self,
         rms: U.Quantity[U.Jy * U.beam**-1] = 1.0 * U.Jy * U.beam**-1,
-        seed: int = 0,
+        seed: int | None = 0,
     ) -> None:
         self.target_rms = rms
 

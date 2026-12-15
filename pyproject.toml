@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "astromartini"
-version = "3.0.1"
+version = "4.0.0"
 authors = [
     { name="Kyle Oman", email="kyle.a.oman@durham.ac.uk" },
     { name="Mathieu Perron-Cormier" },
@@ -12,9 +12,15 @@ authors = [
 description="Synthetic datacube creation from simulations."
 readme = "README.rst"
 requires-python = ">=3.11"
+license = "GPL-3.0-only"
+license-files = ["LICENSE.md"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Operating System :: OS Independent",
 ]
 dependencies = [
@@ -30,7 +36,7 @@ dependencies = [
 "Documentation" = "https://martini.readthedocs.io/en/latest"
 
 [project.optional-dependencies]
-parallel = ["numba"]
+parallel = ["numba>=0.60"]
 hdf5_output = ["h5py"]
 plotting = ["matplotlib"]
 optional = ["astromartini[parallel,hdf5_output,plotting]"]
@@ -38,6 +44,7 @@ colibresource = [
     "swiftgalaxy",
 ]
 eaglesource = [
+    "h5py",
     "hdecompose",
     "pyread_eagle",
     "eagleSqlTools",
@@ -52,7 +59,7 @@ simbasource = ["h5py"]
 swiftgalaxysource = [
     "swiftgalaxy",
 ]
-tngsource = ["hdecompose", "h5py", "requests", "six"]
+tngsource = ["hdecompose", "h5py", "requests", "illustris-python>=1.1.1"]
 extra_sources = ["astromartini[eaglesource,tngsource,magneticumsource,simbasource,swiftgalaxysource,colibresource,firesource]"]
 docs = [
     "sphinx",
@@ -76,7 +83,7 @@ dev = [
     "astromartini[all,testing,docs]",
 ]
 [tool.ruff]
-exclude = ["docs/source/conf.py", "martini/sources/_illustris_tools.py"]
+exclude = ["docs/source/conf.py"]
 line-length = 88
 indent-width = 4
 target-version = "py311"
@@ -138,20 +145,34 @@ checks = [
        "SS06",
 ]
 # Don't document class __init__ methods, put the docstring on the class object.
-exclude = ['\.__init__$', '\.test_', '_illustris_tools']
+exclude = ['\.__init__$', '\.test_']
 
 [tool.mypy]
 ignore_missing_imports = true
 # disallow_untyped_defs = true
 modules = [
     "martini",
+    "martini.__version__",
+    "martini.L_coords",
+    "martini._demo",
+    "martini._grid_search",
+    "martini._locking",
+    "martini._logging",
+    "martini._recording",
+    "martini._unit_conversion",
+    "martini._util",
+    "martini._writers",
     "martini.beams",
     "martini.datacube",
     "martini.martini",
     "martini.noise",
     "martini.spectral_models",
     "martini.sph_kernels",
+    "martini.sources",
+    "martini.sources._L_align",
+    "martini.sources._extra_cartesian_transforms",
     "martini.sources.colibre_source",
+    "martini.sources.combined_source",
     "martini.sources.eagle_source",
     "martini.sources.fire_source",
     "martini.sources.magneticum_source",
@@ -160,9 +181,6 @@ modules = [
     "martini.sources.sph_source",
     "martini.sources.swiftgalaxy_source",
     "martini.sources.tng_source",
-    "martini.sources._extra_cartesian_transforms",
-    "martini.sources._L_align",
-    "martini._demo",
     "tests",
     "tests.conftest",
     "tests.test_beams",
@@ -170,10 +188,14 @@ modules = [
     "tests.test_demo",
     "tests.test_examples",
     "tests.test_fits_compliant",
+    "tests.test_grid_search",
+    "tests.test_logging",
     "tests.test_martini",
     "tests.test_noise",
     "tests.test_sources",
     "tests.test_spectral_models",
     "tests.test_sph_kernels",
+    "tests.test_util",
     "tests.test_version",
+    "tests.test_writers",
 ]

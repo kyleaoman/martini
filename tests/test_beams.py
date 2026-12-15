@@ -135,6 +135,53 @@ class TestGaussianBeam:
         elif bpa == 135 * U.deg:
             assert north_west > 2 * north_east
 
+    @pytest.mark.parametrize("bpa", (0 * U.deg, 30 * U.deg, 120 * U.deg))
+    @pytest.mark.parametrize(
+        ("rotation", "mirrored"),
+        ((0 * U.deg, False), (25 * U.deg, False), (25 * U.deg, True)),
+        ids=("aligned", "rotated", "rotated-mirrored"),
+    )
+    def test_Gaussian_beam_position_angle_rotated_pixels(self, bpa, rotation, mirrored):
+        """
+        Check the beam position angle (East of North) on the sky for rotated pixels.
+
+        A data cube from a WCS can have its pixels rotated (or mirrored) on the sky. The
+        orientation of the beam image is measured on the sky through the WCS of the
+        data cube.
+        """
+        native = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            n_channels=2,
+            px_size=1 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+        )
+        input_wcs = native.wcs.deepcopy()
+        angle = rotation.to_value(U.rad)
+        pc = np.eye(3)
+        pc[:2, :2] = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+        if mirrored:
+            input_wcs.wcs.cdelt = input_wcs.wcs.cdelt * np.array([-1, 1, 1])
+        input_wcs.wcs.pc = pc
+        d = DataCube.from_wcs(input_wcs)
+        b = GaussianBeam(bmaj=8 * U.arcsec, bmin=3 * U.arcsec, bpa=bpa, truncate=4)
+        b.init_kernel(d)
+        # offsets (East, North) on the sky of the kernel pixels, through the WCS:
+        nx, ny = b.kernel.shape
+        px, py = np.meshgrid(
+            np.arange(nx) - nx // 2, np.arange(ny) - ny // 2, indexing="ij"
+        )
+        scales = np.diag(d.wcs.wcs.cdelt[:2]) @ d.wcs.wcs.get_pc()[:2, :2]
+        east = scales[0, 0] * px + scales[0, 1] * py
+        north = scales[1, 0] * px + scales[1, 1] * py
+        w = np.clip(b.kernel.value, 0, None)  # (spline integrals can be tiny < 0)
+        cov = np.cov(np.stack((east.ravel(), north.ravel())), aweights=w.ravel())
+        eigenvalues, eigenvectors = np.linalg.eigh(cov)
+        major_east, major_north = eigenvectors[:, np.argmax(eigenvalues)]
+        measured = np.rad2deg(np.arctan2(major_east, major_north)) % 180
+        difference = (measured - bpa.to_value(U.deg) + 90) % 180 - 90
+        assert np.abs(difference) < 0.5
+
     def test_Gaussian_beam_integral(self):
         """Check that the beam integrates to 1.0."""
         px_size = 1 * U.arcsec
@@ -189,6 +236,18 @@ class TestBaseBeam:
         peak = np.unravel_index(np.argmax(b.kernel), b.kernel.shape)
         assert peak == (mid_x - 6, mid_y + 3)
 
+    def test_abstract_methods(self):
+        """Check that beams must implement the abstract methods of the base class."""
+
+        class IncompleteBeam(_BaseBeam):
+            """A beam without a kernel size."""
+
+            f_kernel = OffsetBeam.f_kernel
+            init_beam_header = OffsetBeam.init_beam_header
+
+        with pytest.raises(TypeError, match="abstract method"):
+            IncompleteBeam(bmaj=3 * U.arcsec)
+
     def test_non_square_kernel(self):
         """Check that x and y kernel sizes and padding are handled independently."""
 
@@ -213,12 +272,15 @@ class TestBaseBeam:
     def test_deferred_beam_header(self):
         """Check that the beam header is initialized with the kernel if not set."""
 
-        class DeferredGaussianBeam(GaussianBeam):
-            """A beam with header initialized only when the kernel is initialized."""
+        class DeferredGaussianBeam(_BaseBeam):
+            """A (Gaussian) beam with header initialized with the kernel."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
 
             def __init__(self) -> None:
-                super().__init__()
-                self.bmaj = self.bmin = self.bpa = None
+                super().__init__(bmaj=None, bpa=None)
 
             def init_beam_header(self) -> None:
                 self._bmaj = self._bmin = 15 * U.arcsec
@@ -237,6 +299,61 @@ class TestBaseBeam:
         reference.init_kernel(d)
         assert b.bmaj == reference.bmaj
         assert U.allclose(b.kernel, reference.kernel)
+        assert U.isclose(b.area, reference.area)
+
+    def test_deferred_beam_header_not_set(self):
+        """Check the error if a beam without header does not set it either."""
+
+        class UnsetGaussianBeam(_BaseBeam):
+            """A (Gaussian) beam with header to be set later, but never set."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
+
+            def __init__(self) -> None:
+                super().__init__(bmaj=None, bpa=None)
+
+        d = DataCube(
+            n_px_ra=1,
+            n_px_dec=1,
+            n_channels=1,
+            px_size=5 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+        )
+        with pytest.raises(ValueError, match="has no bmaj, bmin or bpa"):
+            UnsetGaussianBeam().init_kernel(d)
+
+    def test_init_beam_header_optional(self):
+        """Check that a beam need not define ``init_beam_header``."""
+
+        class MinimalBeam(_BaseBeam):
+            """A beam defining only the required methods (a Gaussian beam)."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
+
+        d = DataCube(
+            n_px_ra=1,
+            n_px_dec=1,
+            n_channels=1,
+            px_size=5 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+        )
+        b = MinimalBeam(bmaj=15 * U.arcsec)
+        b.init_kernel(d)
+        reference = GaussianBeam(bmaj=15 * U.arcsec)
+        reference.init_kernel(d)
+        assert U.allclose(b.kernel, reference.kernel)
+
+    def test_area_follows_axes(self):
+        """Check that the beam area follows changes of the major and minor axes."""
+        beam = GaussianBeam(bmaj=20 * U.arcsec, bmin=10 * U.arcsec)
+        assert U.isclose(beam.area, np.pi * 20 * 10 * U.arcsec**2 / 4 / np.log(2))
+        beam.bmaj = 40 * U.arcsec
+        beam.bmin = 30 * U.arcsec
+        assert U.isclose(beam.area, np.pi * 40 * 30 * U.arcsec**2 / 4 / np.log(2))
 
 
 class _Owner:
@@ -252,7 +369,6 @@ class TestBeamLocking:
             ("bmaj", 10 * U.arcsec),
             ("bmin", 10 * U.arcsec),
             ("bpa", 10 * U.deg),
-            ("area", 10 * U.arcsec**2),
             ("truncate", 2.0),
         ),
     )
@@ -267,7 +383,7 @@ class TestBeamLocking:
         setattr(beam, name, value)  # allowed once released
         assert getattr(beam, name) == value
 
-    @pytest.mark.parametrize("name", ("kernel", "px_size", "vel", "ra", "dec"))
+    @pytest.mark.parametrize("name", ("kernel", "px_size", "vel", "ra", "dec", "area"))
     def test_derived_read_only(self, name):
         """Check that the values derived for a data cube cannot be set."""
         with pytest.raises(AttributeError):
@@ -301,12 +417,15 @@ class TestBeamLocking:
         parameters like ``bmaj``, ``bmin``, ``bpa`` when it initializes its kernel.
         """
 
-        class DeferredBeam(GaussianBeam):
-            """A beam that sets its parameters when initialized for a data cube."""
+        class DeferredBeam(_BaseBeam):
+            """A (Gaussian) beam that sets its parameters for a data cube."""
+
+            truncate = 4.0
+            f_kernel = GaussianBeam.f_kernel
+            kernel_size_px = GaussianBeam.kernel_size_px
 
             def __init__(self) -> None:
-                super().__init__()
-                self.bmaj = self.bmin = self.bpa = None
+                super().__init__(bmaj=None, bpa=None)
 
             def init_beam_header(self) -> None:
                 self._bmaj = self._bmin = 15 * U.arcsec

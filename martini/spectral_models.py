@@ -12,6 +12,7 @@ from martini.sources import SPHSource
 from martini._unit_conversion import MHI_to_Jy_inplace
 from martini._util import NUMBA_AVAILABLE, numba_threads
 from martini._recording import _Recorded, _recorded_init
+from martini._locking import _Lockable
 
 if NUMBA_AVAILABLE:
     import math
@@ -196,7 +197,7 @@ def _flat_rows_and_channels(
     return rows, channels
 
 
-class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
+class _BaseSpectrum(_Recorded, _Lockable, metaclass=ABCMeta):
     """
     Abstract base class for implementions of spectral models to inherit from.
 
@@ -204,7 +205,7 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
     two methods: :meth:`~martini.spectral_models._BaseSpectrum.half_width` and
     :meth:`~martini.spectral_models._BaseSpectrum.spectral_function`.
 
-    :meth:`~martini.spectral_models._Base_spectrum.half_width` should define a
+    :meth:`~martini.spectral_models._BaseSpectrum.half_width` should define a
     characteristic width for the model, measured from the peak to the characteristic
     location. Note that particles whose spectra within +/- 4 half-widths of the peak do
     not intersect the data cube bandpass will be discarded to speed computation (or, if
@@ -234,6 +235,12 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
     attributes of the source that it reads, so that they can be made available where
     there is no source of particles (e.g. interpolated onto cells).
 
+    A spectral model used by a :mod:`martini` object (for example
+    :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
+    used by another such object at the same time, and its parameters cannot be changed
+    (derived classes list theirs in ``_protected_attributes``). Changes made while it is
+    not locked are recorded.
+
     Parameters
     ----------
     spec_dtype : type, optional
@@ -248,6 +255,8 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
 
     spec_dtype: type
     _numba_enabled: bool = NUMBA_AVAILABLE  # enables switching off in tests
+    _lock_message_name = "spectral model"
+    _protected_attributes = frozenset(("spec_dtype",))
 
     @_recorded_init
     def __init__(self, spec_dtype: type = np.float64) -> None:
@@ -344,9 +353,70 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             count.astype(np.int64),
         )
 
+    def _spec_dtype_edges(
+        self, channel_edges: U.Quantity[U.km / U.s]
+    ) -> U.Quantity[U.km / U.s]:
+        """
+        Get channel edges as used to evaluate spectra: in km/s, with type ``spec_dtype``.
+
+        Parameters
+        ----------
+        channel_edges : ~astropy.units.Quantity
+            Edges of the channels, with dimensions of velocity.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            The edges, in km/s, with type ``spec_dtype`` (a plain
+            :class:`~astropy.units.Quantity`).
+        """
+        return U.Quantity(
+            channel_edges.to_value(U.km / U.s), U.km / U.s, dtype=self.spec_dtype
+        )
+
+    def _source_interval(
+        self,
+        source: SPHSource,
+        datacube: DataCube,
+        extra_data: dict[str, U.Quantity] | None = None,
+    ) -> tuple[U.Quantity[U.km / U.s], tuple[U.Quantity, U.Quantity] | None]:
+        """
+        Get the velocities and the declared interval of each particle of a source.
+
+        Parameters
+        ----------
+        source : ~martini.sources.sph_source.SPHSource
+            Source object containing arrays of particle properties.
+
+        datacube : ~martini.datacube.DataCube
+            :class:`~martini.datacube.DataCube` object.
+
+        extra_data : dict, optional
+            The extra data of the spectral function for all particles, if already known
+            (see
+            :meth:`~martini.spectral_models._BaseSpectrum.get_spectral_function_extra_data`).
+
+        Returns
+        -------
+        tuple
+            The particle velocities along the line of sight (shape ``(N, 1)``, with type
+            ``spec_dtype``) and the interval (see
+            :meth:`~martini.spectral_models._BaseSpectrum.evaluation_interval`).
+        """
+        assert source.specsys_velocities is not None, (
+            "Initialize source.pixcoords before evaluating spectra."
+        )
+        vmids = source.specsys_velocities[:, np.newaxis].astype(self.spec_dtype)
+        if extra_data is None:
+            extra_data = self.get_spectral_function_extra_data(source, datacube)
+        return vmids, self.evaluation_interval(vmids, extra_data)
+
     def _source_channel_intervals(
-        self, source: SPHSource, datacube: DataCube
-    ) -> tuple[np.ndarray, np.ndarray] | None:
+        self,
+        source: SPHSource,
+        datacube: DataCube,
+        extra_data: dict[str, U.Quantity] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """
         Find the channel interval of each particle of a source.
 
@@ -358,24 +428,21 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
         datacube : ~martini.datacube.DataCube
             :class:`~martini.datacube.DataCube` object defining the spectral channels.
 
+        extra_data : dict, optional
+            The extra data of the spectral function for all particles, if already known.
+
         Returns
         -------
-        tuple or None
+        tuple
             The first channel and the length of the channel interval of each particle
-            (see :meth:`~martini.spectral_models._BaseSpectrum._channel_intervals`), or
-            ``None`` if the spectral model declares no interval (all channels).
+            (see :meth:`~martini.spectral_models._BaseSpectrum._channel_intervals`), all
+            channels if the spectral model declares no interval.
         """
-        assert source.specsys_velocities is not None, (
-            "Initialize source.pixcoords before evaluating spectra."
-        )
-        vmids = source.specsys_velocities[:, np.newaxis].astype(self.spec_dtype)
-        interval = self.evaluation_interval(
-            vmids, self.get_spectral_function_extra_data(source, datacube)
-        )
-        if interval is None:
-            return None
+        vmids, interval = self._source_interval(source, datacube, extra_data)
         return self._channel_intervals(
-            interval, datacube.velocity_channel_edges, vmids.shape[0]
+            interval,
+            self._spec_dtype_edges(datacube.velocity_channel_edges),
+            vmids.shape[0],
         )
 
     def _source_interval_extent(
@@ -402,13 +469,7 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             The extent of the interval of each particle, with dimensions of velocity, or
             ``None`` if the spectral model declares no interval.
         """
-        assert source.specsys_velocities is not None, (
-            "Initialize source.pixcoords before evaluating spectra."
-        )
-        vmids = source.specsys_velocities[:, np.newaxis].astype(self.spec_dtype)
-        interval = self.evaluation_interval(
-            vmids, self.get_spectral_function_extra_data(source, datacube)
-        )
+        vmids, interval = self._source_interval(source, datacube)
         if interval is None:
             return None
         lower, upper = interval
@@ -453,16 +514,17 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             The spectra (dimensionless) over the channel interval of each row.
         """
         n_rows = vmids.shape[0]
+        edges = self._spec_dtype_edges(channel_edges)
         if channel_intervals is None:
             channel_intervals = self._channel_intervals(
-                self.evaluation_interval(vmids, extra_data), channel_edges, n_rows
+                self.evaluation_interval(vmids, extra_data), edges, n_rows
             )
         first, count = channel_intervals
         offset = np.zeros(n_rows + 1, dtype=np.int64)
         np.cumsum(count, out=offset[1:])
         values = self._eval_interval_spectra(
-            channel_edges[1:].astype(self.spec_dtype),
-            channel_edges[:-1].astype(self.spec_dtype),
+            np.minimum(edges[1:], edges[:-1]),
+            np.maximum(edges[1:], edges[:-1]),
             vmids,
             extra_data,
             first,
@@ -541,7 +603,7 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             ~astropy.units.Quantity
                 The value for each element, or the scalar.
             """
-            if n_rows > 1 and np.size(value) == n_rows:
+            if np.ndim(value) > 0 and np.size(value) == n_rows:
                 return value.reshape(-1)[rows]
             return value
 
@@ -561,6 +623,7 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
         ncpu: int = 1,
         mask: slice = slice(None),
         channel_intervals: tuple[np.ndarray, np.ndarray] | None = None,
+        extra_data: dict[str, U.Quantity] | None = None,
     ) -> _FlatSpectra:
         """
         Evaluate the spectra of each particle, optionally a masked subset.
@@ -599,6 +662,11 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
             particle, if already known (see
             :meth:`~martini.spectral_models._BaseSpectrum._channel_intervals`).
 
+        extra_data : dict, optional
+            The extra data of the spectral function for all particles (not only the
+            selected ones), if already known (see
+            :meth:`~martini.spectral_models._BaseSpectrum.get_spectral_function_extra_data`).
+
         Returns
         -------
         _FlatSpectra
@@ -612,7 +680,14 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
         )
         vmids = source.specsys_velocities[mask]
         A = source.mHI_g[mask] * np.power(source.skycoords.distance[mask].to(U.Mpc), -2)
-        extra_data = self.get_spectral_function_extra_data(source, datacube, mask=mask)
+        if extra_data is None:
+            extra_data = self.get_spectral_function_extra_data(
+                source, datacube, mask=mask
+            )
+        else:
+            extra_data = {
+                k: v if v.isscalar else v[mask] for k, v in extra_data.items()
+            }
         spectra = self._eval_flat_spectra(
             channel_edges,
             vmids[:, np.newaxis].astype(self.spec_dtype),
@@ -762,54 +837,6 @@ class _BaseSpectrum(_Recorded, metaclass=ABCMeta):
 if NUMBA_AVAILABLE:
 
     @njit(parallel=True, cache=True)
-    def _gaussian_numba_kernel(
-        a: np.ndarray,
-        b: np.ndarray,
-        vmids: np.ndarray,
-        sigma: np.ndarray,
-        spec_dtype: Type[np.number],
-    ) -> np.ndarray:
-        """
-        Fast evaluation for the Gaussian spectral function.
-
-        Parameters
-        ----------
-        a : np.ndarray
-            Lower boundaries of the spectral channels, shape (1, N).
-
-        b : np.ndarray
-            Upper boundaries of the spectral channels, shape (1, N).
-
-        vmids : np.ndarray
-            Spectral centres of particles, shape (M, 1).
-
-        spec_dtype : Type[np.number]
-            The data type for output.
-
-        Returns
-        -------
-        np.ndarray
-            Evaluated spectra, shape (M, N).
-        """
-        M = vmids.shape[0]
-        N = a.shape[1]
-        spectrum = np.zeros((M, N), dtype=spec_dtype)
-        sqrt_2 = math.sqrt(2.0)
-        # one sigma per particle unless a single value is given (also if there are no
-        # particles, then there is no single value to read):
-        is_row_varying = sigma.ndim == 2 and sigma.shape[0] != 1
-        s_global = 0.0 if is_row_varying else float(sigma.flat[0])
-        for i in prange(M):
-            v = vmids[i, 0]
-            s_val = sigma[i, 0] if is_row_varying else s_global
-            denom = sqrt_2 * s_val
-            for j in range(N):
-                val_b = (b[0, j] - v) / denom
-                val_a = (a[0, j] - v) / denom
-                spectrum[i, j] = (math.erf(val_b) - math.erf(val_a)) * 0.5
-        return spectrum
-
-    @njit(parallel=True, cache=True)
     def _gaussian_interval_numba_kernel(
         lower: np.ndarray,
         upper: np.ndarray,
@@ -822,9 +849,6 @@ if NUMBA_AVAILABLE:
     ) -> np.ndarray:
         """
         Fast evaluation for the Gaussian spectral function over channel intervals.
-
-        Evaluates the same expression as :func:`_gaussian_numba_kernel`, only in the
-        channel interval of each particle.
 
         Parameters
         ----------
@@ -870,6 +894,12 @@ if NUMBA_AVAILABLE:
             row = spectra[offset[i] : offset[i] + n]
             row_lower = lower[first[i] : first[i] + n]
             row_upper = upper[first[i] : first[i] + n]
+            if s_val == 0.0:
+                # zero width: the line is in the channel that has it as its upper edge
+                # (lower < v <= upper), as for DiracDeltaSpectrum
+                for k in range(n):
+                    row[k] = 1.0 if row_lower[k] < v <= row_upper[k] else 0.0
+                continue
             for k in range(n):
                 val_b = (row_upper[k] - v) / denom
                 val_a = (row_lower[k] - v) / denom
@@ -882,7 +912,7 @@ class GaussianSpectrum(_BaseSpectrum):
     Class implementing a Gaussian model for the spectrum of the HI line.
 
     The line is modelled as a Gaussian of either fixed width, or of width
-    scaling with the particle temperature as :math:`\\sqrt{k_B T / m_p}`, centered
+    scaling with the particle temperature as :math:`\sqrt{k_B T / m_p}`, centered
     at the particle velocity.
 
     Parameters
@@ -891,7 +921,7 @@ class GaussianSpectrum(_BaseSpectrum):
         :class:`~astropy.units.Quantity`, with dimensions of velocity, or string
         ``"thermal"``.
         Width of the Gaussian modelling the line (constant for all particles),
-        or specify ``"thermal"`` for width equal to :math:`\\sqrt{k_B T / m_p}` where
+        or specify ``"thermal"`` for width equal to :math:`\sqrt{k_B T / m_p}` where
         :math:`k_B` is Boltzmann's constant, :math:`T` is the particle temperature and
         :math:`m_p` is the proton mass (not a mean molecular weight).
 
@@ -911,6 +941,11 @@ class GaussianSpectrum(_BaseSpectrum):
     martini.spectral_models._BaseSpectrum
     martini.spectral_models.DiracDeltaSpectrum
     """
+
+    _protected_attributes = _BaseSpectrum._protected_attributes | {
+        "sigma_mode",
+        "truncate",
+    }
 
     @_recorded_init
     def __init__(
@@ -1043,7 +1078,8 @@ class GaussianSpectrum(_BaseSpectrum):
         Evaluate a Gaussian integral in a channel.
 
         Requires sigma to be available from
-        :attr:`~martini.spectral_models.GaussianSpectrum.spectral_function_extra_data`.
+        :meth:`~martini.spectral_models.GaussianSpectrum.get_spectral_function_extra_data`
+        (as ``extra_data``).
 
         Parameters
         ----------
@@ -1074,18 +1110,6 @@ class GaussianSpectrum(_BaseSpectrum):
         assert extra_data is not None
         sigma = extra_data["sigma"]
 
-        if self._numba_enabled and a.ndim == 2 and b.ndim == 2 and vmids.ndim == 2:
-            a_val = np.asarray(a.to_value(U.km / U.s))
-            b_val = np.asarray(b.to_value(U.km / U.s))
-            vmids_val = np.asarray(vmids.to_value(U.km / U.s))
-            sigma_val = np.asarray(sigma.to_value(U.km / U.s))
-
-            with numba_threads(ncpu):
-                raw_spectrum = _gaussian_numba_kernel(
-                    a_val, b_val, vmids_val, sigma_val, self.spec_dtype
-                )
-            return raw_spectrum * U.dimensionless_unscaled
-
         # work in-place as much as possible to limit memory usage:
         @U.quantity_input
         def term_in_place(
@@ -1114,8 +1138,16 @@ class GaussianSpectrum(_BaseSpectrum):
             """
             term = x - vmids  # individually small, broadcast 2D array here
             np.divide(term, np.sqrt(self.spec_dtype(2.0)), out=term)
-            np.divide(term, sigma, out=term)
+            with np.errstate(divide="ignore", invalid="ignore"):  # for zero width case
+                np.divide(term, sigma, out=term)
             term <<= U.dimensionless_unscaled
+            # replace nan's from zero-width spectra:
+            values = term.view(np.ndarray)
+            np.copyto(
+                values,
+                np.inf,
+                where=np.isnan(values) & (np.asarray(sigma.to_value(U.km / U.s)) == 0),
+            )
             erf(term, out=term)
             return term
 
@@ -1207,43 +1239,6 @@ class GaussianSpectrum(_BaseSpectrum):
 if NUMBA_AVAILABLE:
 
     @njit(parallel=True, cache=True)
-    def _diracdelta_numba_kernel(
-        a: np.ndarray, b: np.ndarray, vmids: np.ndarray, spec_dtype: Type[np.number]
-    ) -> np.ndarray:
-        """
-        Fast evaluation for the Dirac-delta spectral function.
-
-        Parameters
-        ----------
-        a : np.ndarray
-            Lower boundaries of the spectral channels, shape (1, N).
-
-        b : np.ndarray
-            Upper boundaries of the spectral channels, shape (1, N).
-
-        vmids : np.ndarray
-            Spectral centres of particles, shape (M, 1).
-
-        spec_dtype : Type[np.number]
-            The data type for output.
-
-        Returns
-        -------
-        np.ndarray
-            Evaluated spectra, shape (M, N).
-        """
-        M = vmids.shape[0]
-        N = a.shape[1]
-        spectra = np.zeros((M, N), dtype=spec_dtype)
-        for i in prange(M):
-            v = vmids[i, 0]
-            for j in range(N):
-                t1 = 1.0 if (v - a[0, j]) >= 0.0 else 0.0
-                t2 = 1.0 if (b[0, j] - v) >= 0.0 else 0.0
-                spectra[i, j] = t1 * t2
-        return spectra
-
-    @njit(parallel=True, cache=True)
     def _diracdelta_interval_numba_kernel(
         lower: np.ndarray,
         upper: np.ndarray,
@@ -1255,9 +1250,6 @@ if NUMBA_AVAILABLE:
     ) -> np.ndarray:
         """
         Fast evaluation for the Dirac-delta spectral function over channel intervals.
-
-        Evaluates the same expression as :func:`_diracdelta_numba_kernel`, only in the
-        channel interval of each particle.
 
         Parameters
         ----------
@@ -1296,7 +1288,7 @@ if NUMBA_AVAILABLE:
             row_lower = lower[first[i] : first[i] + n]
             row_upper = upper[first[i] : first[i] + n]
             for k in range(n):
-                t1 = 1.0 if (v - row_lower[k]) >= 0.0 else 0.0
+                t1 = 1.0 if (v - row_lower[k]) > 0.0 else 0.0
                 t2 = 1.0 if (row_upper[k] - v) >= 0.0 else 0.0
                 row[k] = t1 * t2
         return spectra
@@ -1307,7 +1299,7 @@ class DiracDeltaSpectrum(_BaseSpectrum):
     Class implemeting a Dirac-delta model for the spectrum of the HI line.
 
     The line is modelled as a Dirac-delta function, centered at the particle
-    velocity.
+    velocity. Each channel includes its upper (but not its lower) edge in velocity.
 
     Parameters
     ----------
@@ -1330,7 +1322,7 @@ class DiracDeltaSpectrum(_BaseSpectrum):
         Get the (zero-width) interval at the line centres.
 
         The spectrum of each particle is then evaluated in the channel containing its
-        velocity only (or the two channels sharing an edge at its velocity).
+        velocity only.
 
         Parameters
         ----------
@@ -1458,19 +1450,10 @@ class DiracDeltaSpectrum(_BaseSpectrum):
         ~astropy.units.Quantity
             The evaluated spectral model (dimensionless).
         """
-        if self._numba_enabled and a.ndim == 2 and b.ndim == 2 and vmids.ndim == 2:
-            a_val = np.asarray(a.to_value(U.km / U.s))
-            b_val = np.asarray(b.to_value(U.km / U.s))
-            vmids_val = np.asarray(vmids.to_value(U.km / U.s))
-            with numba_threads(ncpu):
-                raw_spectrum = _diracdelta_numba_kernel(
-                    a_val, b_val, vmids_val, self.spec_dtype
-                )
-            return raw_spectrum * U.dimensionless_unscaled
 
         @U.quantity_input
         def term_in_place(
-            x1: U.Quantity[U.km / U.s], x2: U.Quantity[U.km / U.s]
+            x1: U.Quantity[U.km / U.s], x2: U.Quantity[U.km / U.s], at_zero: float
         ) -> U.dimensionless_unscaled:
             """
             Evaluate partial expression for spectrum, working in-place in memory.
@@ -1483,18 +1466,21 @@ class DiracDeltaSpectrum(_BaseSpectrum):
             x2 : ~astropy.units.Quantity
                 :class:`~astropy.units.Quantity`, with dimensions of velocity.
 
+            at_zero : float
+                The value where ``x1 == x2``.
+
             Returns
             -------
             ~astropy.units.Quantity
                 :class:`~astropy.units.Quantity` (dimensionless).
             """
             term = x1 - x2  # individually small, broadcast 2D array here
-            np.heaviside(term, 1.0, out=term)
+            np.heaviside(term, at_zero, out=term)
             term <<= U.dimensionless_unscaled
             return term
 
-        spectrum = term_in_place(vmids, a)
-        np.multiply(spectrum, term_in_place(b, vmids), out=spectrum)
+        spectrum = term_in_place(vmids, a, 0.0)
+        np.multiply(spectrum, term_in_place(b, vmids, 1.0), out=spectrum)
         return spectrum
 
     @U.quantity_input

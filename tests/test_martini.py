@@ -18,7 +18,7 @@ from martini.datacube import DataCube, HIfreq
 from martini._grid_search import FindGridIntersectionsResult
 import martini._util
 import martini.martini
-from martini._util import resolve_ncpu
+from martini._util import numba_thread_count, numba_threads, resolve_ncpu
 from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
 from test_sph_kernels import simple_kernels, recommended_kernels
@@ -770,6 +770,34 @@ class TestMartini:
             )
             assert diff.identical, diff.report()
 
+    @pytest.mark.parametrize(
+        "extension, magic",
+        ((".gz", b"\x1f\x8b"), (".bz2", b"BZh"), (".xz", b"\xfd7zXZ")),
+    )
+    def test_fits_compressed(self, m_init, tmp_path, extension, magic):
+        """Check that FITS files with a compression extension are compressed."""
+        m_init.write_fits(tmp_path / "cube.fits")
+        # with the default (native) data type, which is otherwise streamed:
+        m_init.write_fits(tmp_path / f"cube.fits{extension}")
+        with open(tmp_path / f"cube.fits{extension}", "rb") as f:
+            assert f.read(len(magic)) == magic
+        with (
+            fits.open(tmp_path / "cube.fits") as uncompressed,
+            fits.open(tmp_path / f"cube.fits{extension}") as compressed,
+        ):
+            assert np.array_equal(compressed[0].data, uncompressed[0].data)
+        m_init.write_beam_fits(tmp_path / f"beam.fits{extension}")
+        with open(tmp_path / f"beam.fits{extension}", "rb") as f:
+            assert f.read(len(magic)) == magic
+
+    def test_fits_zip_rejected(self, m_init, tmp_path):
+        """Check that zip compression (which astropy cannot write) is rejected."""
+        with pytest.raises(ValueError, match="Cannot write zip-compressed"):
+            m_init.write_fits(tmp_path / "cube.fits.zip")
+        with pytest.raises(ValueError, match="Cannot write zip-compressed"):
+            m_init.write_beam_fits(tmp_path / "beam.fits.zip")
+        assert not any(tmp_path.iterdir())
+
     def test_fits_overwrite(self, m_init, tmp_path):
         """Check that existing FITS files are only replaced if requested."""
         filename = tmp_path / "cube.fits"
@@ -801,6 +829,117 @@ class TestMartini:
         )
         m.convolve_beam()
         assert U.allclose(m.datacube._array, convolved_cube)
+
+    @pytest.mark.parametrize(
+        "channel_width", (10 * U.km / U.s, 47 * U.kHz), ids=("velocity", "frequency")
+    )
+    @pytest.mark.parametrize(
+        "spectral_model",
+        (GaussianSpectrum(sigma=7 * U.km / U.s), DiracDeltaSpectrum()),
+        ids=("gaussian", "diracdelta"),
+    )
+    def test_reversed_spectral_axis(
+        self, many_particle_source, channel_width, spectral_model
+    ):
+        """
+        Check that a data cube with its spectral axis reversed gets the reversed cube.
+
+        Data cubes made by MARTINI have velocity decreasing along the channels (and
+        frequency increasing), a data cube from a WCS can have the reverse.
+        """
+        source = many_particle_source()
+        native = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            n_channels=24,
+            px_size=1 * U.arcmin,
+            channel_width=channel_width,
+            spectral_centre=source.vsys,
+            position=source.position,
+        )
+        reversed_wcs = native.wcs.deepcopy()
+        reversed_wcs.wcs.cdelt[2] *= -1
+        # the same channels, in the reverse order:
+        reversed_wcs.wcs.crpix[2] = native.n_channels + 1 - native.wcs.wcs.crpix[2]
+        reversed_datacube = DataCube.from_wcs(reversed_wcs)
+        assert np.allclose(
+            reversed_datacube.velocity_channel_mids,
+            native.velocity_channel_mids[::-1],
+        )
+        cubes = []
+        for datacube in (native, reversed_datacube):
+            with Martini(
+                source=many_particle_source(),
+                datacube=datacube,
+                sph_kernel=_GaussianKernel(),
+                spectral_model=spectral_model,
+                quiet=True,
+            ) as m:
+                # (only the channels matter, not the accuracy of the kernel integrals)
+                m.insert_source_in_cube(progressbar=False, skip_validation=True)
+                cubes.append(m.datacube._array.value.copy())
+        assert cubes[0].sum() > 0
+        assert np.allclose(cubes[1], cubes[0][:, :, ::-1])
+
+    @pytest.mark.parametrize("numba_enabled", (True, False))
+    def test_single_particle_thermal_spectrum(
+        self, single_particle_source, dc_zeros_basic, numba_enabled
+    ):
+        """Check that a source with one particle works with a per-particle line width."""
+        if numba_enabled:
+            pytest.importorskip("numba", reason="numba (optional dependency) missing")
+        spectral_model = GaussianSpectrum(sigma="thermal")
+        spectral_model._numba_enabled = numba_enabled
+        with Martini(
+            source=single_particle_source(),
+            datacube=dc_zeros_basic,
+            sph_kernel=_GaussianKernel(),
+            spectral_model=spectral_model,
+            quiet=True,
+        ) as m:
+            m._numba_enabled = numba_enabled
+            m.insert_source_in_cube(progressbar=False, skip_validation=True)
+            assert m.datacube._array.sum() > 0
+
+    @pytest.mark.parametrize("numba_enabled", (True, False))
+    def test_zero_temperature_on_channel_edge(
+        self, single_particle_source, numba_enabled
+    ):
+        """
+        Check that a line of zero (thermal) width on a channel edge gives no NaN.
+
+        The particle is at rest at the centre of the source, so its line is at the
+        systemic velocity: on the edge between the central channels of a data cube
+        with an even number of channels centred there.
+        """
+        if numba_enabled:
+            pytest.importorskip("numba", reason="numba (optional dependency) missing")
+        source = single_particle_source(
+            xyz_g=np.zeros((1, 3)) * U.kpc, T_g=np.zeros(1) * U.K
+        )
+        spectral_model = GaussianSpectrum(sigma="thermal")
+        spectral_model._numba_enabled = numba_enabled
+        with Martini(
+            source=source,
+            datacube=DataCube(
+                n_px_ra=16,
+                n_px_dec=16,
+                n_channels=16,
+                px_size=15 * U.arcsec,
+                channel_width=4 * U.km / U.s,
+                spectral_centre=source.vsys,
+                position=source.position,
+            ),
+            sph_kernel=_GaussianKernel(),
+            spectral_model=spectral_model,
+            quiet=True,
+        ) as m:
+            m._numba_enabled = numba_enabled
+            m.insert_source_in_cube(progressbar=False, skip_validation=True)
+            cube = m.datacube._array.value
+            assert not np.isnan(cube).any()
+            # all of the line in one channel:
+            assert np.count_nonzero(cube.sum(axis=(0, 1))) == 1
 
     def test_no_beam(self, single_particle_source):
         """Check that convolving without a beam fails."""
@@ -926,6 +1065,12 @@ class TestMartini:
         with h5py.File(tmp_path / "cube.hdf5", "r") as f:
             assert ("Statistics" in f["0"]) is not compact
             assert ("SwizzledData" in f["0"]) is not compact
+
+    def test_write_hdf5_compressed_rejected(self, m_init, tmp_path, h5py):
+        """Check that HDF5 files named as compressed (e.g. .gz) are rejected."""
+        with pytest.raises(ValueError, match="remove the .gz extension"):
+            m_init.write_hdf5(tmp_path / "cube.hdf5.gz")
+        assert not any(tmp_path.iterdir())
 
     def test_write_hdf5_memmap(self, m_init, tmp_path, h5py):
         """Check that writing hdf5 with ``memmap=True`` returns the open file."""
@@ -1194,45 +1339,62 @@ class TestMartini:
         mom0 = m._datacube._array.sum(axis=2)
         assert [tuple(px) for px in np.argwhere(mom0 > 0)] == [expected_px]
 
-    @pytest.mark.parametrize("x_px", (-0.4, 3.4))
-    def test_dirac_delta_near_cube_edge_not_pruned(self, single_particle_source, x_px):
+    @pytest.mark.parametrize(
+        "x_px, z_px", ((-0.4, 3.0), (3.4, 3.0), (1.0, -0.4), (1.0, 7.4))
+    )
+    def test_dirac_delta_near_cube_edge_not_pruned(
+        self, single_particle_source, x_px, z_px
+    ):
         """
         Check that Dirac-delta particles inside edge pixels of the cube are not pruned.
 
-        A Dirac-delta particle within half a pixel of the outer edge of the cube
-        contributes to the edge pixel and must survive spatial pruning, although its
-        smoothing length is much smaller than a pixel.
+        A Dirac-delta particle (a Dirac-delta kernel, and a Dirac-delta spectrum) within
+        half a pixel of the outer edge of the cube along the RA axis or the spectral axis
+        contributes to the edge pixel or channel and must survive spatial and spectral
+        pruning, although its smoothing length and line width are much smaller than a
+        pixel and a channel.
         """
         px_size = 10 * U.arcsec
         distance = 3 * U.Mpc
+        channel_width = 4 * U.km / U.s
         px_kpc = (px_size * distance).to_value(U.kpc, U.dimensionless_angles())
+        vsys = single_particle_source().vsys
+        # channel centres are at integer spectral pixel coordinates, decreasing with
+        # velocity from 3.5 at vsys:
         source = single_particle_source(
             xyz_g=U.Quantity([[0, -(x_px - 1.5) * px_kpc, -0.25 * px_kpc]], U.kpc),
             hsm_g=np.ones(1) * 1.0e-3 * U.kpc,
-            position=SkyCoord(0 * U.deg, 0 * U.deg, distance=distance),
+            position=SkyCoord(
+                0 * U.deg,
+                0 * U.deg,
+                distance=distance,
+                radial_velocity=(3.5 - z_px) * channel_width,
+            ),
         )
         datacube = DataCube(
             n_px_ra=4,
             n_px_dec=4,
             n_channels=8,
             px_size=px_size,
-            channel_width=4 * U.km / U.s,
-            spectral_centre=source.vsys,
+            channel_width=channel_width,
+            spectral_centre=vsys,
             position=SkyCoord(0 * U.deg, 0 * U.deg),
         )
         m = _BaseMartini(
             source=source,
             datacube=datacube,
             sph_kernel=DiracDeltaKernel(),
-            spectral_model=GaussianSpectrum(sigma=4 * U.km / U.s),
+            spectral_model=DiracDeltaSpectrum(),
             quiet=True,
         )
         m._prepare_insertion()
         assert m.source.npart == 1
         assert U.isclose(m.source.pixcoords[0, 0], x_px * U.pix, atol=1e-3 * U.pix)
+        assert U.isclose(m.source.pixcoords[2, 0], z_px * U.pix, atol=1e-3 * U.pix)
         m._insert_source_in_cube(skip_validation=True)
-        mom0 = m._datacube._array.sum(axis=2)
-        assert [tuple(px) for px in np.argwhere(mom0 > 0)] == [(round(x_px), 1)]
+        assert [tuple(px) for px in np.argwhere(m._datacube._array.value > 0)] == [
+            (round(x_px), 1, round(z_px))
+        ]
 
     def test_prune_keeps_kernels_touching_region(self):
         """
@@ -1540,6 +1702,43 @@ class TestMartini:
         # saving to file
         plt.close(m_init.preview(save=tmp_path / "preview.png"))
         assert (tmp_path / "preview.png").exists()
+
+    @pytest.mark.parametrize(
+        "channel_width", (4 * U.km / U.s, 20 * U.kHz), ids=("velocity", "frequency")
+    )
+    def test_preview_channels(self, many_particle_source, channel_width):
+        """Check the velocity extent of the data cube shown, for any channels."""
+        pytest.importorskip(
+            "matplotlib", reason="matplotlib (optional dependency) not available."
+        )
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+        source = many_particle_source()
+        datacube = DataCube(
+            n_px_ra=16,
+            n_px_dec=16,
+            n_channels=16,
+            px_size=1 * U.arcmin,
+            channel_width=channel_width,
+            spectral_centre=source.vsys,
+            position=source.position,
+        )
+        m = Martini(
+            source=source,
+            datacube=datacube,
+            sph_kernel=_GaussianKernel(),
+            spectral_model=GaussianSpectrum(),
+            quiet=True,
+        )
+        figure = m.preview()
+        edges = datacube.velocity_channel_edges.to_value(U.km / U.s)
+        for axes in figure.get_axes()[1:3]:  # the position-velocity panels
+            (box,) = axes.patches
+            assert np.isclose(box.get_y(), edges.min())
+            assert np.isclose(box.get_y() + box.get_height(), edges.max())
+        plt.close(figure)
 
     def test_preview_warning_ra_dec(self):
         """Check that we warn if the datacube is too big in RA."""
@@ -2010,7 +2209,7 @@ class TestParallel:
     def test_kernel_without_compiled_integral(
         self, many_particle_source, dc_zeros, monkeypatch
     ):
-        """Check that a kernel without a compiled integral is an error with numba."""
+        """Check that a kernel without a compiled integral falls back to numpy."""
         m = Martini(
             source=many_particle_source(),
             datacube=dc_zeros,
@@ -2025,13 +2224,16 @@ class TestParallel:
         monkeypatch.setattr(
             m.sph_kernel, "_scalar_kernel_integral", None, raising=False
         )
-        with pytest.raises(ValueError, match="_scalar_kernel_integral"):
+        assert m.sph_kernel._numba_kernel_arrays() is None
+        # with or without numba, the kernel weights are evaluated with numpy:
+        for numba_enabled in (True, False):
+            m.reset()
+            m._numba_enabled = numba_enabled
             m.insert_source_in_cube(progressbar=False)
-        # without numba the (uncompiled) fallback still works:
-        m.reset()
-        m._numba_enabled = False
-        m.insert_source_in_cube(progressbar=False)
-        assert U.allclose(m.datacube._array, expected_result)
+            assert U.allclose(m.datacube._array, expected_result)
+            assert any(
+                "Evaluating kernel weights..." in record for record in m._logger.records
+            )
 
     def test_insert_without_overlaps(self, m_init):
         """Check that a batch of particles outside of the cube leaves it unchanged."""
@@ -2084,6 +2286,12 @@ class TestParallel:
         for bad in (0, -2):
             with pytest.raises(ValueError, match="ncpu must be"):
                 resolve_ncpu(bad)
+        # without numba, thread control does nothing (but checks the count):
+        with numba_threads(3):
+            assert numba_thread_count() == 1
+        with pytest.raises(ValueError, match="ncpu must be"):
+            with numba_threads(0):
+                pass
 
 
 class TestBatched:
@@ -2136,7 +2344,7 @@ class TestBatched:
             m._count_px_hits(sm_ranges, 1),
             sm_ranges,
             weight_and_insert,
-            m.datacube.n_channels if intervals is None else intervals[1],
+            intervals[1],
         )
         assert mem_estimate.max() < 0.5 * mem_estimate.sum()
         with pytest.warns(RuntimeWarning, match="Requested memory limit"):
@@ -2167,6 +2375,10 @@ class TestBatched:
             assert mem_estimate[segment].sum() <= allowance
         with pytest.raises(ValueError, match="insufficient for a single particle"):
             _plan_segments(np.array([1.0, 4.0, 1.0]), allowance)
+        # no particles: no batches, unless not even an (empty) batch fits:
+        assert _plan_segments(np.array([]), allowance) == []
+        with pytest.raises(ValueError, match="insufficient for a single particle"):
+            _plan_segments(np.array([]), -1.0)
 
     def test_insufficient_memory(self, m_init):
         """Test that insufficient memory to process even one particle crashes."""
@@ -2183,6 +2395,16 @@ class TestBatched:
 
 class TestGlobalProfile:
     """Test the functionality of the simplified martini module for global profiles."""
+
+    def test_datacube_copy(self, gp):
+        """Check that the data cube holding the spectrum can be copied."""
+        copy = gp.datacube.copy()
+        assert type(copy) is type(gp.datacube)
+        assert gp.datacube._array.sum() > 0
+        assert U.allclose(copy._array, gp.datacube._array)
+        assert U.allclose(copy.velocity_channel_mids, gp.datacube.velocity_channel_mids)
+        copy._array[...] = 0  # independent of the original
+        assert gp.datacube._array.sum() > 0
 
     def test_search_bypass_matches_search(self, many_particle_source):
         """Check that GlobalProfile's shortcut gives the same overlaps as a search."""
@@ -2360,21 +2582,31 @@ class TestGlobalProfile:
             )
         )
 
-    def test_channel_modes(self, single_particle_source):
+    @pytest.mark.parametrize("channel_mode", ("frequency", "velocity"))
+    def test_channel_modes(
+        self, single_particle_source, frequency_channels, mass_percentages, channel_mode
+    ):
         """Check that channels have expected units in both modes (frequency, velocity)."""
         source = single_particle_source()
-        channel_width = 10 * U.km * U.s**-1
+        spectral_centre, channel_width = source.vsys, 10 * U.km * U.s**-1
+        if channel_mode == "frequency":
+            spectral_centre, channel_width = frequency_channels(
+                spectral_centre, channel_width
+            )
         m = GlobalProfile(
             source=source,
             spectral_model=GaussianSpectrum(sigma="thermal"),
             n_channels=32,
             channel_width=channel_width,
-            spectral_centre=source.vsys,
+            spectral_centre=spectral_centre,
         )
         expected_units = channel_width.unit
         # these will raise if there's a problem:
         m.channel_edges.to(expected_units)
         m.channel_mids.to(expected_units)
+        # the summary (not quiet) gives the mass in the spectrum in either mode:
+        m.insert_source_in_spectrum()
+        assert mass_percentages(m) == {"before": 100, "after": 100}
 
     def test_frequency_and_velocity_channels(self, gp):
         """Check that channels are available in both frequency and velocity units."""

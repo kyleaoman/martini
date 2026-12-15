@@ -29,6 +29,7 @@ from typing import Any, ParamSpec, TypeVar
 import numpy as np
 import astropy.units as U
 from astropy.coordinates import SkyCoord
+from astropy.time import Time
 from scipy.spatial.transform import Rotation
 
 P = ParamSpec("P")
@@ -188,6 +189,8 @@ def _format_value(value: object, indent: str = "") -> str:
             return _format_array(value, "", "ndarray")
         case Rotation():
             return f"Rotation.from_matrix({value.as_matrix().tolist()!r})"
+        case Time() if value.isscalar:
+            return f'Time("{value.isot}", scale="{value.scale}")'
         case _ if dataclasses.is_dataclass(value):  # an instance (types matched above)
             items = ", ".join(
                 f"{field.name}={_format_value(getattr(value, field.name), indent)}"
@@ -270,7 +273,7 @@ class _Recorded:
 
     Constructors are recorded with :func:`_recorded_init` (or
     :func:`_recorded_constructor`), changing methods with :func:`_recorded_call`, and
-    assignments with :meth:`_record_assignment`. Calls are formatted by
+    assignments with :meth:`_assignment_record`. Calls are formatted by
     :meth:`_call_record`. The string form of the object lists the construction
     followed by the changes, in the style of code (its :func:`repr` is the default,
     short one).
@@ -348,9 +351,63 @@ class _Recorded:
         """
         return
 
-    def _record_assignment(self, name: str, value: object) -> None:
+    def _withdraw_record(self, record: str) -> None:
         """
-        Record an assignment to an attribute, unless it is done internally.
+        Withdraw the latest record (of a change that failed), see :meth:`_add_record`.
+
+        Parameters
+        ----------
+        record : str
+            The record, which must be the latest.
+        """
+        records = self.__dict__["_records"]
+        assert records[-1] is record
+        records.pop()
+        self._on_withdraw_record(record)
+
+    def _on_withdraw_record(self, record: str) -> None:
+        """
+        Act on a withdrawn record, undoing :meth:`_on_record` (does nothing by default).
+
+        Parameters
+        ----------
+        record : str
+            The record.
+        """
+        return
+
+    @contextlib.contextmanager
+    def _recording(self, record: str | None) -> Generator[None, None, None]:
+        """
+        Record an operation, done within this block, unless it fails.
+
+        The record is added before the operation (so that, e.g., a file written by the
+        operation includes it in its log) and withdrawn if the operation raises.
+        Operations within the block are not recorded.
+
+        Parameters
+        ----------
+        record : str or None
+            The record of the operation, or ``None`` if it is not recorded.
+
+        Yields
+        ------
+        None
+            Nothing.
+        """
+        if record is not None:
+            self._add_record(record)
+        try:
+            with _suppress_recording():
+                yield
+        except BaseException:
+            if record is not None:
+                self._withdraw_record(record)
+            raise
+
+    def _assignment_record(self, name: str, value: object) -> str | None:
+        """
+        Get the record of an assignment to an attribute, unless it is done internally.
 
         Assignments during construction (before the construction is recorded) or within
         another recorded operation are not recorded.
@@ -362,10 +419,15 @@ class _Recorded:
 
         value : object
             The value assigned.
+
+        Returns
+        -------
+        str or None
+            The record, or ``None`` if the assignment is not recorded.
         """
         if _recording_is_suppressed() or self.__dict__.get("_init_record") is None:
-            return
-        self._add_record(f".{name} = {_format_value(value)}")
+            return None
+        return f".{name} = {_format_value(value)}"
 
     def __str__(self) -> str:
         """
@@ -457,7 +519,7 @@ def _recorded_call(method: Callable[P, R]) -> Callable[P, R]:
     Record a call of a method that changes an object (or that should be recorded).
 
     The call is recorded (with defaults filled in) unless it is made within another
-    recorded operation. Operations within the call are not recorded.
+    recorded operation, or it fails. Operations within the call are not recorded.
 
     Parameters
     ----------
@@ -474,11 +536,12 @@ def _recorded_call(method: Callable[P, R]) -> Callable[P, R]:
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:  # numpydoc ignore=GL08
         self = args[0]
         assert isinstance(self, _Recorded)
-        if not _recording_is_suppressed():
-            self._add_record(
-                self._call_record(f".{method.__name__}", method, args, kwargs)
-            )
-        with _suppress_recording():
+        record = (
+            None
+            if _recording_is_suppressed()
+            else self._call_record(f".{method.__name__}", method, args, kwargs)
+        )
+        with self._recording(record):
             return method(*args, **kwargs)
 
     return wrapper

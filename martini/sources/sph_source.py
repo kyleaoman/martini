@@ -7,7 +7,8 @@ Enables working with any SPH or similar simulation as input.
 from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
-from typing import TYPE_CHECKING, Self
+from types import EllipsisType
+from typing import TYPE_CHECKING, Self, cast
 from astropy.coordinates import (
     BaseRADecFrame,
     ICRS,
@@ -149,7 +150,7 @@ def _datacube_coordinates(
     """
     skycoords_df_frame = skycoords.transform_to(datacube.coordinate_frame)
     spectralcoords_df_specsys = spectralcoords.with_observer_stationary_relative_to(
-        datacube.specsys
+        datacube._specsys_frame
     )
     specsys_velocities = spectralcoords_df_specsys.to_value(U.km / U.s) * (U.km / U.s)
     # pixels indexed from 0 (not like in FITS!) for better use with numpy
@@ -245,11 +246,6 @@ def _place_source_in_sky(
     )
 
 
-_origin = CartesianRepresentation(
-    np.zeros((3, 1)) * U.kpc,
-    differentials={"s": CartesianDifferential(np.zeros((3, 1)) * U.km / U.s)},
-)
-
 # Affine transform matrices have mixed dimensionful and dimensionless elements so need to
 # be processed as raw arrays. We define conventional units for length and velocity type
 # affine transforms to ensure internal consistency.
@@ -290,7 +286,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
         the one eventually placed in the plane of the "sky". Cannot be used at the same
         time as ``L_coords``.
 
-    L_coords : ~martini.L_coords.L_coords, optional
+    L_coords : ~martini.L_coords, optional
         A named tuple specifying 3 angles. Import it as ``from martini import L_coords``.
         The angles are used to orient the galaxy relative to its angular momentum vector,
         "L". The routine will first identify a preferred plane based on the angular
@@ -377,18 +373,10 @@ class SPHSource(_Recorded, _ParticleCarrier):
             "los_distance_pixcoords",
             "specsys_velocities",
             "position",
-            "vhubble",
-            "vsys",
             "h",
-            "input_mass",
         )
     )
 
-    T_g = _ParticleField["U.Quantity[U.K] | None"]()
-    m_g = _ParticleField["U.Quantity[U.Msun]"]()
-    fHI_g = _ParticleField["np.ndarray | float"]()
-    hsm_g = _ParticleField["U.Quantity[U.kpc] | None"]()
-    coordinates_g = _ParticleField[CartesianRepresentation]()
     skycoords = _ParticleField["SkyCoord | None"]()
     spectralcoords = _ParticleField["SpectralCoord | None"]()
     pixcoords = _ParticleField["U.Quantity[U.pix]"]()
@@ -423,12 +411,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
     _los_distance_pixcoords: U.Quantity[U.pix] | None
     _specsys_velocities: U.Quantity[U.km / U.s] | None
     h: float
-    position: SkyCoord
+    _position: SkyCoord
     _coordinate_affine_transform: np.ndarray
     _velocity_affine_transform: np.ndarray
-    vhubble: U.Quantity[U.km / U.s]
-    vsys: U.Quantity[U.km / U.s]
-    input_mass: U.Quantity[U.Msun]
 
     @deprecated_args(
         {**_SOURCE_POSITION_ARGS, **_SOURCE_MASS_ARGS},
@@ -439,7 +424,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
     def __init__(
         self,
         *,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
         h: float = 0.7,
@@ -474,11 +459,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 "for further details."
             )
 
-        if position is None:
-            raise TypeError(
-                f"{self.__class__.__name__} requires a position, e.g. "
-                "position=SkyCoord(ra=0 * U.deg, dec=0 * U.deg, distance=3 * U.Mpc)."
-            )
         position = _validate_position(position, source=True)
 
         if coordinate_axis is None:
@@ -497,8 +477,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
                     "martini.sources.SPHSource: incorrect "
                     "coordinate shape (not (3, N) or (N, 3))."
                 )
-        else:
-            coordinate_axis = coordinate_axis
 
         if xyz_g.shape != vxyz_g.shape:
             raise ValueError(
@@ -510,22 +488,15 @@ class SPHSource(_Recorded, _ParticleCarrier):
             vxyz_g = vxyz_g.T
         self.position = position
         self.h = h
-        self.T_g = T_g
+        # the coordinates first, they set the particle count:
         self.coordinates_g = CartesianRepresentation(
             xyz_g,
             xyz_axis=1,
             differentials={"s": CartesianDifferential(vxyz_g, xyz_axis=1)},
         )
-        fHI_g = U.Quantity(fHI_g, U.dimensionless_unscaled).value
-        if not np.all((np.asarray(fHI_g) >= 0) & (np.asarray(fHI_g) <= 1)):
-            warn(
-                f"{self.__class__.__name__}: some HI fractions (fHI_g) are outside the "
-                "range [0, 1] (or NaN).",
-                UserWarning,
-            )
-        self.m_g = m_g.to(U.Msun)
+        self.T_g = T_g
+        self.m_g = m_g
         self.fHI_g = fHI_g
-        self.input_mass = self.mHI_g.sum()
         self.hsm_g = hsm_g
 
         if self.npart == 0:
@@ -534,8 +505,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 EmptySourceWarning,
             )
 
-        self.vhubble = (self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1) * self.distance
-        self.vsys = self.vhubble + self.vpeculiar
         self._coordinate_affine_transform = np.eye(4)
         self._velocity_affine_transform = np.eye(4)
         self.rotate(rotation=rotation, L_coords=L_coords)  # complains if both not None
@@ -545,6 +514,178 @@ class SPHSource(_Recorded, _ParticleCarrier):
         self.los_distance_pixcoords = None
         self.specsys_velocities = None
         return
+
+    def _check_particle_shape(self, name: str, shape: tuple[int, ...]) -> None:
+        """
+        Check that a per-particle field has one value per particle, or a single value.
+
+        Parameters
+        ----------
+        name : str
+            The name of the field.
+
+        shape : tuple
+            The shape of the value set for the field.
+
+        Raises
+        ------
+        ValueError
+            If the value is neither a single value nor one value per particle.
+        """
+        n = self._coordinates_g.size
+        if shape not in ((), (n,)):
+            raise ValueError(
+                f"{name} must have one value per particle ({n}) or a single value, got "
+                f"shape {shape}."
+            )
+
+    @property
+    def coordinates_g(self) -> CartesianRepresentation:
+        """
+        Particle coordinates, with velocities (differential ``"s"``).
+
+        Returns
+        -------
+        ~astropy.coordinates.CartesianRepresentation
+            The coordinates of the (possibly pruned) particles.
+        """
+        return self._active_view(self._coordinates_g)
+
+    @coordinates_g.setter
+    def coordinates_g(self, value: CartesianRepresentation) -> None:
+        """
+        Set the particle coordinates, keeping the number of particles.
+
+        Parameters
+        ----------
+        value : ~astropy.coordinates.CartesianRepresentation
+            The coordinates, with velocities (differential ``"s"``).
+        """
+        if "_coordinates_g" in self.__dict__:  # (the first coordinates set the count)
+            self._check_particle_shape("coordinates_g", value.shape)
+        self._coordinates_g = value
+
+    @property
+    def T_g(self) -> U.Quantity[U.K] | None:
+        """
+        Particle temperatures.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of temperature, of the
+            (possibly pruned) particles, or ``None``.
+        """
+        return self._active_view(self._T_g)
+
+    @T_g.setter
+    @U.quantity_input
+    def T_g(self, value: U.Quantity[U.K] | None) -> None:
+        """
+        Set the particle temperatures.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of temperature, one per
+            particle or a single value.
+        """
+        if value is not None:
+            value = value.to(U.K)
+            self._check_particle_shape("T_g", value.shape)
+        self._T_g = value
+
+    @property
+    def m_g(self) -> U.Quantity[U.Msun]:
+        """
+        Particle gas masses.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass, of the (possibly
+            pruned) particles, or a single value.
+        """
+        return self._active_view(self._m_g)
+
+    @m_g.setter
+    @U.quantity_input
+    def m_g(self, value: U.Quantity[U.Msun]) -> None:
+        """
+        Set the particle gas masses.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass, one per particle
+            or a single value.
+        """
+        value = value.to(U.Msun)
+        self._check_particle_shape("m_g", value.shape)
+        self._m_g = value
+
+    @property
+    def fHI_g(self) -> np.ndarray | float:
+        """
+        Particle HI mass fractions (of the gas mass).
+
+        Returns
+        -------
+        ~numpy.ndarray or float
+            The fractions of the (possibly pruned) particles, or a single value.
+        """
+        return cast(np.ndarray | float, self._active_view(self._fHI_g))
+
+    @fHI_g.setter
+    def fHI_g(self, value: np.ndarray | float) -> None:
+        """
+        Set the particle HI mass fractions (of the gas mass).
+
+        Parameters
+        ----------
+        value : ~numpy.ndarray or float
+            The fractions (dimensionless), one per particle or a single value. A warning
+            is given if any are outside the range [0, 1].
+        """
+        value = U.Quantity(value, U.dimensionless_unscaled).value
+        self._check_particle_shape("fHI_g", np.shape(value))
+        if not np.all((np.asarray(value) >= 0) & (np.asarray(value) <= 1)):
+            warn(
+                f"{self.__class__.__name__}: some HI fractions (fHI_g) are outside the "
+                "range [0, 1] (or NaN).",
+                UserWarning,
+            )
+        self._fHI_g = value
+
+    @property
+    def hsm_g(self) -> U.Quantity[U.kpc] | None:
+        """
+        Particle SPH smoothing lengths.
+
+        Returns
+        -------
+        ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of length, of the
+            (possibly pruned) particles, or a single value, or ``None``.
+        """
+        return self._active_view(self._hsm_g)
+
+    @hsm_g.setter
+    @U.quantity_input
+    def hsm_g(self, value: U.Quantity[U.kpc] | None) -> None:
+        """
+        Set the particle SPH smoothing lengths.
+
+        Parameters
+        ----------
+        value : ~astropy.units.Quantity or None
+            :class:`~astropy.units.Quantity`, with dimensions of length, one per particle
+            or a single value.
+        """
+        if value is not None:
+            value = value.to(U.kpc)
+            self._check_particle_shape("hsm_g", value.shape)
+        self._hsm_g = value
 
     @property
     def mHI_g(self) -> U.Quantity[U.Msun]:
@@ -565,7 +706,6 @@ class SPHSource(_Recorded, _ParticleCarrier):
         return mHI_g
 
     @classmethod
-    @deprecated_args(_SOURCE_MASS_ARGS, combine=_SOURCE_MASS_COMBINE)
     @U.quantity_input
     @_recorded_constructor
     def from_coordinates_in_frame(
@@ -678,6 +818,11 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 hsm_g=hsm_g,
             )
         """
+        if cls.__init__ is not SPHSource.__init__:
+            raise TypeError(
+                f"{cls.__name__} cannot be created from coordinates in a frame, "
+                "use SPHSource.from_coordinates_in_frame."
+            )
         if not isinstance(coordinates, SkyCoord) or coordinates.isscalar:
             raise TypeError("coordinates must be a non-scalar SkyCoord.")
         if isinstance(coordinates.data, UnitSphericalRepresentation):
@@ -729,6 +874,34 @@ class SPHSource(_Recorded, _ParticleCarrier):
         )
 
     @property
+    def position(self) -> SkyCoord:
+        """
+        Position of the source centroid, including its distance and any velocity.
+
+        Positions set in a frame other than an RA and Dec frame are transformed to
+        :class:`~astropy.coordinates.ICRS` (see
+        :class:`~martini.sources.sph_source.SPHSource`).
+
+        Returns
+        -------
+        ~astropy.coordinates.SkyCoord
+            The position.
+        """
+        return self._position
+
+    @position.setter
+    def position(self, position: SkyCoord) -> None:
+        """
+        Set the position of the source centroid, after checking it.
+
+        Parameters
+        ----------
+        position : ~astropy.coordinates.SkyCoord
+            The position, including a distance.
+        """
+        self._position = _validate_position(position, source=True)
+
+    @property
     def ra(self) -> U.Quantity[U.deg]:
         """
         Right ascension of the source centroid.
@@ -777,6 +950,30 @@ class SPHSource(_Recorded, _ParticleCarrier):
         if "s" not in self.position.data.differentials:
             return 0.0 * U.km / U.s
         return U.Quantity(self.position.radial_velocity).to(U.km / U.s)
+
+    @property
+    def vhubble(self) -> U.Quantity[U.km / U.s]:
+        """
+        Hubble flow velocity at the distance of the source centroid.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of velocity.
+        """
+        return (self.h * 100.0 * U.km * U.s**-1 * U.Mpc**-1) * self.distance
+
+    @property
+    def vsys(self) -> U.Quantity[U.km / U.s]:
+        """
+        Systemic velocity of the source centroid: Hubble flow plus peculiar velocity.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of velocity.
+        """
+        return self.vhubble + self.vpeculiar
 
     @property
     def coordinate_frame(self) -> BaseRADecFrame:
@@ -912,7 +1109,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
         return
 
     @_recorded_call
-    def apply_mask(self, mask: np.ndarray) -> None:
+    def apply_mask(
+        self, mask: np.ndarray | list | tuple | slice | EllipsisType
+    ) -> None:
         """
         Remove particles from source arrays according to a mask.
 
@@ -920,14 +1119,31 @@ class SPHSource(_Recorded, _ParticleCarrier):
 
         Parameters
         ----------
-        mask : ~numpy.ndarray
-            Boolean mask. Remove particles with indices corresponding to ``False`` values
-            from the source arrays. Masking out all particles is allowed, leaving an
-            empty source (that contributes nothing to a mock observation).
+        mask : ~numpy.ndarray, list, tuple, slice or Ellipsis
+            Boolean mask, with one element per particle: remove particles with indices
+            corresponding to ``False`` values from the source arrays. Or integer indices
+            or a slice of the particles to keep, used as a :mod:`numpy` index (e.g.
+            integer indices may reorder or repeat particles). Masking out all particles
+            is allowed, leaving an empty source (that contributes nothing to a mock
+            observation).
         """
         self._check_unlocked(action="apply a mask to")
         self._apply_particle_mask(mask)
         return
+
+    @property
+    def input_mass(self) -> U.Quantity[U.Msun]:
+        """
+        Total HI mass of the source, including any particles pruned while it is in use.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass. The total HI mass
+            of all particles.
+        """
+        mHI_g = self._m_g * self._fHI_g
+        return (mHI_g * self._n_total if mHI_g.isscalar else mHI_g.sum()).to(U.Msun)
 
     @property
     def npart(self) -> int:
@@ -1023,17 +1239,15 @@ class SPHSource(_Recorded, _ParticleCarrier):
             type of object can be initialized from many ways of specifying rotations:
             rotation matrices, Euler angles, quaternions, etc. Refer to the :mod:`scipy`
             documentation for details.
-        L_coords : ~martini.L_coords.L_coords, optional
-            First element containing an inclination, second element an
-            azimuthal angle (both :class:`~astropy.units.Quantity` instances with
-            dimensions of angle). The routine will first attempt to identify
-            a preferred plane based on the angular momenta of the central 1/3
-            of particles in the source. This plane will then be rotated to lie
-            in the 'y-z' plane, followed by a rotation by the azimuthal angle
-            about its angular momentum pole (rotation about 'x'), and then
-            inclined (rotation about 'y'). By default the position angle on the
-            sky is 270 degrees, but if a third element is provided it sets the
-            position angle (second rotation about 'x').
+        L_coords : ~martini.L_coords, optional
+            The angles ``incl``, ``az_rot`` and ``pa`` (see
+            :class:`~martini.L_coords`). The routine will first identify a
+            preferred plane based on the angular momenta of the central 1/3 of HI gas.
+            This plane will then be rotated to lie in the plane of the "sky" (``y-z``
+            plane), rotated by ``az_rot`` around the angular momentum vector (rotation
+            around ``x``), then inclined by ``incl`` (rotation around ``y``) and finally
+            rotated on the sky to set the position angle ``pa`` (second rotation around
+            ``x``). Cannot be used at the same time as ``rotation``.
 
         Returns
         -------
@@ -1054,14 +1268,20 @@ class SPHSource(_Recorded, _ParticleCarrier):
             do_rot = rotation.as_matrix()
 
         if L_coords is not None:
-            do_rot = np.eye(3)
+            # The reference vectors of L_align are fixed in the axes of the input
+            # coordinates (rotated with the source so far), so that the orientation set by
+            # L_coords does not depend on earlier rotations: for the current rotation R,
+            # this gives the alignment of the de-rotated particles followed by R^-1.
+            current_rotation = self.current_rotation
             do_rot = L_align(
                 self._coordinates_g.get_xyz(),
                 self._coordinates_g.differentials["s"].get_d_xyz(),
                 np.broadcast_to(self._m_g * self._fHI_g, (self._n_total,), subok=True),
                 frac=0.3,
                 Laxis="x",
-            ).dot(do_rot)
+                reference=current_rotation.dot(np.array([1.0, 1.0, 1.0]) / np.sqrt(3)),
+                fallback_axis=current_rotation.dot(np.array([0.0, 0.0, 1.0])),
+            )
             do_rot = (
                 Rotation.from_euler("x", L_coords.az_rot.to_value(U.rad))
                 .as_matrix()
@@ -1076,9 +1296,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
                 Rotation.from_euler(
                     "x",
                     (
-                        L_coords.pa - 90 * U.deg
+                        90 * U.deg - L_coords.pa
                         if L_coords.incl >= 0
-                        else L_coords.pa - 270 * U.deg
+                        else 270 * U.deg - L_coords.pa
                     ).to_value(U.rad),
                 )
                 .as_matrix()
@@ -1156,7 +1376,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
         --------
         martini.sources.sph_source.SPHSource.save_current_rotation
         martini.sources.sph_source.SPHSource.save_current_affine_transformations
-        martini.sources.sph_source.SPHSource.load_current_affine_transformations
+        martini.sources.sph_source.SPHSource.load_affine_transformations
         """
         # The rotation part of the _coordinate_affine_transform and the
         # _velocity_affine_transform are identical, just pick one.
@@ -1171,9 +1391,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
         ``coordinates.transform(np.loadtxt(fname))``. If you want to save the full
         coordinate transformation state of a :mod:`martini` source (and optionally re-load
         it later), see
-        :meth:`~martini.source.sph_source.SPHSource.save_current_affine_transformations`
+        :meth:`~martini.sources.sph_source.SPHSource.save_current_affine_transformations`
         and
-        :meth:`~martini.source.sph_source.SPHSource.load_affine_transformations`.
+        :meth:`~martini.sources.sph_source.SPHSource.load_affine_transformations`.
 
         Parameters
         ----------

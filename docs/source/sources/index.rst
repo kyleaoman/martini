@@ -107,9 +107,9 @@ which are dimensionless (a single value can be given for all particles, e.g.
     the HI masses (``m_g * fHI_g``).
 
 The position of the source is defined by the ``(0, 0, 0)`` coordinate location. The ``y``
-axis corresponds to right ascension and the ``z`` azis to declination, such that a
-particle at ``z=0`` will be placed at the nominal right ascension of the source (see
-below), and a particle at ``y=0`` at its nominal declination. Particles offset from the
+axis corresponds to right ascension and the ``z`` axis to declination, such that a
+particle at ``y=0`` will be placed at the nominal right ascension of the source (see
+below), and a particle at ``z=0`` at its nominal declination. Particles offset from the
 centre will correspondingly be offset in angle from the centre RA and Dec according to
 their offsets in ``y`` and ``z`` at the distance of the particles. The line of sight
 toward the centre of the source is along the ``x``-axis, so loosely speaking the
@@ -352,7 +352,7 @@ MARTINI offers two ways of specifying rotations:
    are assumed). Refer to the :class:`~scipy.spatial.transform.Rotation` documentation for
    further details.
  - A rotation that manipulates the angular momentum vector of the HI disc is also
-   available, called :class:`~martini._L_coords.L_coords` (:math:`L` for angular
+   available, called :class:`~martini.L_coords` (:math:`L` for angular
    momentum). This is intended as a convenience when an (approximate) inclination angle
    and position angle are desired. This method first identifies the plane perpendicular to
    the angular momentum of the source (specifically, the angular momentum of the 1/3 of
@@ -364,7 +364,7 @@ MARTINI offers two ways of specifying rotations:
    plane of the disc fixed) by an angle ``az_rot``. Next it can be inclined by ``incl``
    toward/away from the line of sight. Finally, it can be rotated by ``pa`` in the plane
    of the sky. All of these angles should be specified using :mod:`astropy.units`. A
-   simple helper class :class:`~martini._L_coords.L_coords`
+   simple helper class :class:`~martini.L_coords`
    (``from martini import L_coords``) is used to specify the angles. For instance
    ``L_coords(incl=60 * U.deg, az_rot=0 * U.deg, pa=20 * U.deg)``. The ``incl`` and
    ``az_rot`` angles default to zero, but ``pa`` defaults to :math:`270^\circ` following
@@ -380,7 +380,7 @@ corresponding keyword argument. For example for a
     from scipy.spatial.transform import Rotation
     SPHSource(rotation=Rotation.from_matrix(np.eye(3)), ...)
 
-or for a :class:`~martini._L_coords.L_coords` rotation:
+or for a :class:`~martini.L_coords` rotation:
 
 .. code-block:: python
 
@@ -402,14 +402,12 @@ or
     source = SPHSource(...)
     source.rotate(L_coords=L_coords(incl=60 * U.deg, az_rot=0 * U.deg, pa=20 * U.deg))
 
-.. warning::
+.. note::
 
-   A subtlety to be aware of is that repeatedly using :class:`~martini._L_coords.L_coords`
-   on the same object will give a different orientation each time because of the form used
-   for the arbitrary choice used to fix the remaining degree of freedom. This is not
-   recommended. To be clear, initializing the source and using
-   :class:`~martini._L_coords.L_coords` once (with a given set of angles) will always give
-   the same result.
+   An :class:`~martini.L_coords` rotation sets the orientation of the source
+   relative to the axes of the coordinates passed in to MARTINI, whatever rotations were
+   applied before: using the same :class:`~martini.L_coords` repeatedly gives
+   the same orientation each time.
 
 Saving and loading coordinate transformations
 +++++++++++++++++++++++++++++++++++++++++++++
@@ -471,6 +469,10 @@ straightforward to combine with:
     source2 = SPHSource(...)
     source3 = SPHSource(...)
     source = CombinedSource(sources=[source1, source2, source3])
+
+The individual sources are locked by the combined source as soon as they are combined, for
+as long as it exists: set them up (e.g. rotate, translate or mask them) before combining
+them.
 
 The resulting datacube is identical to making individual datacubes from the constituent
 sources and summing them. Some log messages, however, may be more approximate than usual,
@@ -571,6 +573,7 @@ Let's look at a more realistic example from the TNG simulations.
 
 .. code-block:: python
 
+    from astropy.coordinates import SkyCoord
     from martini.sources import TNGSource
 
     tng_source = TNGSource(
@@ -578,6 +581,7 @@ Let's look at a more realistic example from the TNG simulations.
         99,
         572840,
         api_key="your-tng-api-key-goes-here",
+        position=SkyCoord(ra=0 * U.deg, dec=0 * U.deg, distance=10 * U.Mpc),
     )
     tng_source.preview(fig=5)
 
@@ -588,15 +592,18 @@ Let's look at a more realistic example from the TNG simulations.
 
 The preview function scales the axes to enclose all particles in the source. In this case
 we're mostly seeing the hot circumgalactic gas extending out beyond 200 kpc. The ``lim``
-keyword argument sets the (absolute value) offset from the centre shown in the preview,
-and the ``vlim`` keyword argument similarly limits the velocity offset from zero. Note
+keyword argument sets the (absolute value) angular offset from the centre shown in the
+preview, and the ``vlim`` keyword argument similarly limits the velocity offset from
+zero. Note
 that these keyword arguments have no influence on the particles contained in the source,
 just on what's visible in the preview. Let's take a guess at the likely size of a disc and
 see what's there.
 
 .. code-block:: python
 
-    tng_source.preview(fig=6, lim=20 * U.kpc, vlim=300 * U.km / U.s)
+    # 20 kpc at the distance of the source, as an angle:
+    lim = (20 * U.kpc / tng_source.distance).to(U.deg, U.dimensionless_angles())
+    tng_source.preview(fig=6, lim=lim, vlim=300 * U.km / U.s)
 
 .. image:: preview6.png
     :width: 800

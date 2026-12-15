@@ -87,7 +87,7 @@ class EAGLESource(SPHSource):
         the one eventually placed in the plane of the "sky". Cannot be used at the same
         time as ``L_coords``.
 
-    L_coords : ~martini.L_coords.L_coords, optional
+    L_coords : ~martini.L_coords, optional
         A named tuple specifying 3 angles. Import it as ``from martini import L_coords``.
         The angles are used to orient the galaxy relative to its angular momentum vector,
         "L". The routine will first identify a preferred plane based on the angular
@@ -124,7 +124,7 @@ class EAGLESource(SPHSource):
         db_user: str,
         db_key: str | None = None,
         subBoxSize: U.Quantity[U.kpc] = 50.0 * U.kpc,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
         print_query: bool = False,
@@ -175,7 +175,7 @@ class EAGLESource(SPHSource):
             eagle_data = EagleSnapshot(snapFile)
             region = np.vstack((centre - subBoxSize, centre + subBoxSize)).T.flatten()
             eagle_data.select_region(*region)
-            lbox = f["/Header"].attrs["BoxSize"] * U.Mpc / h
+            lbox = f["/Header"].attrs["BoxSize"] * U.Mpc * a / h  # physical
             fH = f["/RuntimePars"].attrs["InitAbundance_Hydrogen"]
             fHe = f["/RuntimePars"].attrs["InitAbundance_Helium"]
             proton_mass = f["/Constants"].attrs["PROTONMASS"] * U.g
@@ -203,8 +203,8 @@ class EAGLESource(SPHSource):
                 * find_fwhm(_WendlandC2Kernel().kernel),
                 "m_g": (fetch("Mass") * code_to_g).to(U.Msun),
             }
-            rho_g = fetch("Density") * U.g * U.cm**-3
-            SFR_g = fetch("StarFormationRate")
+            rho_g = (fetch("Density") * code_to_g / code_to_cm**3).to(U.g * U.cm**-3)
+            SFR_g = fetch("StarFormationRate") * U.Msun / U.yr
             Habundance_g = fetch("ElementAbundance/Hydrogen")
 
         particles["fHI_g"] = (
@@ -230,8 +230,8 @@ class EAGLESource(SPHSource):
             particles[k] = v[mask]
 
         particles["xyz_g"] -= cop
-        particles["xyz_g"][particles["xyz_g"] > lbox / 2.0] -= lbox.to(U.kpc)
-        particles["xyz_g"][particles["xyz_g"] < -lbox / 2.0] += lbox.to(U.kpc)
+        lbox = lbox.to(U.kpc)
+        particles["xyz_g"] = (particles["xyz_g"] + lbox / 2) % lbox - lbox / 2
         particles["vxyz_g"] -= vcent
 
         super().__init__(
