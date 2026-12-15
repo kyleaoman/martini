@@ -698,19 +698,70 @@ class TestSPHSource:
         s._init_pixcoords(dc_zeros)
         assert s.pixcoords.shape == (3, mask.sum())
 
-    def test_apply_badmask(self, s):
-        """Check that bad masks are rejected."""
-        with pytest.raises(
-            ValueError, match="Mask must have same length as particle arrays."
-        ):
-            s.apply_mask(np.array([1, 2, 3]))
+    @pytest.mark.parametrize(
+        "indices",
+        (
+            [4, 0, 2],  # reordered
+            [2, 2, 0],  # repeated
+            [-1, 1],  # counted from the end
+            np.array([3], dtype=np.uint8),
+            slice(2, 8, 3),
+            slice(None, 3),
+            slice(-2, None),
+            slice(3, None, -2),
+            ...,  # all particles
+        ),
+    )
+    def test_apply_mask_indices(self, s, indices):
+        """Check that integer indices (or a slice, or ...) select particles as numpy."""
+        xyz = s.coordinates_g.get_xyz()
+        expected = xyz[:, indices]
+        s.apply_mask(indices)
+        assert s.npart == expected.shape[1]
+        assert U.allclose(s.coordinates_g.get_xyz(), expected)
 
-    @pytest.mark.parametrize("dtype", (bool, int))
-    def test_apply_mask_all(self, s, dc_zeros, dtype):
+    @pytest.mark.parametrize("function", (np.nonzero, np.where))
+    def test_apply_mask_nonzero(self, s, function):
+        """Check that the tuple of indices from np.nonzero (or np.where) can be used."""
+        xyz = s.coordinates_g.get_xyz()
+        selected = xyz[0] > 0 * U.kpc
+        s.apply_mask(function(selected))
+        assert U.allclose(s.coordinates_g.get_xyz(), xyz[:, selected])
+
+    @pytest.mark.parametrize(
+        ("mask", "error", "match"),
+        (
+            (np.ones(3, dtype=bool), ValueError, "Mask must have same length"),
+            (np.array([[0, 1]]), ValueError, "must be one-dimensional"),
+            (np.ones(1000, dtype=float), IndexError, None),
+            ((np.array([1]), np.array([2])), ValueError, "single index"),
+            ([(1,), (2,)], ValueError, "must be one-dimensional"),
+            (3, ValueError, "must be one-dimensional"),
+            (np.array([0, 1000]), IndexError, None),
+        ),
+    )
+    def test_apply_badmask(self, s, mask, error, match):
+        """Check that bad masks are rejected, leaving the source unchanged."""
+        assert s.npart == 1000
+        with pytest.raises(error, match=match):
+            s.apply_mask(mask)
+        assert s.npart == 1000
+
+    @pytest.mark.parametrize(
+        "mask",
+        (
+            np.zeros(1000, dtype=bool),
+            np.array([], dtype=int),
+            [],
+            slice(0, 0),
+            np.nonzero(np.zeros(1000, dtype=bool)),
+        ),
+    )
+    def test_apply_mask_all(self, s, dc_zeros, mask):
         """Check that masking out all particles leaves a consistent empty source."""
         s._init_skycoords()
         s._init_pixcoords(dc_zeros, n_px_los=8)
-        s.apply_mask(np.zeros(s.npart, dtype=dtype))
+        s.apply_mask(mask)
         assert s.npart == 0
         assert s.coordinates_g.shape == (0,)
         assert s.skycoords.shape == (0,)
@@ -2817,6 +2868,39 @@ class TestCombinedSource:
         assert combined_source.skycoords.shape == (n2,)
         assert combined_source.spectralcoords.target.shape == (n2,)
         assert combined_source.pixcoords.shape == (3, n2)
+
+    def test_apply_mask_indices(self, combined_source):
+        """
+        Check that integer indices select particles across the combined sources.
+
+        The particles of each combined source remain together.
+        """
+        n1 = combined_source.sources[0].npart
+        xyz = combined_source.coordinates_g.get_xyz()
+        selected = [n1 + 1, 0, n1 - 1, 0]  # from both sources, reordered, repeated
+        combined_source.apply_mask(selected)
+        assert combined_source.sources[0].npart == 3
+        assert combined_source.sources[1].npart == 1
+        assert U.allclose(
+            combined_source.coordinates_g.get_xyz(), xyz[:, [0, n1 - 1, 0, n1 + 1]]
+        )
+
+    def test_apply_mask_nonzero_and_ellipsis(self, combined_source):
+        """Check np.nonzero indices and ``...`` (all particles) for combined sources."""
+        npart = combined_source.npart
+        combined_source._init_skycoords()  # derived per-particle fields are masked too
+        xyz = combined_source.coordinates_g.get_xyz()
+        skycoords = combined_source.skycoords
+        combined_source.apply_mask(...)
+        assert combined_source.npart == npart
+        selected = np.arange(npart) % 2 == 0
+        combined_source.apply_mask(np.nonzero(selected))
+        assert U.allclose(combined_source.coordinates_g.get_xyz(), xyz[:, selected])
+        assert combined_source.skycoords.shape == (selected.sum(),)
+        assert U.allclose(
+            combined_source.skycoords.cartesian.xyz,
+            skycoords.cartesian.xyz[:, selected],
+        )
 
     def test_apply_badmask(self, combined_source):
         """Check that a mask of the wrong length is rejected."""

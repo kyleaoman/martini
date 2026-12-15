@@ -19,11 +19,12 @@ from martini.sources.sph_source import (
     _datacube_coordinates,
     _spectralcoords_from,
 )
-from .._locking import _ParticleData, _select_particles
+from .._locking import _ParticleData, _particle_index, _select_particles
 from .._recording import _recorded_init, _recorded_call
 from ..datacube import DataCube
 from ..L_coords import L_coords
 from scipy.spatial.transform import Rotation
+from types import EllipsisType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -1232,7 +1233,9 @@ class CombinedSource(SPHSource):
         )
 
     @_recorded_call
-    def apply_mask(self, mask: np.ndarray) -> None:
+    def apply_mask(
+        self, mask: np.ndarray | list | tuple | slice | EllipsisType
+    ) -> None:
         """
         Remove particles from source arrays according to a mask.
 
@@ -1241,21 +1244,28 @@ class CombinedSource(SPHSource):
 
         Parameters
         ----------
-        mask : ~numpy.ndarray
-            Boolean mask. Remove particles with indices corresponding to ``False`` values
-            from the source arrays. Masking out all particles (of some or all of the
-            combined sources) is allowed, leaving empty sources.
+        mask : ~numpy.ndarray, list, tuple, slice or Ellipsis
+            Boolean mask, with one element per particle: remove particles with indices
+            corresponding to ``False`` values from the source arrays. Or integer indices
+            or a slice of the particles to keep, used as a :mod:`numpy` index (e.g.
+            integer indices may reorder or repeat particles, but the particles of each
+            combined source remain together). Masking out all particles (of some or all
+            of the combined sources) is allowed, leaving empty sources.
         """
         self._check_unlocked(action="apply a mask to")
-        mask = np.asarray(mask, dtype=bool)
-        if mask.size != self.npart:
-            raise ValueError("Mask must have same length as particle arrays.")
+        index = _particle_index(mask, self.npart)
+        if isinstance(index, EllipsisType):
+            return
+        selected = np.arange(self.npart)[index]
         for source, source_slice in zip(self.sources, self._source_slices()):
+            in_source = (selected >= source_slice.start) & (
+                selected < source_slice.stop
+            )
             with source._changes_by_owner(self):
-                source.apply_mask(mask[source_slice])
+                source.apply_mask(selected[in_source] - source_slice.start)
         # the combined coordinates are stored by the combined source:
         for name in self._derived_fields:
-            setattr(self, name, _select_particles(getattr(self, name), mask))
+            setattr(self, name, _select_particles(getattr(self, name), index))
 
     def rotate(
         self,

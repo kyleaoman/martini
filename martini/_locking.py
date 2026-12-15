@@ -10,6 +10,7 @@ restore them when released.
 import contextlib
 import weakref
 from collections.abc import Generator
+from types import EllipsisType
 from typing import Generic, TypeVar, Union, cast
 import numpy as np
 import astropy.units as U
@@ -355,6 +356,54 @@ class _Lockable(object):
         self._owner = None
 
 
+def _particle_index(
+    mask: np.ndarray | list | tuple | slice | EllipsisType, n_particles: int
+) -> np.ndarray | slice | EllipsisType:
+    """
+    Check a selection of particles, and get it as an index for per-particle fields.
+
+    Parameters
+    ----------
+    mask : ~numpy.ndarray, list, tuple, slice or Ellipsis
+        Boolean mask with one element per particle, or integer indices or a slice of the
+        selected particles, used as a :mod:`numpy` index (e.g. integer indices may
+        reorder or repeat particles).
+
+    n_particles : int
+        The number of particles.
+
+    Returns
+    -------
+    ~numpy.ndarray or slice
+        The index.
+
+    Raises
+    ------
+    ValueError
+        If a boolean mask does not have one element per particle, if an index array
+        is not one-dimensional, or if a tuple does not contain a single index.
+    """
+    if mask is Ellipsis or isinstance(mask, slice):
+        return mask
+    if isinstance(mask, tuple):
+        # e.g. from np.nonzero or np.where (one index per axis, and there is one axis)
+        if len(mask) != 1:
+            raise ValueError(
+                "A tuple mask must contain a single index (e.g. from np.nonzero), "
+                f"got {len(mask)}."
+            )
+        (mask,) = mask
+        return _particle_index(mask, n_particles)
+    mask = np.asarray(mask)
+    if mask.size == 0:  # e.g. an empty list (of float type), selecting no particles
+        return np.zeros(0, dtype=np.intp)
+    if mask.ndim != 1:
+        raise ValueError("Mask must be one-dimensional.")
+    if mask.dtype == bool and mask.size != n_particles:
+        raise ValueError("Mask must have same length as particle arrays.")
+    return mask
+
+
 class _ParticleCarrier(_Lockable):
     """
     Mixin for lockable objects with per-particle properties.
@@ -416,26 +465,29 @@ class _ParticleCarrier(_Lockable):
             return value
         return _select_particles(value, slice(0, self._n_active))
 
-    def _apply_particle_mask(self, mask: np.ndarray) -> None:
+    def _apply_particle_mask(
+        self, mask: np.ndarray | list | tuple | slice | EllipsisType
+    ) -> None:
         """
         Remove particles from all stored per-particle fields, according to a mask.
 
         Parameters
         ----------
-        mask : ~numpy.ndarray
-            Boolean mask over the particles. Particles corresponding to ``False`` values
-            are removed.
+        mask : ~numpy.ndarray or slice
+            Boolean mask over the particles (particles corresponding to ``False`` values
+            are removed), or integer indices or a slice of the particles to keep, used
+            as a :mod:`numpy` index (see :func:`_particle_index`).
 
         Raises
         ------
         ValueError
-            If the mask does not have one element per particle.
+            If a boolean mask does not have one element per particle.
         """
-        mask = np.asarray(mask, dtype=bool)
-        if mask.size != self._n_particles:
-            raise ValueError("Mask must have same length as particle arrays.")
+        index = _particle_index(mask, self._n_particles)
+        if isinstance(index, EllipsisType):
+            return
         for name in self._base_fields + self._derived_fields:
-            setattr(self, name, _select_particles(getattr(self, name), mask))
+            setattr(self, name, _select_particles(getattr(self, name), index))
 
     def _release(self) -> None:
         """Unlock, restore pruned particles and discard derived fields."""

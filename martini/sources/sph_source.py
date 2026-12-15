@@ -7,6 +7,7 @@ Enables working with any SPH or similar simulation as input.
 from warnings import warn
 import numpy as np
 from scipy.spatial.transform import Rotation
+from types import EllipsisType
 from typing import TYPE_CHECKING, Self, cast
 from astropy.coordinates import (
     BaseRADecFrame,
@@ -1108,7 +1109,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
         return
 
     @_recorded_call
-    def apply_mask(self, mask: np.ndarray) -> None:
+    def apply_mask(
+        self, mask: np.ndarray | list | tuple | slice | EllipsisType
+    ) -> None:
         """
         Remove particles from source arrays according to a mask.
 
@@ -1116,10 +1119,13 @@ class SPHSource(_Recorded, _ParticleCarrier):
 
         Parameters
         ----------
-        mask : ~numpy.ndarray
-            Boolean mask. Remove particles with indices corresponding to ``False`` values
-            from the source arrays. Masking out all particles is allowed, leaving an
-            empty source (that contributes nothing to a mock observation).
+        mask : ~numpy.ndarray, list, tuple, slice or Ellipsis
+            Boolean mask, with one element per particle: remove particles with indices
+            corresponding to ``False`` values from the source arrays. Or integer indices
+            or a slice of the particles to keep, used as a :mod:`numpy` index (e.g.
+            integer indices may reorder or repeat particles). Masking out all particles
+            is allowed, leaving an empty source (that contributes nothing to a mock
+            observation).
         """
         self._check_unlocked(action="apply a mask to")
         self._apply_particle_mask(mask)
