@@ -2390,6 +2390,16 @@ class TestBatched:
 class TestGlobalProfile:
     """Test the functionality of the simplified martini module for global profiles."""
 
+    def test_datacube_copy(self, gp):
+        """Check that the data cube holding the spectrum can be copied."""
+        copy = gp.datacube.copy()
+        assert type(copy) is type(gp.datacube)
+        assert gp.datacube._array.sum() > 0
+        assert U.allclose(copy._array, gp.datacube._array)
+        assert U.allclose(copy.velocity_channel_mids, gp.datacube.velocity_channel_mids)
+        copy._array[...] = 0  # independent of the original
+        assert gp.datacube._array.sum() > 0
+
     def test_search_bypass_matches_search(self, many_particle_source):
         """Check that GlobalProfile's shortcut gives the same overlaps as a search."""
         source = many_particle_source()

@@ -1149,19 +1149,7 @@ class DataCube(_Recorded, _Lockable):
         ~martini.datacube.DataCube
             Copy of the :class:`~martini.datacube.DataCube` object.
         """
-        copy = type(self)(
-            n_px_ra=self.n_px_ra,
-            n_px_dec=self.n_px_dec,
-            n_channels=self.n_channels,
-            px_size=self.px_size,
-            channel_width=self.channel_width,
-            spectral_centre=self.spectral_centre,
-            position=self.position,
-            stokes_axis=self.stokes_axis,
-            specsys=self.specsys,
-            obstime=self.obstime,
-            cube_dtype=self.cube_dtype,
-        )
+        copy = type(self)(**self._init_args())
         copy._pad_ra, copy._pad_dec = self.pad_ra, self.pad_dec
         # WCS.copy() is shallow (shares the underlying Wcsprm), so deep copy:
         copy._wcs = self.wcs.deepcopy()
@@ -1179,6 +1167,32 @@ class DataCube(_Recorded, _Lockable):
         copy.__dict__["_init_record"] = self.__dict__.get("_init_record")
         copy.__dict__["_records"] = list(self.__dict__.get("_records", []))
         return copy
+
+    def _init_args(self) -> dict:
+        """
+        Get the arguments to initialize a data cube configured as this one.
+
+        Used by :meth:`~martini.datacube.DataCube.copy`. Derived classes with other
+        initialization arguments override it.
+
+        Returns
+        -------
+        dict
+            The keyword arguments of ``__init__``.
+        """
+        return dict(
+            n_px_ra=self.n_px_ra,
+            n_px_dec=self.n_px_dec,
+            n_channels=self.n_channels,
+            px_size=self.px_size,
+            channel_width=self.channel_width,
+            spectral_centre=self.spectral_centre,
+            position=self.position,
+            stokes_axis=self.stokes_axis,
+            specsys=self.specsys,
+            obstime=self.obstime,
+            cube_dtype=self.cube_dtype,
+        )
 
     def save_state(self, filename: str, overwrite: bool = False) -> None:
         """
@@ -1386,3 +1400,22 @@ class _GlobalProfileDataCube(DataCube):
         )
 
         return
+
+    def _init_args(self) -> dict:
+        """
+        Get the arguments to initialize a spectrum data cube configured as this one.
+
+        Used by :meth:`~martini.datacube.DataCube.copy`.
+
+        Returns
+        -------
+        dict
+            The keyword arguments of ``__init__``.
+        """
+        return dict(
+            n_channels=self.n_channels,
+            channel_width=self.channel_width,
+            spectral_centre=self.spectral_centre,
+            specsys=self.specsys,
+            cube_dtype=self.cube_dtype,
+        )
