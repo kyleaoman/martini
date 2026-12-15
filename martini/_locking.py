@@ -159,10 +159,12 @@ class _ParticleField(Generic[_FieldType]):
         -------
         object
             The field, a view of its remaining particles (or this descriptor if accessed
-            on the class).
+            on the class). If the object that locked the carrier was deleted without
+            releasing it, it is released first (restoring all particles).
         """
         if carrier is None:
             return cast(_FieldType, self)
+        carrier._release_if_stale()
         return cast(
             _FieldType, carrier._active_view(getattr(carrier, self._private_name))
         )
@@ -439,11 +441,15 @@ class _ParticleCarrier(_Lockable):
         """
         Number of remaining (not pruned) particles.
 
+        If the object that locked this one was deleted without releasing it, it is
+        released first (restoring all particles).
+
         Returns
         -------
         int
             The number of remaining particles.
         """
+        self._release_if_stale()
         return self._n_total if self._n_active is None else self._n_active
 
     def _active_view(self, value: _ParticleData) -> _ParticleData:
@@ -461,6 +467,7 @@ class _ParticleCarrier(_Lockable):
             The field itself if no particles are pruned, otherwise a view of the
             remaining particles, which are stored first in the arrays.
         """
+        self._release_if_stale()
         if self._n_active is None:
             return value
         return _select_particles(value, slice(0, self._n_active))

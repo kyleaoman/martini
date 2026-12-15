@@ -863,6 +863,7 @@ class CombinedSource(SPHSource):
             field. Otherwise, the field concatenated from the sources each time it is
             accessed.
         """
+        self._release_if_stale()
         if self._has_storage:
             return self._active_view(getattr(self, "_" + name))
         return self._concatenate_field(name)
@@ -1074,6 +1075,7 @@ class CombinedSource(SPHSource):
         RuntimeError
             If the field is not initialized.
         """
+        self._release_if_stale()
         value = getattr(self, "_" + name)
         if value is None:
             raise RuntimeError(f"Call {init_method} before accessing {name}.")
@@ -1193,6 +1195,7 @@ class CombinedSource(SPHSource):
             offsets from source distance in pixel units. ``None`` if these have not been
             initialized.
         """
+        self._release_if_stale()
         return self._active_view(self._los_distance_pixcoords)
 
     @los_distance_pixcoords.setter
@@ -1222,6 +1225,7 @@ class CombinedSource(SPHSource):
             velocities in the spectral reference frame of the datacube (radio
             convention). ``None`` if these have not been initialized.
         """
+        self._release_if_stale()
         return self._active_view(self._specsys_velocities)
 
     @specsys_velocities.setter

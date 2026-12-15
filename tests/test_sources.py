@@ -3165,6 +3165,41 @@ class TestSourceLocking:
             s._prune_particles(np.ones(s.npart + 1, dtype=bool))
 
     @pytest.mark.parametrize("combined", (False, True))
+    @pytest.mark.parametrize("read", ("npart", "m_g", "pixcoords"))
+    def test_stale_lock_released_on_read(
+        self, s, combined_source, dc_zeros_basic, read, combined
+    ):
+        """
+        Check that a source whose owner was deleted is released when particles are read.
+
+        The owner (e.g. a Martini object not used in a ``with`` block) did not release
+        it, so it still hides its pruned particles until it is used again.
+        """
+        source = combined_source if combined else s
+        n = source.npart
+        owner = _Owner()
+        source._lock(owner)
+        source._init_skycoords()
+        source._init_pixcoords(dc_zeros_basic)
+        source._prune_particles(np.arange(n) < 2)
+        assert source.npart == 2
+        del owner
+        gc.collect()
+        if read == "pixcoords" and combined:
+            # derived for the owner, discarded with the release (a combined source
+            # raises for an uninitialized field):
+            with pytest.raises(RuntimeError, match="before accessing pixcoords"):
+                getattr(source, read)
+        else:
+            value = getattr(source, read)
+            if read == "pixcoords":
+                assert value is None  # derived for the owner, discarded
+            elif read == "m_g":
+                assert value.size == n
+        assert source._owner is None
+        assert source.npart == n
+
+    @pytest.mark.parametrize("combined", (False, True))
     def test_unlock_restores(self, s, combined_source, dc_zeros_basic, combined):
         """Check that releasing a source restores all particles and clears coordinates."""
         source = _labelled(combined_source if combined else s)
