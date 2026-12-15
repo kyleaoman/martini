@@ -1579,6 +1579,11 @@ class _GaussianKernel(_BaseSPHKernel):
 
     @_recorded_init
     def __init__(self, truncate: float = 3.0) -> None:
+        if not np.isfinite(truncate):
+            raise ValueError(
+                f"GaussianKernel truncation must be finite, got {truncate} (use e.g. "
+                "truncate=6.0 for a practically untruncated kernel)."
+            )
         self.truncate = truncate
         if self.truncate < 2:
             raise RuntimeError(

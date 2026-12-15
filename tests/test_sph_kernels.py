@@ -187,6 +187,13 @@ class TestSPHKernels:
         # still converge to the right answer, but is a poor approximation on geometric
         # grounds
 
+    @pytest.mark.parametrize("kernel", (_GaussianKernel, GaussianKernel))
+    @pytest.mark.parametrize("truncate", (np.inf, -np.inf, np.nan))
+    def test_Gaussian_truncate_not_finite(self, kernel, truncate):
+        """Check that a truncation that is not finite is rejected."""
+        with pytest.raises(ValueError, match="truncation must be finite"):
+            kernel(truncate=truncate)
+
     @pytest.mark.parametrize("truncate", (1.0, 2.0, 3.0, 4.0, 5.0, 6.0))
     def test_kernel_validation_Gaussian(self, truncate):
         """
