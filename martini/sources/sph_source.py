@@ -286,7 +286,7 @@ class SPHSource(_Recorded, _ParticleCarrier):
         the one eventually placed in the plane of the "sky". Cannot be used at the same
         time as ``L_coords``.
 
-    L_coords : ~martini.L_coords.L_coords, optional
+    L_coords : ~martini.L_coords, optional
         A named tuple specifying 3 angles. Import it as ``from martini import L_coords``.
         The angles are used to orient the galaxy relative to its angular momentum vector,
         "L". The routine will first identify a preferred plane based on the angular
@@ -1239,9 +1239,9 @@ class SPHSource(_Recorded, _ParticleCarrier):
             type of object can be initialized from many ways of specifying rotations:
             rotation matrices, Euler angles, quaternions, etc. Refer to the :mod:`scipy`
             documentation for details.
-        L_coords : ~martini.L_coords.L_coords, optional
+        L_coords : ~martini.L_coords, optional
             The angles ``incl``, ``az_rot`` and ``pa`` (see
-            :class:`~martini.L_coords.L_coords`). The routine will first identify a
+            :class:`~martini.L_coords`). The routine will first identify a
             preferred plane based on the angular momenta of the central 1/3 of HI gas.
             This plane will then be rotated to lie in the plane of the "sky" (``y-z``
             plane), rotated by ``az_rot`` around the angular momentum vector (rotation

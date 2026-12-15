@@ -1,6 +1,7 @@
 """Test consistency of code version numbers."""
 
 import importlib.metadata
+import json
 import martini
 
 
@@ -12,10 +13,7 @@ class TestVersion:
         assert importlib.metadata.version("astromartini") == martini.__version__
 
     def test_codemeta_version(self):
-        """Check that codemeta version matches version file."""
+        """Check that codemeta.json is valid JSON, with the version of the package."""
         with open("codemeta.json") as f:
-            codemeta_content = f.read()
-        assert (
-            f'"version": "{importlib.metadata.version("astromartini")}",'
-            in codemeta_content
-        )
+            codemeta = json.load(f)
+        assert codemeta["version"] == importlib.metadata.version("astromartini")

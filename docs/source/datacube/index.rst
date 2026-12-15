@@ -31,7 +31,7 @@ Initialization parameters
 The footprint of the mock observation on the sky is set by the four parameters:
 ``position``, ``px_size``, ``n_px_ra``, ``n_px_dec``. The ``position`` is an
 :class:`~astropy.coordinates.SkyCoord` (any distance or velocity that it has is ignored),
- and it may specify a coordinate frame (otherwise ICRS is assumed).
+and it may specify a coordinate frame (otherwise ICRS is assumed).
 It is recommended to choose even numbers of pixels along each axis for ``n_px_ra`` (RA
 axis) and ``n_px_dec`` (Dec axis). The ``position`` then controls the location of the
 boundary between the two centremost pixels along each axis, the the boundaries of pixels
@@ -258,27 +258,27 @@ Properties of the data cube
 You can access the World Coordinate System (WCS) as a :class:`~astropy.wcs.WCS` object
 with (assuming ``datacube = DataCube(...)``:
 
- - :attr:`datacube.wcs`
+ - :attr:`datacube.wcs <martini.datacube.DataCube.wcs>`
 
 The channel edges and centres in their intrinsic units (those in which they are evenly
 spaced) can be accessed as:
 
- - :attr:`datacube.channel_mids`
- - :attr:`datacube.channel_edges`
+ - :attr:`datacube.channel_mids <martini.datacube.DataCube.channel_mids>`
+ - :attr:`datacube.channel_edges <martini.datacube.DataCube.channel_edges>`
 
 or obtained with specifically frequency or velocity dimensions with:
 
- - :attr:`datacube.frequency_channel_mids`
- - :attr:`datacube.frequency_channel_edges`
- - :attr:`datacube.velocity_channel_mids`
- - :attr:`datacube.velocity_channel_edges`
+ - :attr:`datacube.frequency_channel_mids <martini.datacube.DataCube.frequency_channel_mids>`
+ - :attr:`datacube.frequency_channel_edges <martini.datacube.DataCube.frequency_channel_edges>`
+ - :attr:`datacube.velocity_channel_mids <martini.datacube.DataCube.velocity_channel_mids>`
+ - :attr:`datacube.velocity_channel_edges <martini.datacube.DataCube.velocity_channel_edges>`
 
 Iterators over the data cube slices in frequency (i.e. "channel maps") and over the
 spectra in each pixel can be obtained as:
 
- - :attr:`datacube.spatial_slices`
- - :attr:`datacube.channel_maps` (same as ``spatial_slices``)
- - :attr:`datacube.spectra`
+ - :attr:`datacube.spatial_slices <martini.datacube.DataCube.spatial_slices>`
+ - :attr:`datacube.channel_maps <martini.datacube.DataCube.channel_maps>` (same as ``spatial_slices``)
+ - :attr:`datacube.spectra <martini.datacube.DataCube.spectra>`
 
 Saving, loading & copying the data cube state
 +++++++++++++++++++++++++++++++++++++++++++++

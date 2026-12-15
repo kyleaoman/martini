@@ -83,7 +83,7 @@ Similar to the preview functionality of the :doc:`source module </sources/index>
 feature that it can obtain information from the :class:`~martini.datacube.DataCube` member
 to draw the boundaries of the observation. The following example sets up a
 :class:`~martini.martini.Martini` instance similar to the one used in MARTINI's
-:func:`~martini._demo.demo` and generates a preview figure.
+:func:`~martini.demo` and generates a preview figure.
 
 .. code-block:: python
 

@@ -1286,9 +1286,9 @@ class CombinedSource(SPHSource):
             type of object can be initialized from many ways of specifying rotations:
             rotation matrices, Euler angles, quaternions, etc. Refer to the :mod:`scipy`
             documentation for details.
-        L_coords : ~martini.L_coords.L_coords, optional
+        L_coords : ~martini.L_coords, optional
             The angles ``incl``, ``az_rot`` and ``pa`` (see
-            :class:`~martini.L_coords.L_coords` and
+            :class:`~martini.L_coords` and
             :meth:`~martini.sources.sph_source.SPHSource.rotate`).
 
         Raises

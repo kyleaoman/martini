@@ -1,7 +1,7 @@
 """
 Demonstrate basic usage of :mod:`martini`.
 
-The :func:`~martini._demo.demo_source` and :func:`~martini._demo.demo` functions
+The :func:`~martini.demo_source` and :func:`~martini.demo` functions
 demonstrate an example configuration and usage of the package.
 """
 
