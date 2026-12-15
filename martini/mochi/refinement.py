@@ -3,12 +3,11 @@
 from abc import ABCMeta, abstractmethod
 import numpy as np
 from typing import TYPE_CHECKING
-from martini._util import NUMBA_AVAILABLE, resolve_ncpu
+from martini._util import NUMBA_AVAILABLE, numba_threads, resolve_ncpu
 from martini._recording import _Recorded, _recorded_init
 from martini._grid_search import (
     Octree,
     _OctreeArrays,
-    _threads,
     find_grid_intersections,
 )
 from martini.mochi._dtypes import CELL_DTYPE as _CELL_DTYPE
@@ -599,7 +598,7 @@ class _CompiledRefinement(_BaseRefinementStrategy):
         n_cells = 0
         size = root_size
         depth = 0
-        with _threads(ncpu):
+        with numba_threads(ncpu):
             for level in range(stop_iter + 1):
                 depth = level
                 n_level = corners.shape[0]

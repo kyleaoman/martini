@@ -298,6 +298,7 @@ class Mochi(Martini):
         spectral: bool = False,
         mass: bool = False,
         los_distance: bool = True,
+        quiet: bool | None = None,
     ) -> None:
         """
         Identify and remove particles that cannot contribute to the DataCube.
@@ -324,6 +325,10 @@ class Mochi(Martini):
             If ``True``, prune particles that fall outside the line-of-sight distance
             extent of the region.
 
+        quiet : bool, optional
+            If ``True``, suppress output to stdout. If specified, takes precedence over
+            ``quiet`` parameter of class.
+
         Notes
         -----
         Particles are pruned against the full extent of the cell grid, not just the
@@ -335,7 +340,11 @@ class Mochi(Martini):
         before the source is placed in it and pruned.
         """
         super()._prune_particles(
-            spatial=spatial, spectral=spectral, mass=mass, los_distance=los_distance
+            spatial=spatial,
+            spectral=spectral,
+            mass=mass,
+            los_distance=los_distance,
+            quiet=quiet,
         )
 
     @staticmethod

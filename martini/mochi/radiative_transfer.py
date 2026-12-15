@@ -7,9 +7,10 @@ from typing import TYPE_CHECKING
 from martini._util import (
     NUMBA_AVAILABLE,
     _plan_segments,
+    numba_threads,
     resolve_ncpu,
 )
-from martini._grid_search import _balanced_blocks, _threads
+from martini._grid_search import _balanced_blocks
 from martini._recording import _Recorded, _recorded_init
 from martini.datacube import DataCube
 from martini.spectral_models import (
@@ -344,7 +345,7 @@ class OpticallyThinRadiativeTransfer(_BaseRadiativeTransfer):
                 cells_begin[batch], cells_end[batch], image_shape
             )
             if compiled:
-                with _threads(ncpu):
+                with numba_threads(ncpu):
                     _insert_cell_spectra_loop(
                         cube,
                         spectra.values.view(np.ndarray),
