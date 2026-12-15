@@ -327,6 +327,7 @@ class TNGSource(SPHSource):
                     data_header["HubbleParam"] = cf["Header"].attrs["HubbleParam"]
                     data_header["Redshift"] = cf["Header"].attrs["Redshift"]
                     data_header["Time"] = cf["Header"].attrs["Time"]
+                    data_header["BoxSize"] = cf["Header"].attrs["BoxSize"]
                 if len(data_sub) == 0:
                     data_sub["SubhaloPos"] = cf[f"{subID}"].attrs["pos"]
                     data_sub["SubhaloVel"] = cf[f"{subID}"].attrs["vel"]
@@ -453,6 +454,8 @@ class TNGSource(SPHSource):
         hsm_g = 2.5 * r_cell * find_fwhm(_CubicSplineKernel().kernel)
         xyz_centre = data_sub["SubhaloPos"] * (a / h) << U.kpc
         xyz_g -= xyz_centre
+        box_size = data_header["BoxSize"] * (a / h) << U.kpc
+        xyz_g = (xyz_g + box_size / 2) % box_size - box_size / 2
         # (SubhaloVel is a peculiar velocity already, unlike the particle Velocities)
         vxyz_centre = data_sub["SubhaloVel"] << U.km / U.s
         vxyz_g -= vxyz_centre

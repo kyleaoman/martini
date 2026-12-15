@@ -1929,58 +1929,59 @@ class TestSimbaSource:
 class TestTNGSource:
     """Test the functionality of the TNG-specific source module."""
 
-    def test_local_cutout(self, tmp_path, h5py):
+    @pytest.mark.slow
+    def test_local_cutout(self, tmp_path_factory):
         """
         Check a TNGSource made from a local cutout (no download needed).
 
-        The cutout is a tiny fake (full snapshot) cutout. The coordinate frame and
-        peculiar velocity given must reach the source.
+        A cutout is downloaded once (to a ``cutout_dir``), then used from the local
+        copy (with no valid API key). The coordinate frame and peculiar velocity given
+        must reach the source.
         """
-        from martini.sources.tng_source import cutout_file
-
-        simulation, snapshot, subhalo_id, halo_id = "TNG100-1", 99, 7, 3
-        n = 5
-        np.save(
-            tmp_path / f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
-            halo_id,
+        assert "TNG_API_KEY" in os.environ or os.path.isfile("examples/tng_api.key")
+        # if the secret isn't available (e.g. github workflow on fork) then skip
+        if "TNG_API_KEY" in os.environ and not os.environ["TNG_API_KEY"]:
+            pytest.skip("TNG API key not available.")
+        if "TNG_API_KEY" in os.environ:
+            api_key = os.environ["TNG_API_KEY"]
+        else:  # running locally
+            with open("examples/tng_api.key") as f:
+                api_key = f.read()
+        simulation, snapshot, subhalo_id = "TNG100-1", 99, 694695
+        cutout_dir = str(tmp_path_factory.mktemp("tng_cutouts"))
+        position = SkyCoord(
+            0 * U.deg,
+            0 * U.deg,
+            distance=4 * U.Mpc,
+            radial_velocity=50 * U.km / U.s,
+            frame=FK5(),
         )
-        rng = np.random.default_rng(0)
-        position = np.array([1000.0, 2000.0, 3000.0])  # ckpc/h
-        with h5py.File(tmp_path / cutout_file(simulation, snapshot, halo_id), "w") as f:
-            f.create_group("Header").attrs.update(
-                {"HubbleParam": 0.7, "Redshift": 0.0, "Time": 1.0}
+        try:
+            downloaded = TNGSource(
+                simulation,
+                snapshot,
+                subhalo_id,
+                api_key=api_key,
+                cutout_dir=cutout_dir,
+                position=position,
             )
-            f.create_group(f"{subhalo_id}").attrs.update(
-                {"pos": position, "vel": np.zeros(3)}
-            )
-            gas = f.create_group("PartType0")
-            gas["Masses"] = np.full(n, 1.0e-4)  # 1e10 Msun / h
-            gas["Velocities"] = rng.normal(0, 50, (n, 3))  # km/s
-            gas["InternalEnergy"] = np.full(n, 100.0)  # (km/s)^2
-            gas["ElectronAbundance"] = np.full(n, 0.01)
-            gas["NeutralHydrogenAbundance"] = np.full(n, 0.9)
-            gas["StarFormationRate"] = np.zeros(n)  # Msun / yr
-            gas["Density"] = np.full(n, 1.0e-3)  # 1e10 Msun / h / (ckpc / h)^3
-            gas["CenterOfMass"] = position + rng.normal(0, 5, (n, 3))  # ckpc/h
-            gas["GFM_Metals"] = np.tile([0.76] + [0.0] * 9, (n, 1))
+        except HTTPError as error:
+            if tng_server_issue(str(error)):
+                pytest.xfail("Failed, but due to TNG server issue.")
+            raise
         source = TNGSource(
             simulation,
             snapshot,
             subhalo_id,
             api_key="not used with a local cutout",
-            cutout_dir=str(tmp_path),
-            position=SkyCoord(
-                0 * U.deg,
-                0 * U.deg,
-                distance=4 * U.Mpc,
-                radial_velocity=50 * U.km / U.s,
-                frame=FK5(),
-            ),
+            cutout_dir=cutout_dir,
+            position=position,
         )
-        assert source.npart == n
+        assert source.npart == downloaded.npart > 0
+        assert U.allclose(source.m_g, downloaded.m_g)
         assert isinstance(source.coordinate_frame, FK5)
         assert source.vpeculiar == 50 * U.km / U.s
-        assert (source.mHI_g > 0).all()
+        assert (source.mHI_g >= 0).all() and (source.mHI_g > 0).any()
 
     def test_notebook_version(self):
         """Check that notebook installs current verison of martini."""
@@ -2083,6 +2084,59 @@ class TestTNGSource:
                 if tng_server_issue(str(error)):
                     pytest.xfail("Failed, but due to TNG server issue.")
                 raise
+
+    @pytest.mark.slow
+    def test_periodic_wrap(self, tmp_path_factory, h5py):
+        """
+        Check that the particles of a halo across the edge of the box are wrapped.
+
+        Subhalo 694695 of TNG100-1 (snapshot 99) is 0.6 ckpc/h from the ``x = 0`` face of
+        the periodic box, so many of the gas cells of its group have coordinates near
+        the opposite face (``x`` near the box size).
+        """
+        from martini.sources.tng_source import cutout_file
+
+        assert "TNG_API_KEY" in os.environ or os.path.isfile("examples/tng_api.key")
+        # if the secret isn't available (e.g. github workflow on fork) then skip
+        if "TNG_API_KEY" in os.environ and not os.environ["TNG_API_KEY"]:
+            pytest.skip("TNG API key not available.")
+        if "TNG_API_KEY" in os.environ:
+            api_key = os.environ["TNG_API_KEY"]
+        else:  # running locally
+            with open("examples/tng_api.key") as f:
+                api_key = f.read()
+        simulation, snapshot, subhalo_id = "TNG100-1", 99, 694695
+        cutout_dir = str(tmp_path_factory.mktemp("tng_cutouts"))
+        try:
+            source = TNGSource(
+                simulation,
+                snapshot,
+                subhalo_id,
+                api_key=api_key,
+                cutout_dir=cutout_dir,
+                position=SkyCoord(0.0 * U.deg, 0.0 * U.deg, distance=4 * U.Mpc),
+                rotation=Rotation.identity(),
+            )
+        except HTTPError as error:
+            if tng_server_issue(str(error)):
+                pytest.xfail("Failed, but due to TNG server issue.")
+            raise
+        halo_id = np.load(
+            os.path.join(
+                cutout_dir,
+                f"martini-cutout-grnr-{simulation}-{snapshot}-{subhalo_id}.npy",
+            )
+        )
+        with h5py.File(
+            os.path.join(cutout_dir, cutout_file(simulation, snapshot, halo_id)), "r"
+        ) as f:
+            box_size = f["Header"].attrs["BoxSize"]
+            x = f["PartType0/CenterOfMass"][:, 0]
+        # the group is across the box edge:
+        assert (x < 0.01 * box_size).any() and (x > 0.99 * box_size).any()
+        # the particles are wrapped around the centre, on both sides:
+        assert np.abs(source.coordinates_g.get_xyz()).max() < 1 * U.Mpc
+        assert (source.coordinates_g.x < 0).any() and (source.coordinates_g.x > 0).any()
 
 
 class TestFIRESource:
