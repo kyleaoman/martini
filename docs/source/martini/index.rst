@@ -47,12 +47,13 @@ Using the component modules
 +++++++++++++++++++++++++++
 
 The :class:`~martini.martini.Martini` object takes ownership of the module instances
-passed to it (source, data cube, beam, noise and SPH kernel) while it uses them: they are
-"locked", so they cannot be modified (for instance the source cannot be rotated) or passed
-to another :class:`~martini.martini.Martini` object at the same time. Creating the
-:class:`~martini.martini.Martini` object in a ``with`` block, as above, unlocks the
-component modules at the end of the block, so that they can be used again - for example to
-make another mock observation of the same source from a different viewing angle:
+passed to it (source, data cube, beam, noise, SPH kernel and spectral model) while it uses
+them: they are "locked", so they cannot be modified (for instance the source cannot be
+rotated) or passed to another :class:`~martini.martini.Martini` object at the same time.
+Creating the :class:`~martini.martini.Martini` object in a ``with`` block, as above,
+unlocks the component modules at the end of the block, so that they can be used again -
+for example to make another mock observation of the same source from a different viewing
+angle:
 
 .. code-block:: python
 
@@ -82,7 +83,7 @@ Similar to the preview functionality of the :doc:`source module </sources/index>
 feature that it can obtain information from the :class:`~martini.datacube.DataCube` member
 to draw the boundaries of the observation. The following example sets up a
 :class:`~martini.martini.Martini` instance similar to the one used in MARTINI's
-:func:`~martini._demo.demo` and generates a preview figure.
+:func:`~martini.demo` and generates a preview figure.
 
 .. code-block:: python
 
@@ -232,7 +233,7 @@ Acceleration and parallelization
 New in ``v3``, many of the core routines are now implemented with :mod:`numba`
 "just-in-time" compiled code. It is strongly recommended to install :mod:`numba`.
 :mod:`martini` will still function without :mod:`numba` acceleration but will be
-a factor of several slower. If you do not have :mod:`numba` installed, the code will
+many times slower. If you do not have :mod:`numba` installed, the code will
 produce a warning to remind you.
 
 In addition to being "accelerated" with :mod:`numba`, several critical segments also

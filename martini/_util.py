@@ -17,10 +17,13 @@ from typing import (
 )
 import numpy as np
 import astropy.units as U
+from astropy.wcs.utils import celestial_frame_to_wcs
 from astropy.coordinates import (
     SkyCoord,
     ICRS,
+    FK4,
     BaseRADecFrame,
+    SphericalRepresentation,
     UnitSphericalRepresentation,
     UnitSphericalDifferential,
     UnitSphericalCosLatDifferential,
@@ -56,6 +59,7 @@ _FITS_BITPIX = {
     "float32": -32,
     "float64": -64,
 }
+_FITS_COMPRESSED_EXTENSIONS = (".gz", ".bz2", ".xz")
 
 
 def resolve_ncpu(ncpu: int) -> int:
@@ -92,18 +96,36 @@ def numba_threads(thread_count: int) -> Generator[None, None, None]:
     """
     Temporarily set a desired thread count.
 
+    Does nothing (other than checking ``thread_count``) without :mod:`numba`.
+
     Parameters
     ----------
     thread_count : int
         The number of threads to use. A value of ``-1`` means as many threads as
         available cores.
     """
+    n_threads = resolve_ncpu(thread_count)
+    if not NUMBA_AVAILABLE:
+        yield
+        return
     orig_threads = numba.get_num_threads()
     try:
-        numba.set_num_threads(resolve_ncpu(thread_count))
+        numba.set_num_threads(n_threads)
         yield
     finally:
         numba.set_num_threads(orig_threads)
+
+
+def numba_thread_count() -> int:
+    """
+    Get the number of threads that :mod:`numba` currently uses.
+
+    Returns
+    -------
+    int
+        The number of threads (1 without :mod:`numba`).
+    """
+    return numba.get_num_threads() if NUMBA_AVAILABLE else 1
 
 
 def _to_unit_in_place(
@@ -173,21 +195,18 @@ def _plan_segments(mem_estimate: np.ndarray, allowance: float) -> list[slice]:
     Raises
     ------
     ValueError
-        If any single particle needs more memory than the allowance.
+        If any single particle needs more memory than the allowance, or the allowance is
+        negative (not even an empty batch fits).
     """
-    if np.any(mem_estimate > allowance):
+    if allowance < 0 or np.any(mem_estimate > allowance):
         raise ValueError("Memory allowance insufficient for a single particle.")
-    # Should always have a particle if we get here, but make very sure so we don't
-    # enter an infinite loop:
-    assert len(mem_estimate) > 0, (
-        "Particles processing in batches but no particles present, this is an error."
-    )
+    cumulative = np.cumsum(mem_estimate)
     segments = []
     segment_start = 0
     while segment_start < len(mem_estimate):
-        cumsum = np.cumsum(mem_estimate[segment_start:])
-        segment_length = np.searchsorted(cumsum, allowance, side="right")
-        segment_end = segment_start + int(segment_length)
+        used = cumulative[segment_start - 1] if segment_start > 0 else 0.0
+        segment_end = int(np.searchsorted(cumulative, used + allowance, side="right"))
+        segment_end = max(segment_end, segment_start + 1)
         segments.append(slice(segment_start, segment_end))
         segment_start = segment_end
     return segments
@@ -225,7 +244,7 @@ def deprecated_args(
     combine: Mapping[str | tuple[str, ...], Callable[..., Any]] | None = None,
 ) -> _Decorator:
     """
-    Produce ``DeprecationWarning`` when an argument with a new name is used.
+    Produce ``FutureWarning`` when an argument with a new name is used.
 
     Intended for use as a decorator. Usually each old argument is renamed to its new
     name. Several old arguments can instead be combined into one new argument: if the
@@ -307,11 +326,17 @@ def deprecated_args(
                         f"Keyword argument '{k}' is deprecated. Use "
                         + " and ".join(f"'{name}'" for name in names(new))
                         + " instead.",
-                        DeprecationWarning,
+                        FutureWarning,
+                        stacklevel=2,  # attribute the warning to the caller
                     )
                     if new in combine:
                         to_combine.setdefault(new, {})[k] = v
                         continue
+                    if names(new)[0] in kwargs:
+                        raise TypeError(
+                            f"Keyword argument '{names(new)[0]}' cannot be combined "
+                            f"with the deprecated '{k}'."
+                        )
                     new_kwargs[names(new)[0]] = v
                     continue
                 new_kwargs[k] = v
@@ -446,7 +471,9 @@ _SOURCE_MASS_COMBINE: dict[str | tuple[str, ...], Callable[..., Any]] = {
 }
 
 
-def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:
+def _validate_position(
+    position: SkyCoord, source: bool = False, wcs: bool = False
+) -> SkyCoord:
     """
     Check a position and get it in an RA and Dec frame.
 
@@ -466,6 +493,15 @@ def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:
         and any velocity must include a radial velocity (with or without proper
         motions; proper motions alone are not enough). Otherwise (e.g. the position of
         a data cube), any distance and velocity are not checked.
+
+    wcs : bool, optional
+        If ``True``, the frame must be one that a World Coordinate System (WCS) can
+        represent (e.g. :class:`~astropy.coordinates.ICRS`,
+        :class:`~astropy.coordinates.FK5` or :class:`~astropy.coordinates.FK4`).
+        Positions in other RA and Dec frames (e.g. :class:`~astropy.coordinates.GCRS`,
+        :class:`~astropy.coordinates.HCRS` or :class:`~astropy.coordinates.LSRK`) are
+        then also transformed to :class:`~astropy.coordinates.ICRS`, without their
+        velocities (which cannot always be transformed, e.g. a radial velocity alone).
 
     Returns
     -------
@@ -502,6 +538,60 @@ def _validate_position(position: SkyCoord, source: bool = False) -> SkyCoord:
                 "The velocity of the position of a source must include a radial "
                 "velocity (proper motions alone are not enough)."
             )
-    if isinstance(position.frame, BaseRADecFrame):
+        if isinstance(position.frame, FK4):
+            # astropy transforms velocities from FK4 (with the E-terms of aberration)
+            # numerically, which fails at extragalactic distances
+            raise ValueError(
+                "The position of a source cannot be in the FK4 frame, its velocities "
+                "cannot be transformed reliably. Use e.g. FK5, FK4NoETerms or ICRS "
+                "instead, e.g. position.transform_to(FK5())."
+            )
+    if isinstance(position.frame, BaseRADecFrame) and (
+        not wcs or _has_wcs(position.frame)
+    ):
         return position
-    return position.transform_to(ICRS())
+    if wcs:
+        position = SkyCoord(
+            position.frame.realize_frame(position.data.without_differentials())
+        )
+    try:
+        return position.transform_to(ICRS())
+    except (TypeError, U.UnitsError):
+        # Transformations with a change of origin (e.g. from LSRK or HCRS) need a
+        # distance, which data cube positions may lack. We just need the direction
+        # so assume a huge distance, just for conversion purposes.
+        if not isinstance(position.data, UnitSphericalRepresentation):
+            raise  # pragma: no cover (not a missing distance)
+        transformed = SkyCoord(
+            position.frame.realize_frame(
+                SphericalRepresentation(
+                    position.data.lon, position.data.lat, 1e20 * U.Gpc
+                )
+            )
+        ).transform_to(ICRS())
+        return SkyCoord(
+            transformed.frame.realize_frame(
+                transformed.data.represent_as(UnitSphericalRepresentation)
+            )
+        )
+
+
+def _has_wcs(frame: BaseRADecFrame) -> bool:
+    """
+    Check whether a World Coordinate System (WCS) can represent a coordinate frame.
+
+    Parameters
+    ----------
+    frame : ~astropy.coordinates.builtin_frames.baseradec.BaseRADecFrame
+        The frame.
+
+    Returns
+    -------
+    bool
+        ``True`` if :mod:`astropy` can make a WCS in the frame.
+    """
+    try:
+        celestial_frame_to_wcs(frame)
+    except ValueError:
+        return False
+    return True

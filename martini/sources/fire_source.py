@@ -1,5 +1,5 @@
 """
-Provides the :class:`~martini.sources.magneticum_source.MagneticumSource` class.
+Provides the :class:`~martini.sources.fire_source.FIRESource` class.
 
 Facilitates working with FIRE simulations.
 """
@@ -88,7 +88,7 @@ class FIRESource(SPHSource):
         the one eventually placed in the plane of the "sky". Cannot be used at the same
         time as ``L_coords``.
 
-    L_coords : ~martini.L_coords.L_coords, optional
+    L_coords : ~martini.L_coords, optional
         A named tuple specifying 3 angles. Import it as ``from martini import L_coords``.
         The angles are used to orient the galaxy relative to its angular momentum vector,
         "L". The routine will first identify a preferred plane based on the angular
@@ -121,7 +121,7 @@ class FIRESource(SPHSource):
         assign_hosts: str = "mass",
         convert_float32: bool = False,
         gizmo_io_verbose: bool = False,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:

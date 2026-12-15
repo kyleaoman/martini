@@ -34,25 +34,25 @@ class MagneticumSource(SPHSource):
         Path to snapshot file, omitting the portion numbering the snapshot
         pieces, e.g. ``/path/snap_136.0`` becomes ``/path/snap_136``.
 
-    haloPosition : ~numpy.ndarray
+    haloPosition : ~numpy.ndarray, optional
         Array with shape ``(3, )``.
         Location of source centre in simulation units.
 
-    haloVelocity : ~numpy.ndarray
+    haloVelocity : ~numpy.ndarray, optional
         Array with shape ``(3, )``.
         Velocity of halo in the simulation box frame, in simulation units.
 
-    haloRadius : float
+    haloRadius : float, optional
         Aperture within which to select particles around the source
         centre, in simulation units.
 
-    groupFile : str
+    groupFile : str, optional
         Path to group file (e.g. ``/path/to/groups_136``).
 
-    haloID : int
+    haloID : int, optional
         ID of FOF group to use as source.
 
-    subhaloID : int
+    subhaloID : int, optional
         ID of subhalo to use as source.
 
     rescaleRadius : float
@@ -97,7 +97,7 @@ class MagneticumSource(SPHSource):
         the one eventually placed in the plane of the "sky". Cannot be used at the same
         time as ``L_coords``.
 
-    L_coords : ~martini.L_coords.L_coords, optional
+    L_coords : ~martini.L_coords, optional
         A named tuple specifying 3 angles. Import it as ``from martini import L_coords``.
         The angles are used to orient the galaxy relative to its angular momentum vector,
         "L". The routine will first identify a preferred plane based on the angular
@@ -124,12 +124,12 @@ class MagneticumSource(SPHSource):
         self,
         *,
         snapBase: str,
-        haloPosition: np.ndarray,
-        haloVelocity: np.ndarray,
-        haloRadius: float,
-        groupFile: str,
-        haloID: int,
-        subhaloID: int,
+        haloPosition: np.ndarray | None = None,
+        haloVelocity: np.ndarray | None = None,
+        haloRadius: float | None = None,
+        groupFile: str | None = None,
+        haloID: int | None = None,
+        subhaloID: int | None = None,
         rescaleRadius: float = 1.0,
         xH: float = 0.76,  # not in header
         Lbox: U.Quantity[U.Mpc] = 100 * U.Mpc,  # what is it, actually?
@@ -139,7 +139,7 @@ class MagneticumSource(SPHSource):
             "V": U.km / U.s,
             "T": U.K,
         },
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:
@@ -147,16 +147,30 @@ class MagneticumSource(SPHSource):
 
         # I guess I should allow rescaling of radius to get fore/background
 
+        by_halo = (haloID is not None) or (subhaloID is not None)
+        halo_properties = (haloPosition, haloVelocity, haloRadius)
+        if (haloID is not None) and (subhaloID is not None):
+            raise ValueError("Provide haloID or subhaloID, not both.")
+        if by_halo != (groupFile is not None):
+            raise ValueError(
+                "Provide groupFile with haloID or subhaloID (and not one without the "
+                "other)."
+            )
+        if not by_halo and any(value is None for value in halo_properties):
+            raise ValueError(
+                "Provide either haloID or subhaloID (with groupFile), or haloPosition, "
+                "haloVelocity and haloRadius."
+            )
         if (haloID is not None) or (subhaloID is not None) or (groupFile is not None):
             if (
                 (haloPosition is not None)
                 or (haloVelocity is not None)
                 or (haloRadius is not None)
             ):
-                raise
-        else:
-            if (haloID is not None) and (subhaloID is not None):
-                raise
+                raise ValueError(
+                    "Provide either haloID or subhaloID (with groupFile), or "
+                    "haloPosition, haloVelocity and haloRadius, not both."
+                )
 
         if (haloID is not None) or (subhaloID is not None):
             f = GadgetFile(groupFile)
@@ -175,6 +189,7 @@ class MagneticumSource(SPHSource):
             haloVelocity = vxyz[fsub[haloID]]
             haloRadius = rvir[haloID]
 
+        assert haloRadius is not None  # placate mypy (given, or from the group file)
         haloRadius *= rescaleRadius
 
         particles = {}

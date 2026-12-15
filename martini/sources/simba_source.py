@@ -75,7 +75,7 @@ class SimbaSource(SPHSource):
         the one eventually placed in the plane of the "sky". Cannot be used at the same
         time as ``L_coords``.
 
-    L_coords : ~martini.L_coords.L_coords, optional
+    L_coords : ~martini.L_coords, optional
         A named tuple specifying 3 angles. Import it as ``from martini import L_coords``.
         The angles are used to orient the galaxy relative to its angular momentum vector,
         "L". The routine will first identify a preferred plane based on the angular
@@ -92,6 +92,7 @@ class SimbaSource(SPHSource):
     """
 
     _preferred_kernel = CubicSplineKernel
+    _preferred_interpolant = "mfm"
 
     @deprecated_args(
         _SOURCE_POSITION_ARGS, combine={"position": _position_from_deprecated_args}
@@ -107,7 +108,7 @@ class SimbaSource(SPHSource):
         groupID: int,
         *,
         aperture: U.Quantity[U.kpc] = 50.0 * U.kpc,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:
@@ -133,7 +134,7 @@ class SimbaSource(SPHSource):
         with h5py.File(snapFile, "r") as f:
             a = f["Header"].attrs["Time"]
             h = f["Header"].attrs["HubbleParam"]
-            lbox = f["Header"].attrs["BoxSize"] / h * U.kpc
+            lbox = f["Header"].attrs["BoxSize"] * a / h * U.kpc  # physical
             gas = f["PartType0"]
             abundances = gas["Metallicity"][()]
             if abundances.shape[1] == 11:
@@ -177,8 +178,7 @@ class SimbaSource(SPHSource):
             vcent = f["galaxy_data/vel"][()][gmask][0] * np.sqrt(a) * U.km / U.s
 
         particles["xyz_g"] -= cop
-        particles["xyz_g"][particles["xyz_g"] > lbox / 2.0] -= lbox
-        particles["xyz_g"][particles["xyz_g"] < -lbox / 2.0] += lbox
+        particles["xyz_g"] = (particles["xyz_g"] + lbox / 2) % lbox - lbox / 2
         particles["vxyz_g"] -= vcent
 
         mask = np.zeros(particles["xyz_g"].shape[0], dtype=bool)

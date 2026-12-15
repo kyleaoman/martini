@@ -13,8 +13,9 @@ from martini.sph_kernels import (
     _WendlandC6Kernel,
     DiracDeltaKernel,
     _AdaptiveKernel,
-    _compile_scalar_integral,
-    _compile_scalar_kernel,
+    _compile_scalar,
+    _SCALAR_INTEGRAL_SIGNATURE,
+    _SCALAR_KERNEL_SIGNATURE,
     WendlandC2Kernel,
     GaussianKernel,
     CubicSplineKernel,
@@ -160,6 +161,13 @@ class TestSPHKernels:
         assert not np.isclose(
             total_kernel_weight(k, kernel.min_valid_size * 0.9), 1.0, rtol=1.0e-2
         )
+        # and that smaller smoothing lengths fail validation, naming the minimum size:
+        sm_lengths = np.array([1.0, 0.9]) * kernel.min_valid_size * U.pix
+        assert np.array_equal(
+            k._validate(sm_lengths, noraise=True, quiet=True), [True, False]
+        )
+        with pytest.raises(RuntimeError, match=f">= {kernel.min_valid_size:f} px"):
+            k._validate(sm_lengths, quiet=True)
 
     @pytest.mark.parametrize("kernel", (DiracDeltaKernel,))
     def test_kernel_validation_maxsize(self, kernel):
@@ -178,6 +186,13 @@ class TestSPHKernels:
         # no check that a larger size is more than 1% from 1.0: DiracDeltaKernel will
         # still converge to the right answer, but is a poor approximation on geometric
         # grounds
+
+    @pytest.mark.parametrize("kernel", (_GaussianKernel, GaussianKernel))
+    @pytest.mark.parametrize("truncate", (np.inf, -np.inf, np.nan))
+    def test_Gaussian_truncate_not_finite(self, kernel, truncate):
+        """Check that a truncation that is not finite is rejected."""
+        with pytest.raises(ValueError, match="truncation must be finite"):
+            kernel(truncate=truncate)
 
     @pytest.mark.parametrize("truncate", (1.0, 2.0, 3.0, 4.0, 5.0, 6.0))
     def test_kernel_validation_Gaussian(self, truncate):
@@ -317,23 +332,48 @@ class TestAdaptiveKernels:
         """
         Test that the kernel is chosen correctly from those available.
 
-        The smoothing lengths are respectively: (3.0, 1.0, 0.55, 0.1) kpc. Normally
-        the first two should use the preferred kernel, the third should fall back to
-        a `_GaussianKernel` with a large truncation radius, and the last should fall back
-        to a `DiracDeltaKernel`. Assumes 1kpc pixels, which is what we'll use for testing.
-        Note that the minimum valid size is compared to the smoothing length times the
-        rescaling parameter, so for example
-        `_WendlandC2Kernel.min_valid_size / _WendlandC2Kernel()._rescale` has a value of
-        0.9477, so with our 1kpc pixels, a value in the smoothing length array of
-        at least 0.9477kpc will use the preferred kernel, while less than 0.5kpc will
-        use the `DiracDeltaKernel` and between these two will use the `_GaussianKernel`
-        with truncation parameter of 6.
+        The smoothing lengths (FWHM) are respectively: (3.0, 1.0, 0.55, 0.1) kpc, with
+        1 kpc pixels. The first should use the preferred kernel, the second and third
+        are below its ``min_valid_size`` (1.16 to 1.51 px) and should fall back to a
+        `_GaussianKernel` with a large truncation radius, and the last should fall back
+        to a `DiracDeltaKernel` (valid up to 0.5 px).
         """
         source = adaptive_kernel_test_source()
         source._init_skycoords()
         k = kernel()
         k._init_sm_lengths(source=source, datacube=adaptive_kernel_test_datacube)
-        assert all(k.kernel_indices == np.array([0, 0, 2, 1]))
+        assert all(k.kernel_indices == np.array([0, 2, 2, 1]))
+
+    @pytest.mark.parametrize(
+        "kernel",
+        (
+            WendlandC2Kernel,
+            WendlandC6Kernel,
+            CubicSplineKernel,
+            QuarticSplineKernel,
+            GaussianKernel,
+        ),
+    )
+    def test_preferred_kernel_threshold(
+        self, kernel, adaptive_kernel_test_source, adaptive_kernel_test_datacube
+    ):
+        """
+        Check that the preferred kernel is used exactly where it is valid on its own.
+
+        The preferred kernel is valid (accurate within 1%) for smoothing lengths (FWHM)
+        of at least its ``min_valid_size`` pixels, the adaptive kernel must fall back
+        to another kernel below.
+        """
+        k = kernel()
+        min_valid_size = k.kernels[0].min_valid_size
+        # 1 kpc pixels:
+        source = adaptive_kernel_test_source(
+            hsm_g=np.array([1.01, 1.01, 0.99, 0.99]) * min_valid_size * U.kpc
+        )
+        source._init_skycoords()
+        k._init_sm_lengths(source=source, datacube=adaptive_kernel_test_datacube)
+        assert all((k.kernel_indices == 0) == np.array([True, True, False, False]))
+        assert all(k.kernel_indices >= 0)  # a fallback is valid
 
     def test_kernel_selection_Gaussian(
         self, adaptive_kernel_test_source, adaptive_kernel_test_datacube
@@ -359,14 +399,14 @@ class TestAdaptiveKernels:
         """
         Check that validation fails if any particle has no valid kernel.
 
-        The smallest smoothing length (0.1 kpc) is too small for a cubic spline kernel
-        and there is no fallback kernel available.
+        All but the largest smoothing length (3.0 kpc) are too small for a cubic spline
+        kernel (at least 1.16 px) and there is no fallback kernel available.
         """
         source = adaptive_kernel_test_source()
         source._init_skycoords()
         k = _AdaptiveKernel((_CubicSplineKernel(),))
         k._init_sm_lengths(source=source, datacube=adaptive_kernel_test_datacube)
-        assert all(k.kernel_indices == np.array([0, 0, -1, -1]))
+        assert all(k.kernel_indices == np.array([0, -1, -1, -1]))
         with pytest.raises(RuntimeError, match="no kernel candidate"):
             k._confirm_validation(quiet=True)
         # no error with noraise
@@ -417,8 +457,6 @@ class TestAdaptiveKernels:
         assert len(set(k.kernel_indices)) > 1  # some particles fall back
         k._init_sm_ranges(ndim=2)
         assert U.allclose(k.sm_ranges, k.sm_lengths * sizes_in_fwhm[k.kernel_indices])
-        k._init_sm_ranges()  # default is 2D
-        assert U.allclose(k.sm_ranges, k.sm_lengths * sizes_in_fwhm[k.kernel_indices])
         k._init_sm_ranges(ndim=3)
         assert U.allclose(k.sm_ranges, k.sm_lengths * k.kernels[0].size_in_fwhm)
 
@@ -450,6 +488,31 @@ class TestAdaptiveKernels:
 class TestCompiledKernels:
     """Test the compiled (scalar) kernel integrals used to insert sources in cubes."""
 
+    def test_compile_without_source_file(self):
+        """
+        Check that functions without a source file are compiled, without caching.
+
+        numba cannot cache functions without a source file, e.g. those of a custom
+        kernel defined in an interactive session, with ``python -c`` or ``exec``.
+        """
+        numba = pytest.importorskip(
+            "numba", reason="numba (optional dependency) not available"
+        )
+        namespace = {}
+        exec(
+            "def integral(dx, dy, h, p0, p1):\n    return dx + 2 * dy + p0\n", namespace
+        )
+        compiled = _compile_scalar(namespace["integral"], _SCALAR_INTEGRAL_SIGNATURE)
+        assert compiled(1.0, 2.0, 3.0, 4.0, 5.0) == 9.0
+        if numba.config.DISABLE_JIT:
+            return  # (njit returns the functions themselves, nothing is cached)
+        assert type(compiled._cache).__name__ == "NullCache"
+        # functions in files are still cached:
+        cached = _compile_scalar(
+            _CubicSplineKernel._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE
+        )
+        assert type(cached._cache).__name__ == "FunctionCache"
+
     @pytest.mark.parametrize(
         "kernel",
         (
@@ -476,7 +539,9 @@ class TestCompiledKernels:
             U.Quantity(np.vstack((dx, dy)), U.pix), h * U.pix
         )
         expected = np.asarray(getattr(expected, "value", expected), dtype=np.float64)
-        integral = _compile_scalar_integral(kernel._scalar_kernel_integral)
+        integral = _compile_scalar(
+            kernel._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE
+        )
         p0, p1 = kernel._numba_params()
         result = np.array(
             [integral(*args, p0, p1) for args in zip(dx, dy, h)], dtype=np.float64
@@ -502,7 +567,9 @@ class TestCompiledKernels:
         for offsets, assigned in cases:
             dx, dy = np.array(offsets).T
             if compiled:
-                integral = _compile_scalar_integral(kernel._scalar_kernel_integral)
+                integral = _compile_scalar(
+                    kernel._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE
+                )
                 weights = np.array(
                     [integral(x, y, 0.1, 0.0, 0.0) for x, y in zip(dx, dy)]
                 )
@@ -518,7 +585,7 @@ class TestCompiledKernels:
         """Check that each kernel integral is compiled once and shared."""
         integrals = GaussianKernel()  # adaptive, uses _GaussianKernel twice
         compiled = [
-            _compile_scalar_integral(K._scalar_kernel_integral)
+            _compile_scalar(K._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE)
             for K in integrals.kernels
         ]
         assert compiled[0] is compiled[2]
@@ -572,7 +639,7 @@ class TestCompiledKernels:
         offsets = r[:, np.newaxis] * direction
         sizes = rng.uniform(0.1, 4, n)
         expected = kernel.eval_kernel(r, h / kernel._rescale)
-        evaluate = _compile_scalar_kernel(kernel._scalar_kernel)
+        evaluate = _compile_scalar(kernel._scalar_kernel, _SCALAR_KERNEL_SIGNATURE)
         p0, p1 = kernel._numba_params()
         result = np.array(
             [evaluate(*d, size, hi, p0, p1) for d, size, hi in zip(offsets, sizes, h)]
@@ -590,7 +657,9 @@ class TestCompiledKernels:
         cell centre to the particle, so a particle on a face or corner shared by several
         cells is assigned to exactly one of them.
         """
-        evaluate = _compile_scalar_kernel(DiracDeltaKernel()._scalar_kernel)
+        evaluate = _compile_scalar(
+            DiracDeltaKernel()._scalar_kernel, _SCALAR_KERNEL_SIGNATURE
+        )
 
         def weights(offsets):
             return np.array([evaluate(*d, size, 0.1, 0.0, 0.0) for d in offsets])
@@ -629,7 +698,10 @@ class TestCompiledKernels:
     def test_spherical_compiled_once(self):
         """Check that each spherical kernel is compiled once and shared."""
         kernels = GaussianKernel()  # adaptive, uses _GaussianKernel twice
-        compiled = [_compile_scalar_kernel(K._scalar_kernel) for K in kernels.kernels]
+        compiled = [
+            _compile_scalar(K._scalar_kernel, _SCALAR_KERNEL_SIGNATURE)
+            for K in kernels.kernels
+        ]
         assert compiled[0] is compiled[2]
         assert compiled[0] is not compiled[1]
 

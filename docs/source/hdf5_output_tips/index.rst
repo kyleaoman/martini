@@ -22,7 +22,7 @@ directly in CARTA:
 
 .. note::
 
-    The HDF5 output follows the IDIA schema since MARTINI v3.1. Earlier versions wrote the
+    The HDF5 output follows the IDIA schema since MARTINI v4.0. Earlier versions wrote the
     data cube as a dataset ``FluxCube`` with axes (RA, Dec, channel) and other datasets
     and attributes with different names.
 

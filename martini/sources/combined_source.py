@@ -19,16 +19,39 @@ from martini.sources.sph_source import (
     _datacube_coordinates,
     _spectralcoords_from,
 )
-from .._locking import _ParticleData, _select_particles
+from .._locking import _ParticleData, _particle_index, _select_particles
 from .._recording import _recorded_init, _recorded_call
 from ..datacube import DataCube
 from ..L_coords import L_coords
 from scipy.spatial.transform import Rotation
+from collections.abc import Iterable
+from types import EllipsisType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from martplotlib.figure import Figure
+    from matplotlib.figure import Figure
     from ..sph_kernels import _BaseSPHKernel
+
+
+def _check_all_or_none(name: str, values: list[object]) -> None:
+    """
+    Check that a field is given for all or none of the sources to combine.
+
+    Parameters
+    ----------
+    name : str
+        The name of the field (e.g. ``"T_g"``).
+
+    values : list
+        The values of the field for each source (``None`` if not given).
+
+    Raises
+    ------
+    ValueError
+        If only some of the sources have the field.
+    """
+    if len({value is None for value in values}) > 1:
+        raise ValueError(f"Cannot combine sources where only some have {name}.")
 
 
 class CombinedSource(SPHSource):
@@ -47,16 +70,21 @@ class CombinedSource(SPHSource):
     Parameters
     ----------
     sources : list
-        List of source objects to be combined (of type
+        List (or other iterable) of source objects to be combined (of type
         :class:`~martini.sources.sph_source.SPHSource` or derived classes).
 
     Examples
     --------
     .. code-block:: python
 
+        import numpy as np
         from astropy import units as U
         from astropy.coordinates import SkyCoord
+        from martini import DataCube, Martini
+        from martini.beams import GaussianBeam
         from martini.sources import SPHSource, CombinedSource
+        from martini.sph_kernels import GaussianKernel
+        from martini.spectral_models import GaussianSpectrum
         from scipy.spatial.transform import Rotation
 
         n = 1000
@@ -148,33 +176,32 @@ class CombinedSource(SPHSource):
 
     Notes
     -----
-    While the combined source is locked (used by a :mod:`martini` object), the sources
-    that it combines are locked too. The combined source then holds its own copy of the
-    combined particle properties, which are pruned (see
-    :class:`~martini.sources.sph_source.SPHSource`), while the combined sources are not
-    changed.
+    The sources are locked by the combined source as soon as they are combined, for as
+    long as the combined source exists. While the combined source is locked (used by a
+    :mod:`martini` object), it holds its own copy of the combined particle properties,
+    which are pruned (see :class:`~martini.sources.sph_source.SPHSource`), while the
+    combined sources are not changed.
     """
 
     # the order of the stored particles in the concatenation of the combined sources:
     _derived_fields = SPHSource._derived_fields + ("_particle_index",)
+    # advice in errors about the combined sources being locked:
+    _locked_hint = (
+        "Sources cannot be changed once combined: set them up (e.g. rotate, translate, "
+        "mask) before creating the CombinedSource."
+    )
 
-    _distance: U.Quantity[U.Mpc] | None
-    _ra: U.Quantity[U.deg] | None
-    _dec: U.Quantity[U.deg] | None
-    _vsys: U.Quantity[U.km / U.s] | None
+    sources: tuple[SPHSource, ...]
     _coordinate_frame: BaseRADecFrame
     _has_storage: bool
     _particle_index: np.ndarray | None
 
     @_recorded_init
-    def __init__(self, sources: list[SPHSource]) -> None:
+    def __init__(self, sources: Iterable[SPHSource]) -> None:
+        sources = tuple(sources)  # an immutable copy of container (not contents)
         self._owner = None
         self._n_active = None
         self._has_storage = False
-        self._distance = None
-        self._ra = None
-        self._dec = None
-        self._vsys = None
         for name in self._base_fields + self._derived_fields:
             setattr(self, name, None)
         for source in sources:
@@ -193,11 +220,32 @@ class CombinedSource(SPHSource):
         for source in sources:
             if source.coordinate_frame != self.coordinate_frame:
                 raise ValueError("All sources must have the same `coordinate_frame`.")
+        for name in ("T_g", "hsm_g"):  # the optional fields
+            _check_all_or_none(name, [getattr(source, name) for source in sources])
+        locked: list[SPHSource] = []
+        try:
+            for source in sources:
+                source._lock(self)
+                locked.append(source)
+        except BaseException:
+            for source in locked:
+                source._release()
+            raise
         self.sources = sources
-        self.input_mass = np.sum(
-            U.Quantity([source.input_mass for source in self.sources])
-        )
         return
+
+    @property
+    def input_mass(self) -> U.Quantity[U.Msun]:
+        """
+        Total HI mass of the sources, including any particles pruned while in use.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of mass. The total HI mass
+            of all particles of all sources.
+        """
+        return np.sum(U.Quantity([source.input_mass for source in self.sources]))
 
     @property
     def _n_total(self) -> int:
@@ -218,43 +266,22 @@ class CombinedSource(SPHSource):
         """
         Prepare the combined source to be locked.
 
-        The combined sources are locked by the combined source, and their particle
-        properties are combined into a copy held by the combined source.
-
-        Raises
-        ------
-        RuntimeError
-            If any of the combined sources is in use by another object.
+        The particle properties of the combined sources (which are locked by the combined
+        source since it was created) are combined into a copy held by the combined source.
         """
-        locked: list[SPHSource] = []
-        try:
-            for source in self.sources:
-                source._lock(self)
-                locked.append(source)
-        except RuntimeError:
-            for source in locked:
-                source._release()
-            raise
-        combined = {
-            name: self._concatenate_field(name)
-            for name in ("T_g", "m_g", "fHI_g", "hsm_g", "coordinates_g")
-        }
-        for name, value in combined.items():
-            setattr(self, "_" + name, value)
+        for name in ("T_g", "m_g", "fHI_g", "hsm_g", "coordinates_g"):
+            setattr(self, "_" + name, self._concatenate_field(name))
         if self._particle_index is None:
             self._particle_index = np.arange(self._coordinates_g.size)
         self._has_storage = True
 
     def _release(self) -> None:
-        """Unlock the combined source and the sources that it combines."""
+        """Unlock the combined source (the sources that it combines stay locked by it)."""
         super()._release()
         if self._has_storage:
             self._has_storage = False
             for name in self._base_fields:
                 setattr(self, name, None)
-            for source in self.sources:
-                if source._owner is not None and source._owner() is self:
-                    source._release()
 
     def _concatenate_field(self, name: str) -> _ParticleData:
         """
@@ -280,10 +307,9 @@ class CombinedSource(SPHSource):
             If only some of the combined sources have the field.
         """
         values = [getattr(source, name) for source in self.sources]
-        if all(value is None for value in values):
+        _check_all_or_none(name, values)
+        if values[0] is None:
             return None
-        if any(value is None for value in values):
-            raise ValueError(f"Cannot combine sources where only some have {name}.")
         if name == "coordinates_g":
             return np.concatenate(values)
         return np.concatenate(
@@ -482,12 +508,10 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of length. The HI
             mass-weighted mean distance of the combined sources.
         """
-        if self._distance is None:
-            self._distance = np.average(
-                U.Quantity([source.distance for source in self.sources]),
-                weights=self._source_weights(),
-            )
-        return self._distance
+        return np.average(
+            U.Quantity([source.distance for source in self.sources]),
+            weights=self._source_weights(),
+        )
 
     @property
     @U.quantity_input
@@ -507,12 +531,103 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of speed. The HI
             mass-weighted mean systemic velocity of the combined sources.
         """
-        if self._vsys is None:
-            self._vsys = np.average(
-                U.Quantity([source.vsys for source in self.sources]),
-                weights=self._source_weights(),
+        return np.average(
+            U.Quantity([source.vsys for source in self.sources]),
+            weights=self._source_weights(),
+        )
+
+    @property
+    @U.quantity_input
+    def vhubble(self) -> U.Quantity[U.km / U.s]:
+        """
+        The approximate Hubble flow velocity of the source.
+
+        A :class:`~martini.sources.combined_source.CombinedSource` has no well-defined
+        Hubble flow velocity. This property estimates it as the HI mass-weighted mean
+        Hubble flow velocity of the combined sources (so that
+        :attr:`~martini.sources.combined_source.CombinedSource.vsys` is
+        :attr:`~martini.sources.combined_source.CombinedSource.vhubble` plus
+        :attr:`~martini.sources.combined_source.CombinedSource.vpeculiar`). This has no
+        influence on the output produced by :mod:`martini`.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of speed. The HI
+            mass-weighted mean Hubble flow velocity of the combined sources.
+        """
+        return np.average(
+            U.Quantity([source.vhubble for source in self.sources]),
+            weights=self._source_weights(),
+        )
+
+    @property
+    @U.quantity_input
+    def vpeculiar(self) -> U.Quantity[U.km / U.s]:
+        """
+        The approximate peculiar velocity of the source along the line of sight.
+
+        A :class:`~martini.sources.combined_source.CombinedSource` has no well-defined
+        peculiar velocity. This property estimates it as the HI mass-weighted mean
+        peculiar velocity of the combined sources (so that
+        :attr:`~martini.sources.combined_source.CombinedSource.vsys` is
+        :attr:`~martini.sources.combined_source.CombinedSource.vhubble` plus
+        :attr:`~martini.sources.combined_source.CombinedSource.vpeculiar`). This has no
+        influence on the output produced by :mod:`martini`.
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of speed. The HI
+            mass-weighted mean peculiar velocity of the combined sources.
+        """
+        return np.average(
+            U.Quantity([source.vpeculiar for source in self.sources]),
+            weights=self._source_weights(),
+        )
+
+    @property
+    def h(self) -> float:
+        """
+        The dimensionless Hubble constant of the combined sources.
+
+        Returns
+        -------
+        float
+            The value of ``h`` shared by all of the combined sources.
+
+        Raises
+        ------
+        ValueError
+            If the combined sources have different values of ``h``.
+        """
+        values = {source.h for source in self.sources}
+        if len(values) > 1:
+            raise ValueError(
+                "The combined sources have different values of h "
+                f"({', '.join(str(h) for h in sorted(values))})."
             )
-        return self._vsys
+        return values.pop()
+
+    @h.setter
+    def h(self, h: float) -> None:
+        """
+        Refuse to set ``h``, which is that of the combined sources.
+
+        Parameters
+        ----------
+        h : float
+            The dimensionless Hubble constant.
+
+        Raises
+        ------
+        AttributeError
+            Always: set ``h`` of the combined sources instead.
+        """
+        raise AttributeError(
+            "The h of a CombinedSource is that of the combined sources, set theirs "
+            "instead."
+        )
 
     @property
     def coordinate_frame(self) -> BaseRADecFrame:
@@ -548,12 +663,38 @@ class CombinedSource(SPHSource):
             self.ra, self.dec, distance=self.distance, frame=self.coordinate_frame
         )
 
-    def _init_sky_position(self) -> None:
+    @position.setter
+    def position(self, position: SkyCoord) -> None:
+        """
+        Refuse to set the position, which is estimated from the combined sources.
+
+        Parameters
+        ----------
+        position : ~astropy.coordinates.SkyCoord
+            The position.
+
+        Raises
+        ------
+        AttributeError
+            Always: set the positions of the combined sources instead.
+        """
+        raise AttributeError(
+            "The position of a CombinedSource is estimated from the combined sources, "
+            "set their positions instead."
+        )
+
+    def _sky_position(self) -> tuple[U.Quantity[U.deg], U.Quantity[U.deg]]:
         """
         Estimate the sky position of the combined sources.
 
         The position is the direction of the HI mass-weighted mean of the unit vectors
         pointing to each of the combined sources. Handles wrapping RA.
+
+        Returns
+        -------
+        tuple
+            The right ascension and declination (:class:`~astropy.units.Quantity`, with
+            dimensions of angle).
         """
         unit_vectors = np.array(
             [
@@ -566,8 +707,10 @@ class CombinedSource(SPHSource):
         mean_direction = CartesianRepresentation(
             np.average(unit_vectors, axis=0, weights=self._source_weights())
         ).represent_as(UnitSphericalRepresentation)
-        self._ra = U.Quantity(mean_direction.lon, U.deg)
-        self._dec = U.Quantity(mean_direction.lat, U.deg)
+        return (
+            U.Quantity(mean_direction.lon, U.deg),
+            U.Quantity(mean_direction.lat, U.deg),
+        )
 
     @property
     @U.quantity_input
@@ -586,9 +729,7 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of angle. The right
             ascension of the HI mass-weighted mean direction to the combined sources.
         """
-        if self._ra is None:
-            self._init_sky_position()
-        return self._ra
+        return self._sky_position()[0]
 
     @property
     @U.quantity_input
@@ -607,9 +748,7 @@ class CombinedSource(SPHSource):
             :class:`~astropy.units.Quantity`, with dimensions of angle. The declination of
             the HI mass-weighted mean direction to the combined sources.
         """
-        if self._dec is None:
-            self._init_sky_position()
-        return self._dec
+        return self._sky_position()[1]
 
     def preview(
         self,
@@ -641,14 +780,16 @@ class CombinedSource(SPHSource):
             Or, an existing figure can be provided.
 
         lim : ~astropy.units.Quantity, optional
-            :class:`~astropy.units.Quantity`, with dimensions of length.
-            The coordinate axes extent from -lim to lim. If unspecified, the maximum
-            absolute coordinate of particles in the source is used.
+            :class:`~astropy.units.Quantity`, with dimensions of angle.
+            The coordinate axes extend from ``-lim`` to ``lim``. If unspecified, it is
+            determined for each of the combined sources as in
+            :meth:`~martini.sources.sph_source.SPHSource.preview`.
 
         vlim : ~astropy.units.Quantity, optional
             :class:`~astropy.units.Quantity`, with dimensions of speed.
             The velocity axes and colour bar extend from ``-vlim`` to ``vlim``. If
-            unspecified, the maximum absolute velocity of particles in the source is used.
+            unspecified, it is determined for each of the combined sources as in
+            :meth:`~martini.sources.sph_source.SPHSource.preview`.
 
         point_scaling : str, optional
             By default points are scaled in size and transparency according to their HI
@@ -701,6 +842,7 @@ class CombinedSource(SPHSource):
                 save=None,
                 particles=selection,
             )
+        assert figure is not None  # placate mypy
         if save is not None:
             plt.savefig(save)
         return figure
@@ -721,6 +863,7 @@ class CombinedSource(SPHSource):
             field. Otherwise, the field concatenated from the sources each time it is
             accessed.
         """
+        self._release_if_stale()
         if self._has_storage:
             return self._active_view(getattr(self, "_" + name))
         return self._concatenate_field(name)
@@ -748,12 +891,14 @@ class CombinedSource(SPHSource):
         """
         if np.ndim(value) == 0:
             for s in self.sources:
-                setattr(s, name, value)
+                with s._changes_by_owner(self):
+                    setattr(s, name, value)
             return
         if value.size != self.npart:
             raise ValueError(f"Wrong number of elements for {name}.")
         for s, source_slice in zip(self.sources, self._source_slices()):
-            setattr(s, name, value[source_slice])
+            with s._changes_by_owner(self):
+                setattr(s, name, value[source_slice])
 
     @property
     def T_g(self) -> U.Quantity[U.K] | None:
@@ -930,6 +1075,7 @@ class CombinedSource(SPHSource):
         RuntimeError
             If the field is not initialized.
         """
+        self._release_if_stale()
         value = getattr(self, "_" + name)
         if value is None:
             raise RuntimeError(f"Call {init_method} before accessing {name}.")
@@ -1049,6 +1195,7 @@ class CombinedSource(SPHSource):
             offsets from source distance in pixel units. ``None`` if these have not been
             initialized.
         """
+        self._release_if_stale()
         return self._active_view(self._los_distance_pixcoords)
 
     @los_distance_pixcoords.setter
@@ -1078,6 +1225,7 @@ class CombinedSource(SPHSource):
             velocities in the spectral reference frame of the datacube (radio
             convention). ``None`` if these have not been initialized.
         """
+        self._release_if_stale()
         return self._active_view(self._specsys_velocities)
 
     @specsys_velocities.setter
@@ -1097,7 +1245,9 @@ class CombinedSource(SPHSource):
         )
 
     @_recorded_call
-    def apply_mask(self, mask: np.ndarray) -> None:
+    def apply_mask(
+        self, mask: np.ndarray | list | tuple | slice | EllipsisType
+    ) -> None:
         """
         Remove particles from source arrays according to a mask.
 
@@ -1106,20 +1256,28 @@ class CombinedSource(SPHSource):
 
         Parameters
         ----------
-        mask : ~numpy.ndarray
-            Boolean mask. Remove particles with indices corresponding to ``False`` values
-            from the source arrays. Masking out all particles (of some or all of the
-            combined sources) is allowed, leaving empty sources.
+        mask : ~numpy.ndarray, list, tuple, slice or Ellipsis
+            Boolean mask, with one element per particle: remove particles with indices
+            corresponding to ``False`` values from the source arrays. Or integer indices
+            or a slice of the particles to keep, used as a :mod:`numpy` index (e.g.
+            integer indices may reorder or repeat particles, but the particles of each
+            combined source remain together). Masking out all particles (of some or all
+            of the combined sources) is allowed, leaving empty sources.
         """
         self._check_unlocked(action="apply a mask to")
-        mask = np.asarray(mask, dtype=bool)
-        if mask.size != self.npart:
-            raise ValueError("Mask must have same length as particle arrays.")
+        index = _particle_index(mask, self.npart)
+        if isinstance(index, EllipsisType):
+            return
+        selected = np.arange(self.npart)[index]
         for source, source_slice in zip(self.sources, self._source_slices()):
-            source.apply_mask(mask[source_slice])
+            in_source = (selected >= source_slice.start) & (
+                selected < source_slice.stop
+            )
+            with source._changes_by_owner(self):
+                source.apply_mask(selected[in_source] - source_slice.start)
         # the combined coordinates are stored by the combined source:
         for name in self._derived_fields:
-            setattr(self, name, _select_particles(getattr(self, name), mask))
+            setattr(self, name, _select_particles(getattr(self, name), index))
 
     def rotate(
         self,
@@ -1131,7 +1289,7 @@ class CombinedSource(SPHSource):
         Rotate the source.
 
         Not available for :class:`~martini.sources.combined_source.CombinedSource`,
-        rotate individual sources instead.
+        rotate the individual sources before combining them instead.
 
         Parameters
         ----------
@@ -1140,24 +1298,20 @@ class CombinedSource(SPHSource):
             type of object can be initialized from many ways of specifying rotations:
             rotation matrices, Euler angles, quaternions, etc. Refer to the :mod:`scipy`
             documentation for details.
-        L_coords : ~martini.L_coords.L_coords, optional
-            First element containing an inclination, second element an
-            azimuthal angle (both :class:`~astropy.units.Quantity` instances with
-            dimensions of angle). The routine will first attempt to identify
-            a preferred plane based on the angular momenta of the central 1/3
-            of particles in the source. This plane will then be rotated to lie
-            in the 'y-z' plane, followed by a rotation by the azimuthal angle
-            about its angular momentum pole (rotation about 'x'), and then
-            inclined (rotation about 'y'). By default the position angle on the
-            sky is 270 degrees, but if a third element is provided it sets the
-            position angle (second rotation about 'x').
+        L_coords : ~martini.L_coords, optional
+            The angles ``incl``, ``az_rot`` and ``pa`` (see
+            :class:`~martini.L_coords` and
+            :meth:`~martini.sources.sph_source.SPHSource.rotate`).
 
         Raises
         ------
         NotImplementedError
             Always raises.
         """
-        raise NotImplementedError("Rotate individual sources, not CombinedSource.")
+        raise NotImplementedError(
+            "Rotate the individual sources before combining them, not the "
+            "CombinedSource."
+        )
 
     @U.quantity_input
     def translate(self, translation_vector: U.Quantity[U.kpc]) -> None:
@@ -1165,7 +1319,7 @@ class CombinedSource(SPHSource):
         Translate the source.
 
         Not available for :class:`~martini.sources.combined_source.CombinedSource`,
-        translate individual sources instead.
+        translate the individual sources before combining them instead.
 
         Parameters
         ----------
@@ -1178,7 +1332,10 @@ class CombinedSource(SPHSource):
         NotImplementedError
             Always raises.
         """
-        raise NotImplementedError("Translate individual sources, not CombinedSource.")
+        raise NotImplementedError(
+            "Translate the individual sources before combining them, not the "
+            "CombinedSource."
+        )
 
     @U.quantity_input
     def boost(self, boost_vector: U.Quantity[U.km / U.s]) -> None:
@@ -1186,7 +1343,7 @@ class CombinedSource(SPHSource):
         Apply an offset to the source velocity.
 
         Not available for :class:`~martini.sources.combined_source.CombinedSource`,
-        boost individual sources instead.
+        boost the individual sources before combining them instead.
 
         Parameters
         ----------
@@ -1200,7 +1357,10 @@ class CombinedSource(SPHSource):
         NotImplementedError
             Always raises.
         """
-        raise NotImplementedError("Translate individual sources, not CombinedSource.")
+        raise NotImplementedError(
+            "Boost the individual sources before combining them, not the "
+            "CombinedSource."
+        )
 
     @property
     def current_rotation(self) -> np.ndarray:

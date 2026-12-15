@@ -1,9 +1,56 @@
 """Tests of the helpers writing output files."""
 
+import warnings
 import pytest
 import numpy as np
 from astropy.io import fits
-from martini._writers import _write_idia, _idia_mipmap_levels
+from astropy import units as U
+from astropy.coordinates import FK4, FK5, ICRS, SkyCoord
+from astropy.time import Time
+from astropy.wcs import WCS
+from astropy.wcs.utils import wcs_to_celestial_frame
+from martini.beams import GaussianBeam
+from martini._writers import (
+    _write_idia,
+    _idia_mipmap_levels,
+    _cube_fits_header,
+    _output_filename,
+    _beam_fits_header,
+)
+
+
+class TestFITSHeaders:
+    """Test the FITS headers of data cubes and beam images."""
+
+    @pytest.mark.parametrize("frame", (ICRS(), FK5(equinox="J1975"), FK4()))
+    def test_frame(self, default_datacube, frame):
+        """Check that the headers keep the celestial frame of the data cube."""
+        datacube = default_datacube(
+            position=SkyCoord(10 * U.deg, 20 * U.deg, frame=frame)
+        )
+        beam = GaussianBeam()
+        beam.init_kernel(datacube)
+        for header in (
+            _cube_fits_header(datacube, beam),
+            _beam_fits_header(datacube, beam),
+        ):
+            assert "EPOCH" not in header
+            assert header["RADESYS"] == type(frame).__name__
+            assert ("EQUINOX" in header) == (not isinstance(frame, ICRS))
+            assert wcs_to_celestial_frame(WCS(header)).is_equivalent_frame(frame)
+
+    def test_obstime(self, default_datacube):
+        """Check that the time of observation (or of writing) is in the cube header."""
+        obstime = Time("2026-03-20T12:00:00")
+        header = _cube_fits_header(default_datacube(obstime=obstime), None)
+        assert Time(header["DATE-OBS"]) == obstime
+        assert header["MJD-OBS"] == obstime.mjd
+        before = Time.now()
+        header = _cube_fits_header(default_datacube(), None)
+        after = Time.now()
+        tolerance = 100 * U.ms
+        assert before - tolerance <= Time(header["DATE-OBS"]) <= after + tolerance
+        assert np.isclose(header["MJD-OBS"], Time(header["DATE-OBS"]).mjd)
 
 
 class TestIDIAWriter:
@@ -44,12 +91,12 @@ class TestIDIAWriter:
                 "VALUE",
                 "NAME",
                 "EMPTY",
-                "MARTINI0001",  # HISTORY cards, last
-                "MARTINI0002",
+                "MLOG0001",  # HISTORY cards, last
+                "MLOG0002",
             ]
-            assert attrs["MARTINI0001"] == b"A history."
+            assert attrs["MLOG0001"] == b"A history."
             # CARTA ends string values at an apostrophe:
-            assert attrs["MARTINI0002"] == b'The history"s end.'
+            assert attrs["MLOG0002"] == b'The history"s end.'
             assert "MartiniLog" not in f["0"]
             assert attrs["SCHEMA_VERSION"] == b"0.3"
             assert attrs["HDF5_CONVERTER"] == b"martini"
@@ -73,6 +120,43 @@ class TestIDIAWriter:
             assert list(result["HISTORY"]) == ["A history.", 'The history"s end.']
             assert np.array_equal(hdul[0].data, data.astype(np.float32))
 
+    def test_attributes_are_fits_keywords(self, h5py, tmp_path):
+        """Check that the attributes can be read into a FITS header without warnings."""
+        header = fits.Header()
+        header.append(("NAME", "a string"))
+        for i in range(3):
+            header.add_history(f"Line {i} of a log, " + 60 * "x")  # long line
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            _write_idia(f, header, np.zeros((2, 3)))
+        with h5py.File(tmp_path / "test.hdf5", "r") as f:
+            attrs = list(f["0"].attrs.items())[3:]  # after the schema attributes
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = fits.Header(
+                [
+                    (key, value.decode() if isinstance(value, bytes) else value)
+                    for key, value in attrs
+                ]
+            )
+        assert result["MLOG0003"] == header["HISTORY"][2]
+
+    @pytest.mark.parametrize("log", (None, "The full log.\n"))
+    def test_long_history(self, h5py, tmp_path, log):
+        """Check that at most 9999 HISTORY cards are stored, with valid keywords."""
+        header = fits.Header()
+        for i in range(10001):
+            header.add_history(f"Line {i}.")
+        with h5py.File(tmp_path / "test.hdf5", "w") as f:
+            with pytest.warns(RuntimeWarning, match="only the first 9998") as record:
+                _write_idia(f, header, np.zeros((2, 3)), log=log)
+        assert ("0/MartiniLog" in str(record[0].message)) == (log is not None)
+        with h5py.File(tmp_path / "test.hdf5", "r") as f:
+            keys = [key for key in f["0"].attrs if key.startswith("MLOG")]
+            assert keys[-1] == "MLOG9999"
+            assert len(keys) == 9999
+            assert f["0"].attrs["MLOG9998"] == b"Line 9997."
+            assert f["0"].attrs["MLOG9999"] == b"(rest of the log omitted)"
+
     def test_log(self, h5py, tmp_path):
         """Check that a log is stored exactly in a string dataset."""
         log = "[12:00:00] \N{COCKTAIL GLASS} Launched\n  it's\n"
@@ -90,10 +174,14 @@ class TestIDIAWriter:
 
     @pytest.mark.parametrize(
         "shape, chunks",
-        (((2, 511, 600), None), ((2, 512, 600), (1, 512, 512))),
+        (
+            ((2, 511, 600), (1, 511, 600)),
+            ((2, 3, 4, 5), (1, 1, 4, 5)),
+            ((4, 5), (4, 5)),
+        ),
     )
     def test_chunks(self, h5py, tmp_path, shape, chunks):
-        """Check that image planes are chunked only if large enough."""
+        """Check that the image is chunked as image planes."""
         with h5py.File(tmp_path / "test.hdf5", "w") as f:
             _write_idia(f, fits.Header(), np.zeros(shape))
             assert f["0/DATA"].chunks == chunks
@@ -243,6 +331,9 @@ class TestIDIAWriter:
             assert np.array_equal(
                 f[f"0/PermutedData/{name}"][()], swizzled, equal_nan=True
             )
+            # chunked as single spectra:
+            chunks = f[f"0/SwizzledData/{name}"].chunks
+            assert chunks == (1,) * (len(shape) - 1) + (shape[-3],)
 
     def test_unsupported_value(self, h5py, tmp_path):
         """Check that header values without an IDIA type are rejected."""
@@ -269,3 +360,35 @@ class TestIDIAWriter:
             assert not xy["HISTOGRAM"][first].any()
             # the cube still has finite values:
             assert np.all(np.isfinite(f["0/Statistics/XYZ/MIN"][()]))
+
+
+@pytest.mark.parametrize(
+    "filename, suffix, expected",
+    (
+        ("cube", ".fits", "cube.fits"),
+        ("cube.fits", ".fits", "cube.fits"),
+        ("cube.fits.gz", ".fits", "cube.fits.gz"),
+        ("cube.fits.xz", ".fits", "cube.fits.xz"),
+        ("cube.gz", ".fits", "cube.gz.fits"),
+        ("my.fits.cube", ".fits", "my.fits.cube.fits"),
+        ("cube", ".hdf5", "cube.hdf5"),
+        ("cube.hdf5", ".hdf5", "cube.hdf5"),
+    ),
+)
+def test_output_filename(filename, suffix, expected):
+    """Check that a suffix is appended to file names without it."""
+    assert _output_filename(filename, suffix) == expected
+
+
+@pytest.mark.parametrize("filename", ("cube.hdf5.gz", "cube.hdf5.bz2", "cube.XZ"))
+def test_output_filename_not_compressible(filename):
+    """Check that compression is rejected for formats that cannot be compressed."""
+    with pytest.raises(ValueError, match="remove the .* extension"):
+        _output_filename(filename, ".hdf5", compressible=False)
+
+
+@pytest.mark.parametrize("filename", ("cube.fits.zip", "cube.zip", "cube.hdf5.ZIP"))
+def test_output_filename_zip(filename):
+    """Check that zip compression (which astropy cannot write) is rejected."""
+    with pytest.raises(ValueError, match="Cannot write zip-compressed"):
+        _output_filename(filename, ".fits")

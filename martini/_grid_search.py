@@ -2,13 +2,11 @@
 
 import math
 import numpy as np
-import contextlib
 from collections.abc import Sequence
 from typing import NamedTuple, Self, TYPE_CHECKING
-from martini._util import NUMBA_AVAILABLE, numba_threads
+from martini._util import NUMBA_AVAILABLE, numba_threads, numba_thread_count
 
 if NUMBA_AVAILABLE:
-    import numba
     from numba import njit
 if TYPE_CHECKING or not NUMBA_AVAILABLE:
     prange = range  # pragma: no cover
@@ -19,6 +17,8 @@ else:
 _WALK_COUNT = 0  # only count hits
 _WALK_COUNT_CELLS = 1  # count the hits of each cell
 _WALK_RECORD = 2  # record the hits, grouped by cell
+
+_BLOCKS_PER_THREAD = 8
 
 
 class FindGridIntersectionsResult(NamedTuple):
@@ -176,6 +176,49 @@ def _candidate_rows(
     return _line_interval(coords[p, 0], r2, 0.0, shape[0])
 
 
+def _candidate_lines(
+    p: int, i: int, coords: np.ndarray, radii: np.ndarray, shape: np.ndarray
+) -> tuple[int, int]:
+    """
+    Find the pixel or cell grid lines in one row that a search radius may touch.
+
+    The lines are numbered as in :func:`_build_line_candidates`: in 2D, line ``i`` is
+    row ``i`` of the first axis, in 3D line ``i * shape[1] + j`` is at index ``i`` of
+    the first axis and ``j`` of the second.
+
+    Can be compiled with numba for faster execution.
+
+    Parameters
+    ----------
+    p : int
+        Index of the particle.
+
+    i : int
+        Index along the first axis (in the range of :func:`_candidate_rows`).
+
+    coords : ~numpy.ndarray
+        Search coordinates, shape ``(N, ndim)``, in (implicit) units of the cell spacing.
+
+    radii : ~numpy.ndarray
+        Search radii, shape ``(N,)``, same (implicit) units as ``coords``.
+
+    shape : ~numpy.ndarray
+        Number of cells along each axis (length 2 or 3).
+
+    Returns
+    -------
+    tuple
+        First and last line (inclusive). Empty if the search sphere misses the row.
+    """
+    if shape.size == 2:
+        return i, i
+    x = coords[p, 0]
+    j0, j1 = _line_interval(
+        coords[p, 1], radii[p] * radii[p], (x - i) * (x - i), shape[1]
+    )
+    return i * shape[1] + j0, i * shape[1] + j1
+
+
 def _build_line_candidates(
     coords: np.ndarray, radii: np.ndarray, shape: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -213,18 +256,11 @@ def _build_line_candidates(
     candidate_diff = np.zeros(n_lines + 1, dtype=np.int64)
     for p in range(coords.shape[0]):
         i0, i1 = _candidate_rows(p, coords, radii, shape)
-        if ndim == 2:
-            if i1 >= i0:
-                candidate_diff[i0] += 1
-                candidate_diff[i1 + 1] -= 1
-        else:
-            x = coords[p, 0]
-            r2 = radii[p] * radii[p]
-            for i in range(i0, i1 + 1):
-                j0, j1 = _line_interval(coords[p, 1], r2, (x - i) * (x - i), shape[1])
-                if j1 >= j0:
-                    candidate_diff[i * shape[1] + j0] += 1
-                    candidate_diff[i * shape[1] + j1 + 1] -= 1
+        for i in range(i0, i1 + 1):
+            first, last = _candidate_lines(p, i, coords, radii, shape)
+            if last >= first:
+                candidate_diff[first] += 1
+                candidate_diff[last + 1] -= 1
     line_ptr = np.zeros(n_lines + 1, dtype=np.int64)
     line_ptr[1:] = np.cumsum(candidate_diff[:-1])
     line_ptr[1:] = np.cumsum(line_ptr[1:])
@@ -232,18 +268,11 @@ def _build_line_candidates(
     next_slot = line_ptr[:-1].copy()
     for p in range(coords.shape[0]):
         i0, i1 = _candidate_rows(p, coords, radii, shape)
-        if ndim == 2:
-            for i in range(i0, i1 + 1):
-                line_particles[next_slot[i]] = p
-                next_slot[i] += 1
-        else:
-            x = coords[p, 0]
-            r2 = radii[p] * radii[p]
-            for i in range(i0, i1 + 1):
-                j0, j1 = _line_interval(coords[p, 1], r2, (x - i) * (x - i), shape[1])
-                for line in range(i * shape[1] + j0, i * shape[1] + j1 + 1):
-                    line_particles[next_slot[line]] = p
-                    next_slot[line] += 1
+        for i in range(i0, i1 + 1):
+            first, last = _candidate_lines(p, i, coords, radii, shape)
+            for line in range(first, last + 1):
+                line_particles[next_slot[line]] = p
+                next_slot[line] += 1
     return line_ptr, line_particles
 
 
@@ -784,8 +813,8 @@ def _walk_from_roots(
     j0, j1 = _root_range(y, r, origin[1], root_size, root_shape[1])
     k0, k1 = _root_range(z, r, origin[2], root_size, root_shape[2])
     by_work_unit = work_unit_of_node.size > 0
-    placeholder_int = np.empty(0, dtype=np.int64)
-    placeholder_float = np.empty((0, 3), dtype=np.float64)
+    no_ints = work_units[:0]
+    no_floats = cell_centres[:0]
     n_found = 0
     for i in range(i0, i1 + 1):
         for j in range(j0, j1 + 1):
@@ -808,10 +837,10 @@ def _walk_from_roots(
                         node_size,
                         stack,
                         _WALK_COUNT,
-                        placeholder_int,
-                        placeholder_int,
-                        placeholder_int,
-                        placeholder_float,
+                        no_ints,
+                        no_ints,
+                        no_ints,
+                        no_floats,
                         False,
                     )
                     continue
@@ -1302,6 +1331,7 @@ def _containing_cells_loop(
 if NUMBA_AVAILABLE:
     _line_interval = njit(cache=True, inline="always")(_line_interval)
     _candidate_rows = njit(cache=True, inline="always")(_candidate_rows)
+    _candidate_lines = njit(cache=True, inline="always")(_candidate_lines)
     _line_perp = njit(cache=True, inline="always")(_line_perp)
     _count_hits = njit(parallel=True, cache=True)(_count_hits)
     _build_line_candidates = njit(cache=True)(_build_line_candidates)
@@ -1341,8 +1371,81 @@ def _balanced_blocks(weights: np.ndarray, n_blocks: int) -> np.ndarray:
     cumulative = np.cumsum(weights)
     total = cumulative[-1] if cumulative.size > 0 else 0
     targets = np.linspace(0, total, n_blocks + 1)[1:-1]
-    inner = np.searchsorted(cumulative, targets, side="left") + 1
+    inner = np.minimum(
+        np.searchsorted(cumulative, targets, side="left") + 1, weights.size
+    )
     return np.unique(np.concatenate(([0], inner, [weights.size]))).astype(np.int64)
+
+
+def _check_finite(coords: np.ndarray, radii: np.ndarray) -> None:
+    """
+    Check that search coordinates are finite and radii are not NaN (they can be infinite).
+
+    Parameters
+    ----------
+    coords : ~numpy.ndarray
+        Search coordinates.
+
+    radii : ~numpy.ndarray
+        Search radii.
+
+    Raises
+    ------
+    ValueError
+        If any coordinate is not finite, or any radius is NaN.
+    """
+    if not np.all(np.isfinite(coords)):
+        raise ValueError("coords must be finite.")
+    if np.any(np.isnan(radii)):
+        raise ValueError("radii must not be NaN.")
+
+
+def _prepare_search(
+    coords: np.ndarray,
+    radii: np.ndarray,
+    origin: np.ndarray | float,
+    extent: np.ndarray,
+    shape_note: str = "",
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Validate and normalize the coordinates and radii of a search.
+
+    Parameters
+    ----------
+    coords : ~numpy.ndarray
+        Search coordinates, one column per dimension (as many as ``extent``).
+
+    radii : ~numpy.ndarray
+        Search radii, one per row of ``coords``. A constant (e.g. scalar or
+        broadcastable array) is not accepted.
+
+    origin : ~numpy.ndarray or float
+        The corner of the grid.
+
+    extent : ~numpy.ndarray
+        The size of the grid along each axis.
+
+    shape_note : str, optional
+        Appended to the error message if ``coords`` has the wrong shape.
+
+    Returns
+    -------
+    tuple
+        C-contiguous, ``float64`` copies (if needed) of ``coords`` and ``radii``, with
+        infinite radii capped.
+    """
+    ndim = len(extent)
+    coords = np.ascontiguousarray(coords, dtype=np.float64)
+    radii = np.ascontiguousarray(radii, dtype=np.float64)
+    if coords.ndim != 2 or coords.shape[1] != ndim:
+        raise ValueError(f"coords must have shape (N, {ndim}){shape_note}.")
+    if radii.shape != (coords.shape[0],):
+        raise ValueError("radii must have one entry per row of coords.")
+    _check_finite(coords, radii)
+    # Radii can be infinite (e.g. for martini.GlobalProfile). Cap them at a distance that
+    # reaches every cell so that cell index (or root node) ranges are finite:
+    reach_all = np.sqrt(np.sum((np.abs(coords - origin) + extent) ** 2, axis=1))
+    return coords, np.minimum(radii, reach_all)
 
 
 def _prepare_grid_inputs(
@@ -1374,36 +1477,28 @@ def _prepare_grid_inputs(
     grid_shape = tuple(int(n) for n in grid_shape)
     if len(grid_shape) not in (2, 3):
         raise ValueError("Grid search supports 2D or 3D grids only.")
-    coords = np.ascontiguousarray(coords, dtype=np.float64)
-    radii = np.ascontiguousarray(radii, dtype=np.float64)
-    if coords.ndim != 2 or coords.shape[1] != len(grid_shape):
-        raise ValueError(
-            f"coords must have shape (N, {len(grid_shape)}) for grid_shape {grid_shape}."
-        )
-    if radii.shape != (coords.shape[0],):
-        raise ValueError("radii must have one entry per row of coords.")
-    # Radii can be infinite (e.g. for martini.GlobalProfile). Cap them at a distance that
-    # reaches every cell so that cell index ranges are finite:
-    reach_all = np.sqrt(np.sum((np.abs(coords) + np.array(grid_shape)) ** 2, axis=1))
-    radii = np.minimum(radii, reach_all)
+    coords, radii = _prepare_search(
+        coords,
+        radii,
+        0.0,
+        np.array(grid_shape, dtype=np.float64),
+        shape_note=f" for grid_shape {grid_shape}",
+    )
     return grid_shape, coords, radii
 
 
-def _threads(ncpu: int) -> contextlib.AbstractContextManager:
+def _n_blocks() -> int:
     """
-    Provide a context with the requested number of threads for parallel kernels.
+    Get the number of blocks to split parallel work into (several per thread).
 
-    Parameters
-    ----------
-    ncpu : int
-        Number of threads to use (ignored if :mod:`numba` is unavailable).
+    Use within :func:`~martini._util.numba_threads` to count its threads.
 
     Returns
     -------
-    ~contextlib.AbstractContextManager
-        The context manager.
+    int
+        The number of blocks.
     """
-    return numba_threads(ncpu) if NUMBA_AVAILABLE else contextlib.nullcontext()
+    return _BLOCKS_PER_THREAD * numba_thread_count()
 
 
 def count_grid_intersections(
@@ -1462,7 +1557,7 @@ def count_grid_intersections(
     find_grid_intersections, Octree
     """
     grid_shape, coords, radii = _prepare_grid_inputs(grid_shape, coords, radii)
-    with _threads(ncpu):
+    with numba_threads(ncpu):
         return _count_hits(coords, radii, np.array(grid_shape, dtype=np.int64))
 
 
@@ -1588,8 +1683,8 @@ def find_grid_intersections(
     ndim = len(grid_shape)
     shape = np.array(grid_shape, dtype=np.int64)
     n_lines = math.prod(grid_shape[:-1])
-    with _threads(ncpu):
-        n_blocks = 8 * (numba.get_num_threads() if NUMBA_AVAILABLE else 1)
+    with numba_threads(ncpu):
+        n_blocks = _n_blocks()
         line_ptr, line_particles = _build_line_candidates(coords, radii, shape)
         line_hits = np.empty(n_lines, dtype=np.int64)
         line_cells_hit = np.empty(n_lines, dtype=np.int64)
@@ -1820,7 +1915,7 @@ class Octree:
             Number of cell centres within the search radius of each coordinate.
         """
         coords, radii = self._prepare_coords(coords, radii)
-        with _threads(ncpu):
+        with numba_threads(ncpu):
             return self._counts_per_coordinate(coords, radii)
 
     def containing_cells(self, coords: np.ndarray, ncpu: int = 1) -> np.ndarray:
@@ -1849,7 +1944,7 @@ class Octree:
             raise ValueError("coords must have shape (N, 3).")
         octree = self._octree
         out = np.empty(coords.shape[0], dtype=np.intp)
-        with _threads(ncpu):
+        with numba_threads(ncpu):
             _containing_cells_loop(
                 coords,
                 octree.origin,
@@ -1923,9 +2018,9 @@ class Octree:
         coords, radii = self._prepare_coords(coords, radii)
         n_cells = cell_centres.shape[0]
         n_coords = coords.shape[0]
-        with _threads(ncpu):
-            n_threads = numba.get_num_threads() if NUMBA_AVAILABLE else 1
-            n_blocks = 8 * n_threads
+        with numba_threads(ncpu):
+            n_threads = numba_thread_count()
+            n_blocks = _n_blocks()
             n_below = self._n_below
             work_units = Octree._work_units(
                 octree, n_below, max(1, n_cells // (64 * n_threads))
@@ -2043,20 +2138,10 @@ class Octree:
             C-contiguous, ``float64`` copies (if needed) of ``coords`` and ``radii``, with
             infinite radii capped.
         """
-        coords = np.ascontiguousarray(coords, dtype=np.float64)
-        radii = np.ascontiguousarray(radii, dtype=np.float64)
-        if coords.ndim != 2 or coords.shape[1] != 3:
-            raise ValueError("coords must have shape (N, 3).")
-        if radii.shape != (coords.shape[0],):
-            raise ValueError("radii must have one entry per row of coords.")
-        # Radii can be infinite, cap them at a distance that reaches every cell so that
-        # the range of root nodes is finite:
         octree = self._octree
-        extent = octree.root_shape * octree.root_size
-        reach_all = np.sqrt(
-            np.sum((np.abs(coords - octree.origin) + extent) ** 2, axis=1)
+        return _prepare_search(
+            coords, radii, octree.origin, octree.root_shape * octree.root_size
         )
-        return coords, np.minimum(radii, reach_all)
 
     def _counts_per_coordinate(
         self,
@@ -2067,7 +2152,7 @@ class Octree:
         """
         Count the cells (or work units) within the search radius of each coordinate.
 
-        Must be called within :func:`_threads`.
+        Must be called within :func:`~martini._util.numba_threads`.
 
         Parameters
         ----------
@@ -2092,7 +2177,7 @@ class Octree:
             work_unit_of_node = np.empty(0, dtype=np.int64)
         counts = np.zeros(coords.shape[0], dtype=np.int64)
         if coords.shape[0] > 0:
-            n_blocks = 8 * (numba.get_num_threads() if NUMBA_AVAILABLE else 1)
+            n_blocks = _n_blocks()
             _count_from_roots(
                 coords,
                 radii,
@@ -2140,13 +2225,14 @@ class Octree:
             raise ValueError("Cannot build a tree without cells.")
         root_size = float(cell_sizes.max())
         cell_levels = np.rint(np.log2(root_size / cell_sizes)).astype(np.int64)
-        if np.any(root_size / 2.0**cell_levels != cell_sizes):
+        level_sizes = root_size / 2.0**cell_levels
+        if np.any(np.abs(cell_sizes - level_sizes) > 1e-6 * level_sizes):
             raise ValueError(
                 "Cell sizes must be the largest cell size divided by powers of two."
             )
         corners = cell_centres - cell_sizes[:, np.newaxis] / 2
         origin = corners.min(axis=0)
-        lattice_coords = (corners - origin) / cell_sizes[:, np.newaxis]
+        lattice_coords = (corners - origin) / level_sizes[:, np.newaxis]
         cell_ijk = np.rint(lattice_coords).astype(np.int64)
         if np.any(np.abs(lattice_coords - cell_ijk) > 1e-6):
             raise ValueError(

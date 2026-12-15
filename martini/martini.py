@@ -17,7 +17,6 @@ import astropy.units as U
 from astropy.io import fits
 from astropy.coordinates import Angle
 from .__version__ import __version__
-from .__version__ import __version__ as martini_version
 import warnings
 from warnings import warn
 from martini.beams import _BaseBeam
@@ -44,6 +43,7 @@ from martini._util import (
     _to_unit_in_place,
     HIfreq,
     _FITS_BITPIX,
+    _FITS_COMPRESSED_EXTENSIONS,
     _plan_segments,
 )
 from martini._logging import _ProgressLogger
@@ -53,13 +53,15 @@ from martini._recording import (
     _recorded_call,
     _suppress_recording,
 )
+from martini._unit_conversion import _spectrum_HI_mass
 from martini._writers import (
-    _cube_fits_header,
+    _cube_file_header,
     _beam_fits_header,
     _add_log_history,
     _cube_fits_data,
     _beam_fits_data,
     _write_idia,
+    _output_filename,
 )
 from typing import TYPE_CHECKING, Callable, Concatenate, ParamSpec, Self, TypeVar
 
@@ -75,18 +77,50 @@ if TYPE_CHECKING:
     import h5py
     from matplotlib.figure import Figure
 
-try:
-    with open(os.devnull, "w") as _devnull:
-        gc = subprocess.check_output(
-            ["git", "describe", "--always"],
-            stderr=_devnull,
-            cwd=os.path.dirname(os.path.realpath(__file__)),
+
+def _find_git_commit() -> str:
+    """
+    Describe the git commit of the martini source code, if run from a git repository.
+
+    Returns
+    -------
+    str
+        The output of ``git describe --always``, or an empty string.
+    """
+    package_dir = os.path.dirname(os.path.realpath(__file__))
+
+    def git(*args: str) -> str:
+        """
+        Run a git command in the package directory.
+
+        Parameters
+        ----------
+        *args : str
+            The arguments of the git command.
+
+        Returns
+        -------
+        str
+            The output of the command.
+        """
+        return (
+            subprocess.check_output(
+                ["git", *args], stderr=subprocess.DEVNULL, cwd=package_dir
+            )
+            .strip()
+            .decode()
         )
-except (subprocess.CalledProcessError, FileNotFoundError):  # pragma: no cover
-    gc = b""
-_git_commit = gc.strip().decode()
-if _git_commit:
-    martini_version = martini_version + "_commit_" + gc.strip().decode()
+
+    try:
+        toplevel = os.path.realpath(git("rev-parse", "--show-toplevel"))
+        if toplevel != os.path.dirname(package_dir):
+            return ""  # pragma: no cover (installed inside some other git repository)
+        return git("describe", "--always")
+    except (subprocess.CalledProcessError, FileNotFoundError):  # pragma: no cover
+        return ""
+
+
+_git_commit = _find_git_commit()
 
 
 def _insert_weighted_spectra_loop(
@@ -112,7 +146,7 @@ def _insert_weighted_spectra_loop(
     stored. Each pixel is visited by one thread only, so the writes are thread safe.
 
     The compiled kernel integrals (``_scalar_kernel_integral`` of the kernel classes in
-    martini.sph_kernels, compiled by ``_compile_scalar_integral``) are passed into the
+    martini.sph_kernels, compiled by ``_compile_scalar``) are passed into the
     compiled loops as numba "first-class functions". This lets each particle use its own
     kernel (for adaptive kernels) without hard-coding the available kernels here.
 
@@ -322,12 +356,12 @@ class _BaseMartini(_Recorded):
 
     Notes
     -----
-    The components given to the object (source, data cube, beam, noise and SPH kernel)
-    are locked while it uses them: they cannot be changed, or used by another such
-    object. Create the object in a ``with`` block (e.g. ``with Martini(...) as m:``) to
-    release them at the end of the block, so that they can be used again (after release,
-    only the results of the object, such as its data cube, can be accessed). Otherwise
-    they remain locked as long as the object exists.
+    The components given to the object (source, data cube, beam, noise, SPH kernel and
+    spectral model) are locked while it uses them: they cannot be changed, or used by
+    another such object. Create the object in a ``with`` block (e.g.
+    ``with Martini(...) as m:``) to release them at the end of the block, so that they
+    can be used again (after release, only the results of the object, such as its data
+    cube, can be accessed). Otherwise they remain locked as long as the object exists.
     """
 
     _source: SPHSource
@@ -452,9 +486,21 @@ class _BaseMartini(_Recorded):
         self._logger.record_operation(*record.splitlines())
         return
 
+    def _on_withdraw_record(self, record: str) -> None:
+        """
+        Remove a withdrawn record (of a call that failed) from the log.
+
+        Parameters
+        ----------
+        record : str
+            The record of the call.
+        """
+        self._logger.withdraw_operation(*record.splitlines())
+        return
+
     def _lock_components(self) -> None:
         """
-        Lock the components (source, data cube, beam, noise, SPH kernel) for use.
+        Lock the components (source, data cube, beam, noise, SPH kernel, spectral model).
 
         Raises
         ------
@@ -468,6 +514,7 @@ class _BaseMartini(_Recorded):
             self._beam,
             self._noise,
             self._sph_kernel,
+            self._spectral_model,
         )
         locked: list = []
         try:
@@ -613,25 +660,27 @@ class _BaseMartini(_Recorded):
         # - The datacube itself (product of shape times size of an element).
         # - Particle arrays:
         #   - T_g               (N, 1)
-        #   - mHI_g             (N, 1)
+        #   - m_g               (N, 1)
+        #   - fHI_g             (N, 1)
         #   - hsm_g             (N, 1)
         #   - coordinates_g     (N, 6)
         #   - skycoords         (N, 6)
         #   - spectralcoords    (N, 1)
         #   - pixcoords         (N, 3)
+        #   - los_distance_pixcoords (N, 1)
         #   - specsys_velocities (N, 1)
-        #   Total 20 * N * 8B (64-bit floats)
+        #   Total 22 * N * 8B (64-bit floats)
         self.baseline_mem_estimate = (
             np.prod(self._datacube.datacube_shape)
             * np.dtype(self._datacube.cube_dtype).itemsize
-            + 20 * self.source.npart * 8
+            + 22 * self.source.npart * 8
         ) / 1024**3  # GB
 
         if self.beam is not None:
             self.beam.init_kernel(self._datacube)
         return
 
-    def _prepare_insertion(self) -> None:
+    def _prepare_insertion(self, quiet: bool | None = None) -> None:
         """
         Prepare the data cube and the source for inserting the source.
 
@@ -640,6 +689,12 @@ class _BaseMartini(_Recorded):
         placed in the data cube: the sky and pixel coordinates of the particles and their
         smoothing lengths in pixels are evaluated, and particles that cannot contribute
         are pruned. Later insertions use the same padding, so these are kept.
+
+        Parameters
+        ----------
+        quiet : bool, optional
+            If ``True``, suppress output to stdout (of pruning). If specified, takes
+            precedence over ``quiet`` parameter of class.
         """
         with _suppress_recording():  # internal changes to the data cube and source
             self.reset()
@@ -651,7 +706,7 @@ class _BaseMartini(_Recorded):
                 source=self.source, datacube=self._datacube
             )
             self.sph_kernel._init_sm_ranges(ndim=self._kernel_ndim)
-            self._prune_particles(**self._prune_kwargs)
+            self._prune_particles(**self._prune_kwargs, quiet=quiet)
             self._source_prepared = True
 
     def _prune_particles(
@@ -660,6 +715,7 @@ class _BaseMartini(_Recorded):
         spectral: bool = True,
         mass: bool = True,
         los_distance: bool = False,
+        quiet: bool | None = None,
     ) -> None:
         """
         Identify and remove particles that cannot contribute to the DataCube.
@@ -679,7 +735,11 @@ class _BaseMartini(_Recorded):
         los_distance : bool
             If ``True``, prune particles that fall outside the line-of-sight distance
             extent of the region. Requires ``_n_px_los`` to be set.
+        quiet : bool, optional
+            If ``True``, suppress output to stdout. If specified, takes precedence over
+            ``quiet`` parameter of class.
         """
+        quiet = self.quiet if quiet is None else quiet
         if los_distance and self.source.los_distance_pixcoords is None:
             raise ValueError(
                 "Pruning along the line-of-sight distance axis requires '_n_px_los' (the "
@@ -688,12 +748,12 @@ class _BaseMartini(_Recorded):
         with self._logger.step(
             f"Pruning particles that will not contribute to {self._target_name}...",
             "Pruned particles",
-            quiet=self.quiet,
+            quiet=quiet,
         ):
             self._logger.message(
                 f"Source module contained {self.source.npart} particles with total HI"
                 f" mass of {self.source.mHI_g.sum() << U.Msun:.2e}.",
-                quiet=self.quiet,
+                quiet=quiet,
             )
             channel_width = np.max(
                 np.abs(np.diff(self._datacube.velocity_channel_edges))
@@ -738,9 +798,9 @@ class _BaseMartini(_Recorded):
             )
             spectral_reject_conditions = (
                 (
-                    self.source.pixcoords[2] + spectral_extent * U.pix < 0 * U.pix,
+                    self.source.pixcoords[2] + spectral_extent * U.pix < -0.5 * U.pix,
                     self.source.pixcoords[2] - spectral_extent * U.pix
-                    > self._datacube.n_channels * U.pix,
+                    > (self._datacube.n_channels - 0.5) * U.pix,
                 )
                 if spectral
                 else tuple()
@@ -769,7 +829,7 @@ class _BaseMartini(_Recorded):
             self._logger.message(
                 f"{self.source.npart} particles remaining with total HI mass of "
                 f"{self.source.mHI_g.sum() << U.Msun:.2e}.",
-                quiet=self.quiet,
+                quiet=quiet,
             )
         if self.source.npart == 0:
             warn(
@@ -1140,9 +1200,9 @@ class _BaseMartini(_Recorded):
                 "single source with martini.sources.CombinedSource.",
                 UserWarning,
             )
-        self._prepare_insertion()
-        ncpu = resolve_ncpu(ncpu)
         quiet = self.quiet if quiet is None else quiet
+        self._prepare_insertion(quiet=quiet)
+        ncpu = resolve_ncpu(ncpu)
         if self._numba_enabled:
             if progressbar:
                 warn(
@@ -1175,8 +1235,8 @@ class _BaseMartini(_Recorded):
                     U.Jy / U.arcsec**2,
                     equivalencies=[self._datacube.arcsec2_to_pix],
                 )
-        if not quiet and not _no_summary:
-            self._log_insertion_summary()
+        if not _no_summary:
+            self._log_insertion_summary(quiet=quiet)
         return
 
     def _insert_flux(
@@ -1218,17 +1278,10 @@ class _BaseMartini(_Recorded):
         quiet : bool
             If ``True``, suppress output to stdout.
         """
-        weight_and_insert = self._numba_enabled
-        kernel_arrays = None
-        if weight_and_insert:
-            kernel_arrays = self.sph_kernel._numba_kernel_arrays()
-            if kernel_arrays is None:
-                raise ValueError(
-                    f"The SPH kernel {type(self.sph_kernel).__name__} has no compiled "
-                    "kernel integral (`_scalar_kernel_integral`), which is required when "
-                    "'numba' is available. See the kernels in `martini.sph_kernels` for "
-                    "examples."
-                )
+        kernel_arrays = (
+            self.sph_kernel._numba_kernel_arrays() if self._numba_enabled else None
+        )
+        weight_and_insert = kernel_arrays is not None
         log = self._logger
         self.sph_kernel._confirm_validation(noraise=skip_validation, quiet=quiet)
 
@@ -1240,15 +1293,11 @@ class _BaseMartini(_Recorded):
         ) as step:
             px_hits = self._count_px_hits(clipped_sm_ranges, ncpu)
             step.end = f"Counted {np.sum(px_hits)} particle-pixel overlaps"
-        source_intervals = self.spectral_model._source_channel_intervals(
+        extra_data = self.spectral_model.get_spectral_function_extra_data(
             self.source, self._datacube
         )
-        first, count = (
-            source_intervals
-            if source_intervals is not None
-            else self.spectral_model._channel_intervals(
-                None, self._datacube.velocity_channel_edges, self.source.npart
-            )
+        first, count = self.spectral_model._source_channel_intervals(
+            self.source, self._datacube, extra_data=extra_data
         )
         mem_estimate, segment_overhead_mem_estimate = self._insertion_mem_estimate(
             px_hits, clipped_sm_ranges, weight_and_insert, count
@@ -1329,6 +1378,7 @@ class _BaseMartini(_Recorded):
                         ncpu=ncpu,
                         mask=segment,
                         channel_intervals=(first[segment], count[segment]),
+                        extra_data=extra_data,
                     )
                     step.annotation = f"on {ncpu} cores"
                 with log.step(
@@ -1392,13 +1442,36 @@ class _BaseMartini(_Recorded):
             if source_mass > 0
         )
 
-    def _log_insertion_summary(self) -> None:
+    def _pixel_messages(self) -> tuple[str, ...]:
+        """
+        Format the maximum and median non-zero pixel values of the data cube.
+
+        Returns
+        -------
+        tuple
+            Messages giving the maximum pixel value and, if any pixel is positive, the
+            median positive pixel value.
+        """
+        array = self._datacube._array
+        positive_pixels = array[array > 0]
+        return (f"Maximum pixel: {array.max():.2e}",) + (
+            (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
+            if positive_pixels.size > 0
+            else ()
+        )
+
+    def _log_insertion_summary(self, *, quiet: bool) -> None:
         """
         Log a summary of the cube after inserting the source.
 
         The flux density and mass in the cube (excluding padding), with the mass as a
         fraction of the source mass before and after pruning, and the maximum and median
         non-zero pixel.
+
+        Parameters
+        ----------
+        quiet : bool
+            If ``True``, record the summary in the log without printing it.
         """
         # sum over (views of) the cube first, then apply scalar factors, to avoid
         # allocating cube-sized temporary arrays:
@@ -1406,32 +1479,19 @@ class _BaseMartini(_Recorded):
         inserted_flux_density = (np.sum(cube_no_pad) * self._datacube.px_size**2).to(
             U.Jy
         )
-        inserted_mass = (
-            2.36e5
-            * U.Msun
-            * self.source.distance.to_value(U.Mpc) ** 2
-            * np.sum(
-                (cube_no_pad.sum((0, 1)) * self._datacube.px_size**2)
-                .squeeze()
-                .to_value(U.Jy)
-                * np.abs(
-                    np.diff(self._datacube.velocity_channel_edges.to_value(U.km / U.s))
-                )
-            )
+        inserted_mass = _spectrum_HI_mass(
+            (cube_no_pad.sum((0, 1)) * self._datacube.px_size**2).squeeze().to(U.Jy),
+            self._datacube.velocity_channel_edges,
+            self.source.distance,
         )
-        positive_pixels = self._datacube._array[self._datacube._array > 0]
         self._logger.message(
             f"Flux density in cube: {inserted_flux_density:.2e}",
             f"Mass in cube (assuming distance {self.source.distance:.2f} and a"
             " spatially resolved source):"
             f" {inserted_mass:.2e}",
             *self._mass_fraction_messages(inserted_mass),
-            f"Maximum pixel: {self._datacube._array.max():.2e}",
-            *(
-                (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
-                if positive_pixels.size > 0
-                else ()
-            ),
+            *self._pixel_messages(),
+            quiet=quiet,
             extra_indent=1,
         )
         return
@@ -1558,16 +1618,15 @@ class _BaseMartini(_Recorded):
             .to_value(U.deg)
         )
         z_cube = self._datacube.dec.to_value(U.deg)
-        v_cube = self._datacube.spectral_centre.to_value(U.km / U.s)
+        v_edges = self._datacube.velocity_channel_edges.to_value(U.km / U.s)
+        v_cube = 0.5 * (v_edges.max() + v_edges.min())
         dy_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_ra).to_value(
             U.deg
         )  # half-length
         dz_cube = 0.5 * (self._datacube.px_size * self._datacube.n_px_dec).to_value(
             U.deg
         )  # half-length
-        dv_cube = 0.5 * (
-            self._datacube.channel_width * self._datacube.n_channels
-        ).to_value(U.km / U.s)
+        dv_cube = 0.5 * (v_edges.max() - v_edges.min())
         if dy_cube > 5:
             warn("DataCube RA range > 5deg, preview is very approximate!")
         if dz_cube > 5:
@@ -1761,7 +1820,7 @@ class Martini(_BaseMartini):
             def f(r):
                 return L - 0.5 * (2 - np.exp(-r) * (np.power(r, 2) + 2 * r + 2))
 
-        r.append(fsolve(f, 1.0)[0])
+            r.append(fsolve(f, 1.0)[0])
         r = np.array(r)
         # exponential disk
         r *= 3 / np.sort(r)[N // 2]
@@ -1947,19 +2006,13 @@ class Martini(_BaseMartini):
                 U.Jy * U.beam**-1,
                 equivalencies=U.beam_angular_area(self.beam.area),
             )
-        if not self.quiet:
-            positive_pixels = self._datacube._array[self._datacube._array > 0]
-            self._logger.message(
-                "Data cube RMS after beam convolution:"
-                f" {np.std(self._datacube._array):.2e}",
-                f"Maximum pixel: {self._datacube._array.max():.2e}",
-                *(
-                    (f"Median non-zero pixel: {np.median(positive_pixels):.2e}",)
-                    if positive_pixels.size > 0
-                    else ()
-                ),
-                extra_indent=1,
-            )
+        self._logger.message(
+            "Data cube RMS after beam convolution:"
+            f" {np.std(self._datacube._array):.2e}",
+            *self._pixel_messages(),
+            quiet=self.quiet,
+            extra_indent=1,
+        )
         return
 
     @_requires_locked
@@ -2019,14 +2072,14 @@ class Martini(_BaseMartini):
                     equivalencies=[self._datacube.arcsec2_to_pix],
                 )
             self._datacube._array += noise_cube
-        if not self.quiet:
-            when = "after" if cube_convolved else "before"
-            self._logger.message(
-                f"Noise cube RMS: {np.std(noise_cube):.2e} ({when} beam convolution).",
-                f"Data cube RMS after noise addition ({when} beam convolution): "
-                f"{np.std(self._datacube._array):.2e}",
-                extra_indent=1,
-            )
+        when = "after" if cube_convolved else "before"
+        self._logger.message(
+            f"Noise cube RMS: {np.std(noise_cube):.2e} ({when} beam convolution).",
+            f"Data cube RMS after noise addition ({when} beam convolution): "
+            f"{np.std(self._datacube._array):.2e}",
+            quiet=self.quiet,
+            extra_indent=1,
+        )
         return
 
     @_requires_locked
@@ -2046,8 +2099,8 @@ class Martini(_BaseMartini):
         Parameters
         ----------
         filename : str
-            Name of the file to write. ``'.fits'`` will be appended if not already
-            present in the filename. ``'.fits.gz'`` etc. will be recognized.
+            Name of the file to write. ``'.fits'`` will be appended if the name does
+            not already end with it, or with ``'.fits.gz'`` etc.
 
         overwrite : bool, optional
             Whether to allow overwriting existing files.
@@ -2069,28 +2122,29 @@ class Martini(_BaseMartini):
             ) as step,
             self._datacube._without_pad(),
         ):
-            filename = str(filename)
-            filename = (
-                filename + ".fits" if "fits" not in filename.split(".") else filename
-            )
+            filename = _output_filename(filename, ".fits")
             step.end = f"Wrote FITS file {filename}"
-
-            header = _cube_fits_header(self._datacube, self.beam, obj_name)
-            _add_log_history(header, self._logger.full_log())
 
             # flip axes to write
             data = _cube_fits_data(self._datacube)
             out_dtype = np.dtype(dtype) if dtype is not None else data.dtype
-            if out_dtype.name not in _FITS_BITPIX:
-                # let astropy handle conversion
+            header = _cube_file_header(
+                self._datacube,
+                self.beam,
+                obj_name,
+                self._logger.full_log(),
+                data,
+                bitpix=_FITS_BITPIX.get(out_dtype.name),
+            )
+            compressed = os.path.splitext(filename)[1] in _FITS_COMPRESSED_EXTENSIONS
+            if compressed or out_dtype.name not in _FITS_BITPIX:
+                # let astropy handle compression and conversion
                 hdu = fits.PrimaryHDU(
                     header=header, data=data.astype(out_dtype, copy=False)
                 )
                 hdu.writeto(filename, overwrite=overwrite)
                 return
             # Avoid byteswapping entire array in-place twice by streaming:
-            header = fits.PrimaryHDU(header=header, data=data).header.copy()
-            header["BITPIX"] = _FITS_BITPIX[out_dtype.name]
             if os.path.exists(filename):
                 if not overwrite:
                     raise OSError(
@@ -2122,8 +2176,8 @@ class Martini(_BaseMartini):
         Parameters
         ----------
         filename : str
-            Name of the file to write. ``".fits"`` will be appended if not already
-            present.
+            Name of the file to write. ``'.fits'`` will be appended if the name does
+            not already end with it, or with ``'.fits.gz'`` etc.
 
         overwrite : bool, optional
             Whether to allow overwriting existing files.
@@ -2142,8 +2196,7 @@ class Martini(_BaseMartini):
                 raise ValueError(
                     "Martini.write_beam_fits: Called with beam set to 'None'."
                 )
-            filename = str(filename)
-            filename = filename if filename[-5:] == ".fits" else filename + ".fits"
+            filename = _output_filename(filename, ".fits")
             step.end = f"Wrote FITS file {filename}"
             header = _beam_fits_header(self._datacube, self.beam)
             _add_log_history(header, self._logger.full_log())
@@ -2174,8 +2227,8 @@ class Martini(_BaseMartini):
         comments) are attributes of the group ``0``.
 
         The log of the run (configuration, operations and messages) is stored line by
-        line in attributes ``MARTINI0001``, ``MARTINI0002``, etc. of the group ``0``,
-        and in the string dataset ``0/MartiniLog``.
+        line in attributes ``MLOG0001``, ``MLOG0002``, etc. of the group ``0``, and
+        in the string dataset ``0/MartiniLog``.
 
         Requires the :mod:`h5py` package.
 
@@ -2183,7 +2236,7 @@ class Martini(_BaseMartini):
         ----------
         filename : str
             Name of the file to write. ``'.hdf5'`` will be appended if not already
-            present.
+            present. The file cannot be compressed as a whole (e.g. ``'.hdf5.gz'``).
 
         overwrite : bool, optional
             Whether to allow overwriting existing files.
@@ -2217,17 +2270,20 @@ class Martini(_BaseMartini):
         ):
             import h5py
 
-            filename = str(filename)
-            filename = filename if filename[-5:] == ".hdf5" else filename + ".hdf5"
+            filename = _output_filename(filename, ".hdf5", compressible=False)
             step.end = f"Wrote HDF5 file {filename}"
 
             data = _cube_fits_data(self._datacube)
             log = self._logger.full_log()
-            header = _cube_fits_header(self._datacube, self.beam, obj_name)
-            _add_log_history(header, log)
             # the header of the data cube as written to a single precision FITS file:
-            header = fits.PrimaryHDU(header=header, data=data).header.copy()
-            header["BITPIX"] = _FITS_BITPIX["float32"]
+            header = _cube_file_header(
+                self._datacube,
+                self.beam,
+                obj_name,
+                log,
+                data,
+                bitpix=_FITS_BITPIX["float32"],
+            )
 
             mode = "w" if overwrite else "x"
             driver = "core" if memmap else None
@@ -2416,14 +2472,20 @@ class GlobalProfile(_BaseMartini):
 
         return
 
-    def _prepare_insertion(self) -> None:
+    def _prepare_insertion(self, quiet: bool | None = None) -> None:
         """
         Prepare the spectrum and the source for inserting the source.
 
         See :meth:`~martini.martini._BaseMartini._prepare_insertion`. All particles are
         placed at the single pixel of the spectrum.
+
+        Parameters
+        ----------
+        quiet : bool, optional
+            If ``True``, suppress output to stdout (of pruning). If specified, takes
+            precedence over ``quiet`` parameter of class.
         """
-        super()._prepare_insertion()
+        super()._prepare_insertion(quiet=quiet)
         self.source.pixcoords[:2] = 0
 
     def _count_px_hits(self, sm_ranges: np.ndarray, ncpu: int) -> np.ndarray:
@@ -2545,23 +2607,21 @@ class GlobalProfile(_BaseMartini):
             )
             * U.pix**2
         ).to(U.Jy)
-        if not quiet:
-            # Need a slightly different calculation for a completely unresolved source.
-            inserted_flux_density = self.spectrum.sum()
-            inserted_mass = (
-                2.36e5
-                * U.Msun
-                * self.source.distance.to_value(U.Mpc) ** 2
-                * inserted_flux_density.to_value(U.Jy)
-                * self._datacube.channel_width.to_value(U.km / U.s)
-            )
-            self._logger.message(
-                f"Flux density in spectrum: {inserted_flux_density:.2e}",
-                f"Mass in spectrum (assuming distance {self.source.distance:.2f}):"
-                f" {inserted_mass:.2e}",
-                *self._mass_fraction_messages(inserted_mass),
-                extra_indent=1,
-            )
+        # Need a slightly different calculation for a completely unresolved source.
+        inserted_flux_density = self.spectrum.sum()
+        inserted_mass = _spectrum_HI_mass(
+            self.spectrum,
+            self._datacube.velocity_channel_edges,
+            self.source.distance,
+        )
+        self._logger.message(
+            f"Flux density in spectrum: {inserted_flux_density:.2e}",
+            f"Mass in spectrum (assuming distance {self.source.distance:.2f}):"
+            f" {inserted_mass:.2e}",
+            *self._mass_fraction_messages(inserted_mass),
+            quiet=quiet,
+            extra_indent=1,
+        )
 
     @property
     @U.quantity_input
@@ -2717,9 +2777,8 @@ class GlobalProfile(_BaseMartini):
         Returns
         -------
         ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity` with dimentions of frequency or velocity.
-            Width of the channels with units depending on
-            :class:`~martini.martini.GlobalProfile`'s ``channels`` argument.
+            :class:`~astropy.units.Quantity` with dimensions of frequency or velocity.
+            Width of the channels, in the units of the data cube's ``channel_width``.
         """
         return self._datacube.channel_width
 

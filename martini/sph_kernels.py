@@ -114,7 +114,7 @@ def _wendland_c6_indef(
         + 7.21875
         * np.power(R, 12)
         * (np.log(np.sqrt(np.power(R, 2) + np.power(z, 2)) + z))
-        + 24.7813 * np.power(R, 10) * z * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
+        + 793 / 32 * np.power(R, 10) * z * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
         + 173.25
         * np.power(R, 10)
         * (np.log(np.sqrt(np.power(R, 2) + np.power(z, 2)) + z))
@@ -122,12 +122,14 @@ def _wendland_c6_indef(
         + 288.75
         * np.power(R, 8)
         * (np.log(np.sqrt(np.power(R, 2) + np.power(z, 2)) + z))
-        + 47.4792
+        + 2279
+        / 48
         * np.power(R, 8)
         * np.power(z, 3)
         * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
         + 767.25 * np.power(R, 6) * z * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
-        + 58.0167
+        + 3481
+        / 60
         * np.power(R, 6)
         * np.power(z, 5)
         * (np.sqrt(np.power(R, 2) + np.power(z, 2)))
@@ -195,29 +197,138 @@ def _quartic_spline_ia(
     )
 
 
+def _wendland_c2_ia(R2: np.ndarray | float) -> np.ndarray | float:
+    """
+    Evaluate the expression used in the WendlandC2 kernel integral, for ``0 < R2 < 1``.
+
+    Used by both the vectorized (numpy) kernel integral and the scalar (numba) kernel
+    integral.
+
+    Parameters
+    ----------
+    R2 : ~numpy.ndarray or float
+        Squared dimensionless cylindrical radii.
+
+    Returns
+    -------
+    ~numpy.ndarray or float
+        Result of the expression (without normalization).
+    """
+    A = np.sqrt(1 - R2)
+    return 5 * R2 * R2 * (0.5 * R2 + 3) * np.log((1 + A) / np.sqrt(R2)) + A * (
+        -27.0 / 2.0 * R2 * R2 - 14.0 / 3.0 * R2 + 2.0 / 3.0
+    )
+
+
+def _cubic_spline_ia_inner(R2: np.ndarray | float) -> np.ndarray | float:
+    """
+    Evaluate the expression used in the cubic spline kernel integral, for ``0 < R2 <= 1``.
+
+    Used by both the vectorized (numpy) kernel integral and the scalar (numba) kernel
+    integral.
+
+    Parameters
+    ----------
+    R2 : ~numpy.ndarray or float
+        Squared dimensionless cylindrical radii (on the interval ``[0, 2)``).
+
+    Returns
+    -------
+    ~numpy.ndarray or float
+        Result of the expression (without normalization).
+    """
+    A = np.sqrt(1 - R2)
+    B = np.sqrt(4 - R2)
+    I1 = (
+        A
+        - 0.5 * np.power(A, 3)
+        - 1.5 * R2 * A
+        + 3.0 / 32.0 * A * (3 * R2 + 2)
+        + 9.0 / 32.0 * R2 * R2 * (np.log(1 + A) - np.log(np.sqrt(R2)))
+    )
+    I3 = (
+        -B * (3 * R2 + 56) / 4.0
+        + A * (4 * R2 + 50) / 8.0
+        - 3.0 / 8.0 * R2 * (R2 + 16) * np.log((2 + B) / (1 + A))
+        + 2 * (3 * R2 + 4) * (B - A)
+        + 2 * (np.power(B, 3) - np.power(A, 3))
+    )
+    return I1 + 0.25 * I3
+
+
+def _cubic_spline_ia_outer(R2: np.ndarray | float) -> np.ndarray | float:
+    """
+    Evaluate the expression used in the cubic spline kernel integral, for ``1 < R2 <= 4``.
+
+    Used by both the vectorized (numpy) kernel integral and the scalar (numba) kernel
+    integral.
+
+    Parameters
+    ----------
+    R2 : ~numpy.ndarray or float
+        Squared dimensionless cylindrical radii (on the interval ``[0, 2)``).
+
+    Returns
+    -------
+    ~numpy.ndarray or float
+        Result of the expression (without normalization).
+    """
+    B = np.sqrt(4 - R2)
+    I2 = (
+        -B * (3 * R2 + 56) / 4.0
+        - 3.0 / 8.0 * R2 * (R2 + 16) * np.log((2 + B) / np.sqrt(R2))
+        + 2 * (3 * R2 + 4) * B
+        + 2 * np.power(B, 3)
+    )
+    return 0.25 * I2
+
+
 if TYPE_CHECKING or not NUMBA_AVAILABLE:
+    _wendland_c2_ia_compiled = _wendland_c2_ia  # pragma: no cover
     _wendland_c6_indef_compiled = _wendland_c6_indef  # pragma: no cover
+    _cubic_spline_ia_inner_compiled = _cubic_spline_ia_inner  # pragma: no cover
+    _cubic_spline_ia_outer_compiled = _cubic_spline_ia_outer  # pragma: no cover
     _quartic_spline_ia_compiled = _quartic_spline_ia  # pragma: no cover
 else:
+    _wendland_c2_ia_compiled = njit(cache=True, inline="always")(_wendland_c2_ia)
     _wendland_c6_indef_compiled = njit(cache=True, inline="always")(_wendland_c6_indef)
+    _cubic_spline_ia_inner_compiled = njit(cache=True, inline="always")(
+        _cubic_spline_ia_inner
+    )
+    _cubic_spline_ia_outer_compiled = njit(cache=True, inline="always")(
+        _cubic_spline_ia_outer
+    )
     _quartic_spline_ia_compiled = njit(cache=True, inline="always")(_quartic_spline_ia)
 
 ScalarKernelIntegral = Callable[[float, float, float, float, float], float]
 ScalarKernel = Callable[[float, float, float, float, float, float, float], float]
 
 
-@functools.cache
-def _compile_scalar_integral(integral: ScalarKernelIntegral) -> ScalarKernelIntegral:
-    """
-    Compile a scalar kernel integral (once) for use in compiled code.
+# signatures of the scalar kernel integrals and (spherical) kernel evaluations:
+_SCALAR_INTEGRAL_SIGNATURE = "float64(float64, float64, float64, float64, float64)"
+_SCALAR_KERNEL_SIGNATURE = (
+    "float64(float64, float64, float64, float64, float64, float64, float64)"
+)
 
-    All scalar kernel integrals share one signature, so that compiled code can choose
-    between them at run time (as numba "first-class functions").
+
+@functools.cache
+def _compile_scalar(function: Callable, signature: str) -> Callable:
+    """
+    Compile a scalar kernel integral or kernel evaluation (once) for compiled code.
+
+    All scalar kernel integrals share one signature (``_SCALAR_INTEGRAL_SIGNATURE``),
+    and all scalar kernel evaluations another (``_SCALAR_KERNEL_SIGNATURE``), so that
+    compiled code can choose between them at run time (as numba "first-class
+    functions").
 
     Parameters
     ----------
-    integral : ~collections.abc.Callable
-        A ``_scalar_kernel_integral`` static method of a kernel class.
+    function : ~collections.abc.Callable
+        A ``_scalar_kernel_integral`` or ``_scalar_kernel`` static method of a kernel
+        class.
+
+    signature : str
+        The signature, ``_SCALAR_INTEGRAL_SIGNATURE`` or ``_SCALAR_KERNEL_SIGNATURE``.
 
     Returns
     -------
@@ -225,46 +336,23 @@ def _compile_scalar_integral(integral: ScalarKernelIntegral) -> ScalarKernelInte
         The compiled function (the input function if :mod:`numba` is unavailable).
     """
     if not NUMBA_AVAILABLE:  # pragma: no cover
-        return integral
-    return njit("float64(float64, float64, float64, float64, float64)", cache=True)(
-        integral
-    )
+        return function
+    try:
+        return njit(signature, cache=True)(function)
+    except RuntimeError:
+        # numba cannot cache functions without a source file, compile them uncached
+        return njit(signature, cache=False)(function)
 
 
-@functools.cache
-def _compile_scalar_kernel(kernel: ScalarKernel) -> ScalarKernel:
-    """
-    Compile a scalar (spherical) kernel evaluation for use in compiled code.
-
-    All scalar kernel evaluations share one signature, so that compiled code can choose
-    between them at run time (as numba "first-class functions").
-
-    Parameters
-    ----------
-    kernel : ~collections.abc.Callable
-        A ``_scalar_kernel`` static method of a kernel class.
-
-    Returns
-    -------
-    ~collections.abc.Callable
-        The compiled function (the input function if :mod:`numba` is unavailable).
-    """
-    if not NUMBA_AVAILABLE:  # pragma: no cover
-        return kernel
-    return njit(
-        "float64(float64, float64, float64, float64, float64, float64, float64)",
-        cache=True,
-    )(kernel)
-
-
-class _BaseSPHKernel(_Recorded, _ParticleCarrier):
+class _BaseSPHKernel(_Recorded, _ParticleCarrier, metaclass=ABCMeta):
     """
     Abstract base class for classes implementing SPH kernels to inherit from.
 
     Classes inheriting from :class:`~martini.sph_kernels._BaseSPHKernel` must implement
-    three methods: :meth:`~martini.sph_kernels._BaseSPHKernel.kernel`,
-    :meth:`martini.sph_kernels._BaseSPHKernel._kernel_integral` and
-    :meth:`~martini.sph_kernels._BaseSPHKernel_validate`.
+    two methods, :meth:`~martini.sph_kernels._BaseSPHKernel.kernel` and
+    :meth:`martini.sph_kernels._BaseSPHKernel._kernel_integral`, and either set the
+    attribute ``min_valid_size`` or override
+    :meth:`~martini.sph_kernels._BaseSPHKernel._validate`.
 
     :meth:`~martini.sph_kernels._BaseSPHKernel.kernel` should define the kernel function,
     normalized such that its volume integral is ``1``.
@@ -276,18 +364,19 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
 
     :meth:`~martini.sph_kernels._BaseSPHKernel._validate` should check whether any
     approximations converge to sufficient accuracy (for instance, depending on the
-    ratio of the pixel size and smoothing length), and raise an error if not. It should
-    return a boolean array with ``True`` for particles which pass validation, and
-    ``False`` otherwise.
+    ratio of the pixel size and smoothing length), and raise an error if not. By
+    default it checks that smoothing lengths are at least ``min_valid_size`` pixels. It
+    should return a boolean array with ``True`` for particles which pass validation,
+    and ``False`` otherwise.
 
-    When :mod:`numba` is available, classes must also provide two static methods
-    ``_scalar_kernel(dx, dy, dz, size, h, p0, p1)`` and
-    ``_scalar_kernel_integral(dx, dy, h, p0, p1)``. The first should evaluates the same
-    kernel as :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel` for a single
+    Optionally (for speed and memory efficiency when :mod:`numba` is available), classes
+    can also provide two static methods ``_scalar_kernel(dx, dy, dz, size, h, p0, p1)``
+    and ``_scalar_kernel_integral(dx, dy, h, p0, p1)``. The first should evaluate the
+    same kernel as :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel` for a single
     particle and grid cell (offsets ``dx``, ``dy``, ``dz`` from the cell centre to the
     particle, cell side length ``size`` and smoothing length ``h``, rescaled as in
     :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`, all in the same units, kernel
-    parameters ``p0``, ``p1`` from ``_numba_params``). The second shoud evaluate the same
+    parameters ``p0``, ``p1`` from ``_numba_params``). The second should evaluate the same
     integral as :meth:`~martini.sph_kernels._BaseSPHKernel._kernel_integral` for a single
     particle-pixel pair (offsets ``dx``, ``dy`` and smoothing length ``h`` in pixels,
     kernel parameters ``p0``, ``p1`` from ``_numba_params``). Both must be compilable
@@ -304,7 +393,6 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
     discarded when the kernel is released.
     """
 
-    __metaclass__ = ABCMeta
     _lock_message_name = "SPH kernel"
     # public attributes that define the kernel or the kernel of each particle:
     _protected_attributes = frozenset(
@@ -330,6 +418,8 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
     _rescale: float | np.ndarray
     _scalar_kernel_integral: ScalarKernelIntegral | None = None
     _scalar_kernel: ScalarKernel | None = None
+    min_valid_size: float
+    _validation_note: str = ""
     # Progress logger, set by martini.Martini so that messages nest with its own:
     _logger: _ProgressLogger | None = None
 
@@ -393,17 +483,8 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
             kernel integrals, the table of kernel parameters (one row per table entry),
             and the rescaled smoothing length of each particle in pixels.
         """
-        if self._scalar_kernel_integral is None:
-            return None
-        h = np.asarray(
-            self.sm_lengths.to_value(U.pix) * np.asarray(self._rescale),
-            dtype=np.float64,
-        )
-        return (
-            np.zeros(h.size, dtype=np.int32),
-            (_compile_scalar_integral(self._scalar_kernel_integral),),
-            np.array([self._numba_params()], dtype=np.float64),
-            h,
+        return self._single_kernel_arrays(
+            self._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE
         )
 
     def _numba_spherical_kernel_arrays(
@@ -420,7 +501,32 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
             kernel evaluations, the table of kernel parameters (one row per table entry),
             and the rescaled smoothing length of each particle in pixels.
         """
-        if self._scalar_kernel is None:
+        return self._single_kernel_arrays(self._scalar_kernel, _SCALAR_KERNEL_SIGNATURE)
+
+    def _single_kernel_arrays(
+        self, function: Callable | None, signature: str
+    ) -> tuple[np.ndarray, tuple[Callable, ...], np.ndarray, np.ndarray] | None:
+        """
+        Describe one scalar function, used by every particle, for compiled evaluation.
+
+        Parameters
+        ----------
+        function : ~collections.abc.Callable or None
+            The ``_scalar_kernel_integral`` or ``_scalar_kernel`` of the kernel, or
+            ``None`` if it has none.
+
+        signature : str
+            The signature to compile the function with (see :func:`_compile_scalar`).
+
+        Returns
+        -------
+        tuple or None
+            ``None`` if ``function`` is ``None``. Otherwise a tuple of the index into the
+            table of functions for each particle (all ``0``), the table (the compiled
+            function), the table of kernel parameters (one row), and the rescaled
+            smoothing length of each particle in pixels.
+        """
+        if function is None:
             return None
         h = np.asarray(
             self.sm_lengths.to_value(U.pix) * np.asarray(self._rescale),
@@ -428,7 +534,7 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
         )
         return (
             np.zeros(h.size, dtype=np.int32),
-            (_compile_scalar_kernel(self._scalar_kernel),),
+            (_compile_scalar(function, signature),),
             np.array([self._numba_params()], dtype=np.float64),
             h,
         )
@@ -519,20 +625,21 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
             If ``True``, don't raise error if validation fails.
 
         quiet : bool
-            If ``True``, suppress reports on smoothing lengths.
+            If ``True``, record the report on smoothing lengths in the log without
+            printing it.
         """
-        if not quiet:
-            logger = self._logger if self._logger is not None else _ProgressLogger()
-            logger.message(f"{self.__class__.__name__} validation:")
-            logger.message(
-                f"Median smoothing length: {np.median(sm_lengths)}",
-                f"Minimum smoothing length: {np.min(sm_lengths)}",
-                f"Maximum smoothing length: {np.max(sm_lengths)}",
-                f"Smoothing length histogram (np.histogram): {np.histogram(sm_lengths)}",
-                f"{np.sum(np.logical_not(valid))} / {sm_lengths.size} smoothing lengths"
-                " fail validation.",
-                extra_indent=1,
-            )
+        logger = self._logger if self._logger is not None else _ProgressLogger()
+        logger.message(f"{self.__class__.__name__} validation:", quiet=quiet)
+        logger.message(
+            f"Median smoothing length: {np.median(sm_lengths)}",
+            f"Minimum smoothing length: {np.min(sm_lengths)}",
+            f"Maximum smoothing length: {np.max(sm_lengths)}",
+            f"Smoothing length histogram (np.histogram): {np.histogram(sm_lengths)}",
+            f"{np.sum(np.logical_not(valid))} / {sm_lengths.size} smoothing lengths"
+            " fail validation.",
+            quiet=quiet,
+            extra_indent=1,
+        )
         if not noraise:
             raise RuntimeError(msg)
         return
@@ -676,20 +783,17 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
         """
         pass  # pragma: no cover
 
-    @abstractmethod
     @U.quantity_input
     def _validate(
         self, sm_lengths: U.Quantity[U.pix], noraise: bool = False, quiet: bool = False
     ) -> np.ndarray:
         """
-        Abstract method; check conditions for validity of kernel integral calculation.
+        Check conditions for validity of kernel integral calculation.
 
-        Some approximations may only converge if the ratio of the pixel size
-        and the smoothing length is sufficiently large, or sufficiently small.
-        This method should check these conditions and raise errors when
-        appropriate. The smoothing lengths are provided normalized to the pixel
-        size. :class:`~martini.sph_kernels._AdaptiveKernel` needs to force errors
-        not to raise, other classes should just define ``**kwargs`` in the signature.
+        By default, check that smoothing lengths are at least ``min_valid_size`` pixels,
+        for kernel integrals that approximate the kernel amplitude as constant across
+        the pixel (accurate within 1% for smoothing lengths of at least
+        ``min_valid_size`` pixels). Kernels with other conditions override this method.
 
         Parameters
         ----------
@@ -698,12 +802,33 @@ class _BaseSPHKernel(_Recorded, _ParticleCarrier):
             Particle smoothing lengths, in units of pixels.
 
         noraise : bool
-            If ``True``, suppress exceptions.
+            If ``True``, suppress kernel validation errors.
 
         quiet : bool
             If ``True``, suppress reports on smoothing lengths.
+
+        Returns
+        -------
+        ~numpy.ndarray
+            Boolean array, ``True`` for the smoothing lengths that pass validation.
         """
-        pass  # pragma: no cover
+        valid = sm_lengths >= self.min_valid_size * U.pix
+        if np.logical_not(valid).any():
+            name = self.__class__.__name__
+            self._validate_error(
+                f"martini.sph_kernels.{name}._validate:\n"
+                f"SPH smoothing lengths must be >= {self.min_valid_size:f} px in "
+                f"size for {name.lstrip('_')} kernel integral approximation accuracy "
+                "within 1%.\nThis check may be disabled by calling "
+                "martini.martini.Martini.insert_source_in_cube with "
+                "'skip_validation=True', but use this with care."
+                f"{self._validation_note}",
+                sm_lengths,
+                valid,
+                noraise=noraise,
+                quiet=quiet,
+            )
+        return valid
 
 
 class _WendlandC2Kernel(_BaseSPHKernel):
@@ -740,7 +865,7 @@ class _WendlandC2Kernel(_BaseSPHKernel):
         Mirrors :meth:`kernel` (including the normalization by the volume, as in
         :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`) for a single particle
         and grid cell, evaluated at the cell centre, for use in compiled code (see
-        :func:`_compile_scalar_kernel`).
+        :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -783,7 +908,7 @@ class _WendlandC2Kernel(_BaseSPHKernel):
         Evaluate the WendlandC2 kernel integral over a pixel.
 
         Mirrors :meth:`_kernel_integral` for a single particle-pixel pair, for use in
-        compiled code (see :func:`_compile_scalar_integral`).
+        compiled code (see :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -812,10 +937,7 @@ class _WendlandC2Kernel(_BaseSPHKernel):
         if R2 == 0:
             retval = 2.0 / 3.0
         elif R2 < 1:
-            A = math.sqrt(1 - R2)
-            retval = 5 * R2 * R2 * (0.5 * R2 + 3) * math.log(
-                (1 + A) / math.sqrt(R2)
-            ) + A * (-27.0 / 2.0 * R2 * R2 - 14.0 / 3.0 * R2 + 2.0 / 3.0)
+            retval = float(_wendland_c2_ia_compiled(R2))
         else:
             return 0.0
         return retval * (21 / 2 / np.pi) / (h * h)
@@ -893,51 +1015,9 @@ class _WendlandC2Kernel(_BaseSPHKernel):
         R2 = dr2 / (h * h)
         retval[R2 == 0] = 2.0 / 3.0
         use = np.logical_and(R2 < 1, R2 != 0)
-        R2 = R2[use]
-        A = np.sqrt(1 - R2)
-        retval[use] = 5 * R2 * R2 * (0.5 * R2 + 3) * np.log(
-            (1 + A) / np.sqrt(R2)
-        ) + A * (-27.0 / 2.0 * R2 * R2 - 14.0 / 3.0 * R2 + 2.0 / 3.0)
+        retval[use] = _wendland_c2_ia(R2[use])
         norm = 21 / 2 / np.pi
         return retval * norm / np.power(h, 2)
-
-    @U.quantity_input
-    def _validate(
-        self, sm_lengths: U.Quantity[U.pix], noraise: bool = False, quiet: bool = False
-    ) -> np.ndarray:
-        """
-        Check conditions for validity of kernel integral calculation.
-
-        Parameters
-        ----------
-        sm_lengths : ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of pixels.
-            Particle smoothing lengths (FWHM), in units of pixels.
-
-        noraise : bool
-            If ``True``, suppress kernel validation errors.
-
-        quiet : bool
-            If ``True``, suppress reports on smoothing lengths.
-        """
-        valid = sm_lengths >= self.min_valid_size * U.pix
-        if np.logical_not(valid).any():
-            self._validate_error(
-                "martini.sph_kernels._WendlandC2Kernel._validate:\n"
-                f"SPH smoothing lengths must be >= {self.min_valid_size:f} px in "
-                "size for WendlandC2 kernel integral "
-                "approximation accuracy within 1%.\nThis check "
-                "may be disabled by calling "
-                "martini.martini.Martini.insert_source_in_cube with "
-                "'skip_validation=True', but use this with "
-                "care.\n",
-                sm_lengths,
-                valid,
-                noraise=noraise,
-                quiet=quiet,
-            )
-
-        return valid
 
 
 class _WendlandC6Kernel(_BaseSPHKernel):
@@ -974,7 +1054,7 @@ class _WendlandC6Kernel(_BaseSPHKernel):
         Mirrors :meth:`kernel` (including the normalization by the volume, as in
         :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`) for a single particle
         and grid cell, evaluated at the cell centre, for use in compiled code (see
-        :func:`_compile_scalar_kernel`).
+        :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -1022,7 +1102,7 @@ class _WendlandC6Kernel(_BaseSPHKernel):
         Evaluate the WendlandC6 kernel integral over a pixel.
 
         Mirrors :meth:`_kernel_integral` for a single particle-pixel pair, for use in
-        compiled code (see :func:`_compile_scalar_integral`).
+        compiled code (see :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -1151,43 +1231,6 @@ class _WendlandC6Kernel(_BaseSPHKernel):
         retval = retval / np.power(h, 2)
         return retval
 
-    @U.quantity_input
-    def _validate(
-        self, sm_lengths: U.Quantity[U.pix], noraise: bool = False, quiet: bool = False
-    ) -> np.ndarray:
-        """
-        Check conditions for validity of kernel integral calculation.
-
-        Parameters
-        ----------
-        sm_lengths : ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of pixels.
-            Particle smoothing lengths, in units of pixels.
-
-        noraise : bool
-            If ``True``, suppress kernel validation errors.
-
-        quiet : bool
-            If ``True``, suppress reports on smoothing lengths.
-        """
-        valid = sm_lengths >= self.min_valid_size * U.pix
-        if np.logical_not(valid).any():
-            self._validate_error(
-                "martini.sph_kernels._WendlandC6Kernel._validate:\n"
-                f"SPH smoothing lengths must be >= {self.min_valid_size:f} px in "
-                "size for WendlandC6 kernel integral "
-                "approximation accuracy within 1%.\nThis check "
-                "may be disabled by calling "
-                "martini.martini.Martini.insert_source_in_cube with "
-                "'skip_validation=True', but use this with "
-                "care.",
-                sm_lengths,
-                valid,
-                noraise=noraise,
-                quiet=quiet,
-            )
-        return valid
-
 
 class _CubicSplineKernel(_BaseSPHKernel):
     r"""
@@ -1226,7 +1269,7 @@ class _CubicSplineKernel(_BaseSPHKernel):
         Mirrors :meth:`kernel` (including the normalization by the volume, as in
         :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`) for a single particle
         and grid cell, evaluated at the cell centre, for use in compiled code (see
-        :func:`_compile_scalar_kernel`).
+        :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -1273,7 +1316,7 @@ class _CubicSplineKernel(_BaseSPHKernel):
         Evaluate the cubic spline kernel integral over a pixel.
 
         Mirrors :meth:`_kernel_integral` for a single particle-pixel pair, for use in
-        compiled code (see :func:`_compile_scalar_integral`).
+        compiled code (see :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -1302,32 +1345,9 @@ class _CubicSplineKernel(_BaseSPHKernel):
         if R2 == 0:
             retval = 11.0 / 16.0 + 0.25 * 0.25
         elif R2 <= 1:
-            A = math.sqrt(1 - R2)
-            B = math.sqrt(4 - R2)
-            I1 = (
-                A
-                - 0.5 * A**3
-                - 1.5 * R2 * A
-                + 3.0 / 32.0 * A * (3 * R2 + 2)
-                + 9.0 / 32.0 * R2 * R2 * (math.log(1 + A) - math.log(math.sqrt(R2)))
-            )
-            I3 = (
-                -B * (3 * R2 + 56) / 4.0
-                + A * (4 * R2 + 50) / 8.0
-                - 3.0 / 8.0 * R2 * (R2 + 16) * math.log((2 + B) / (1 + A))
-                + 2 * (3 * R2 + 4) * (B - A)
-                + 2 * (B**3 - A**3)
-            )
-            retval = I1 + 0.25 * I3
+            retval = float(_cubic_spline_ia_inner_compiled(R2))
         elif R2 <= 4:
-            B = math.sqrt(4 - R2)
-            I2 = (
-                -B * (3 * R2 + 56) / 4.0
-                - 3.0 / 8.0 * R2 * (R2 + 16) * math.log((2 + B) / math.sqrt(R2))
-                + 2 * (3 * R2 + 4) * B
-                + 2 * B**3
-            )
-            retval = 0.25 * I2
+            retval = float(_cubic_spline_ia_outer_compiled(R2))
         else:
             return 0.0
         # 1.597 is normalization s.t. kernel integral = 1 for particle mass = 1
@@ -1413,74 +1433,11 @@ class _CubicSplineKernel(_BaseSPHKernel):
         retval[R2 == 0] = 11.0 / 16.0 + 0.25 * 0.25
         case1 = np.logical_and(R2 > 0, R2 <= 1)
         case2 = np.logical_and(R2 > 1, R2 <= 4)
-
-        R2_1 = R2[case1]
-        R2_2 = R2[case2]
-        A_1 = np.sqrt(1 - R2_1)
-        B_1 = np.sqrt(4 - R2_1)
-        B_2 = np.sqrt(4 - R2_2)
-        I1 = (
-            A_1
-            - 0.5 * np.power(A_1, 3)
-            - 1.5 * R2_1 * A_1
-            + 3.0 / 32.0 * A_1 * (3 * R2_1 + 2)
-            + 9.0 / 32.0 * R2_1 * R2_1 * (np.log(1 + A_1) - np.log(np.sqrt(R2_1)))
-        )
-        I2 = (
-            -B_2 * (3 * R2_2 + 56) / 4.0
-            - 3.0 / 8.0 * R2_2 * (R2_2 + 16) * np.log((2 + B_2) / np.sqrt(R2_2))
-            + 2 * (3 * R2_2 + 4) * B_2
-            + 2 * np.power(B_2, 3)
-        )
-        I3 = (
-            -B_1 * (3 * R2_1 + 56) / 4.0
-            + A_1 * (4 * R2_1 + 50) / 8.0
-            - 3.0 / 8.0 * R2_1 * (R2_1 + 16) * np.log((2 + B_1) / (1 + A_1))
-            + 2 * (3 * R2_1 + 4) * (B_1 - A_1)
-            + 2 * (np.power(B_1, 3) - np.power(A_1, 3))
-        )
-        retval[case1] = I1 + 0.25 * I3
-        retval[case2] = 0.25 * I2
+        retval[case1] = _cubic_spline_ia_inner(R2[case1])
+        retval[case2] = _cubic_spline_ia_outer(R2[case2])
         # 1.597 is normalization s.t. kernel integral = 1 for particle mass = 1
         # rescaling from interval [0, 2) to [0, 1) requires mult. by 4
         return retval / 1.59689476201133 / np.power(h, 2) * 4
-
-    @U.quantity_input
-    def _validate(
-        self, sm_lengths: U.Quantity[U.pix], noraise: bool = False, quiet: bool = False
-    ) -> np.ndarray:
-        """
-        Check conditions for validity of kernel integral calculation.
-
-        Parameters
-        ----------
-        sm_lengths : ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of pixels.
-            Particle smoothing lengths, in units of pixels.
-
-        noraise : bool
-            If ``True``, suppress kernel validation errors.
-
-        quiet : bool
-            If ``True``, suppress reports on smoothing lengths.
-        """
-        valid = sm_lengths >= self.min_valid_size * U.pix
-        if np.logical_not(valid).any():
-            self._validate_error(
-                "martini.sph_kernels._CubicSplineKernel._validate:\n"
-                f"SPH smoothing lengths must be >= {self.min_valid_size:f} px in "
-                "size for CubicSplineKernel kernel integral "
-                "approximation accuracy within 1%.\nThis check "
-                "may be disabled by calling "
-                "martini.martini.Martini.insert_source_in_cube with "
-                "'skip_validation=True', but use this with "
-                "care.",
-                sm_lengths,
-                valid,
-                noraise=noraise,
-                quiet=quiet,
-            )
-        return valid
 
 
 class _GaussianKernel(_BaseSPHKernel):
@@ -1516,6 +1473,9 @@ class _GaussianKernel(_BaseSPHKernel):
     truncate: float
     lims: tuple[int, int]
     norm: float
+    _validation_note: str = (
+        " Note that the minimum size depends on the kernel truncation."
+    )
 
     @staticmethod
     def _scalar_kernel(
@@ -1527,7 +1487,7 @@ class _GaussianKernel(_BaseSPHKernel):
         Mirrors :meth:`kernel` (including the normalization by the volume, as in
         :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`) for a single particle
         and grid cell, evaluated at the cell centre, for use in compiled code (see
-        :func:`_compile_scalar_kernel`).
+        :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -1576,7 +1536,7 @@ class _GaussianKernel(_BaseSPHKernel):
         Evaluate the truncated Gaussian kernel integral over a pixel.
 
         Mirrors :meth:`_kernel_integral` for a single particle-pixel pair, for use in
-        compiled code (see :func:`_compile_scalar_integral`).
+        compiled code (see :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -1619,6 +1579,11 @@ class _GaussianKernel(_BaseSPHKernel):
 
     @_recorded_init
     def __init__(self, truncate: float = 3.0) -> None:
+        if not np.isfinite(truncate):
+            raise ValueError(
+                f"GaussianKernel truncation must be finite, got {truncate} (use e.g. "
+                "truncate=6.0 for a practically untruncated kernel)."
+            )
         self.truncate = truncate
         if self.truncate < 2:
             raise RuntimeError(
@@ -1751,43 +1716,6 @@ class _GaussianKernel(_BaseSPHKernel):
         retval /= self.norm
         return retval * h.unit**-2
 
-    @U.quantity_input
-    def _validate(
-        self, sm_lengths: U.Quantity[U.pix], noraise: bool = False, quiet: bool = False
-    ) -> np.ndarray:
-        """
-        Check conditions for validity of kernel integral calculation.
-
-        Parameters
-        ----------
-        sm_lengths : ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of pixels.
-            Particle smoothing lengths (FWHM), in units of pixels.
-
-        noraise : bool
-            If ``True``, suppress kernel validation errors.
-
-        quiet : bool
-            If ``True``, suppress reports on smoothing lengths.
-        """
-        valid = sm_lengths >= self.min_valid_size * U.pix
-        if np.logical_not(valid).any():
-            self._validate_error(
-                "martini.sph_kernels._GaussianKernel._validate:\n"
-                f"SPH smoothing lengths must be >= {self.min_valid_size:f} px in "
-                "size for GaussianKernel kernel integral "
-                "approximation accuracy within 1%.\nThis check "
-                "may be disabled by calling "
-                "martini.martini.Martini.insert_source_in_cube with "
-                "'skip_validation=True', but use this with "
-                "care. Note that the minimum size depends on the kernel truncation.",
-                sm_lengths,
-                valid,
-                noraise=noraise,
-                quiet=quiet,
-            )
-        return valid
-
 
 class DiracDeltaKernel(_BaseSPHKernel):
     r"""
@@ -1822,7 +1750,7 @@ class DiracDeltaKernel(_BaseSPHKernel):
         All of the mass of the particle is deposited in the grid cell containing it,
         so the kernel is ``1 / size**3`` in that cell and zero elsewhere, unlike
         :meth:`kernel` (which can't be sampled on a grid). For use in compiled code (see
-        :func:`_compile_scalar_kernel`).
+        :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -1867,7 +1795,7 @@ class DiracDeltaKernel(_BaseSPHKernel):
         Evaluate the Dirac-delta kernel integral over a pixel.
 
         Mirrors :meth:`_kernel_integral` for a single particle-pixel pair, for use in
-        compiled code (see :func:`_compile_scalar_integral`).
+        compiled code (see :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -2082,9 +2010,7 @@ class _AdaptiveKernel(_BaseSPHKernel):
             kernel_indices[
                 np.logical_and(
                     kernel_indices == -1,
-                    K._validate(
-                        self._sm_lengths * K._rescale, noraise=True, quiet=True
-                    ),
+                    K._validate(self._sm_lengths, noraise=True, quiet=True),
                 )
             ] = ik
         self._kernel_indices = kernel_indices
@@ -2115,13 +2041,13 @@ class _AdaptiveKernel(_BaseSPHKernel):
         """
         return type(self.kernels[0])
 
-    def _init_sm_ranges(self, ndim: int = 2) -> None:
+    def _init_sm_ranges(self, *, ndim: int) -> None:
         """
         Determine maximum number of pixels reached by kernel.
 
         Parameters
         ----------
-        ndim : int, optional
+        ndim : int
             Dimensionality of the grid that the kernel is inserted into. For ``2``, the
             kernel line integrals over pixels use the kernel chosen for each particle by
             validation, so the ranges follow that kernel. For ``3``, spherical kernels
@@ -2169,7 +2095,10 @@ class _AdaptiveKernel(_BaseSPHKernel):
             np.where(self.kernel_indices == -1, 0, self.kernel_indices).astype(
                 np.int32
             ),
-            tuple(_compile_scalar_integral(integral) for integral in integrals),
+            tuple(
+                _compile_scalar(integral, _SCALAR_INTEGRAL_SIGNATURE)
+                for integral in integrals
+            ),
             np.array([K._numba_params() for K in self.kernels], dtype=np.float64),
             h,
         )
@@ -2199,7 +2128,7 @@ class _AdaptiveKernel(_BaseSPHKernel):
         )
         return (
             np.zeros(h.size, dtype=np.int32),
-            (_compile_scalar_kernel(preferred._scalar_kernel),),
+            (_compile_scalar(preferred._scalar_kernel, _SCALAR_KERNEL_SIGNATURE),),
             np.array([preferred._numba_params()], dtype=np.float64),
             h,
         )
@@ -2353,7 +2282,7 @@ class _QuarticSplineKernel(_BaseSPHKernel):
         Mirrors :meth:`kernel` (including the normalization by the volume, as in
         :meth:`~martini.sph_kernels._BaseSPHKernel.eval_kernel`) for a single particle
         and grid cell, evaluated at the cell centre, for use in compiled code (see
-        :func:`_compile_scalar_kernel`).
+        :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -2402,7 +2331,7 @@ class _QuarticSplineKernel(_BaseSPHKernel):
         Evaluate the quartic spline kernel integral over a pixel.
 
         Mirrors :meth:`_kernel_integral` for a single particle-pixel pair, for use in
-        compiled code (see :func:`_compile_scalar_integral`).
+        compiled code (see :func:`_compile_scalar`).
 
         Parameters
         ----------
@@ -2547,43 +2476,6 @@ class _QuarticSplineKernel(_BaseSPHKernel):
         retval *= 2 * 15625 / 512 / np.pi
         return retval / np.power(h, 2)
 
-    @U.quantity_input
-    def _validate(
-        self, sm_lengths: U.Quantity[U.pix], noraise: bool = False, quiet: bool = False
-    ) -> np.ndarray:
-        """
-        Check conditions for validity of kernel integral calculation.
-
-        Parameters
-        ----------
-        sm_lengths : ~astropy.units.Quantity
-            :class:`~astropy.units.Quantity`, with dimensions of pixels.
-            Particle smoothing lengths, in units of pixels.
-
-        noraise : bool
-            If ``True``, suppress kernel validation errors.
-
-        quiet : bool
-            If ``True``, suppress reports on smoothing lengths.
-        """
-        valid = sm_lengths >= self.min_valid_size * U.pix
-        if np.logical_not(valid).any():
-            self._validate_error(
-                "martini.sph_kernels._QuarticSplineKernel._validate:\n"
-                "SPH smoothing lengths must be >= {self.min_valid_size:f} px in "
-                "size for QuarticSplineKernel kernel integral "
-                "approximation accuracy within 1%.\nThis check "
-                "may be disabled by calling "
-                "martini.martini.Martini.insert_source_in_cube with "
-                "'skip_validation=True', but use this with "
-                "care.",
-                sm_lengths,
-                valid,
-                noraise=noraise,
-                quiet=quiet,
-            )
-        return valid
-
 
 class WendlandC2Kernel(_AdaptiveKernel):
     r"""
@@ -2721,7 +2613,7 @@ class CubicSplineKernel(_AdaptiveKernel):
 
     .. math ::
         W(q) = \frac{8}{\pi}\begin{cases}
-        (1 - 6q^2(1 - \frac{q}{2}))
+        (1 - 6q^2(1 - q))
         &{\rm for}\;0 \leq q < \frac{1}{2}\\
         2(1 - q)^3
         &{\rm for}\;\frac{1}{2} \leq q < 1\\
@@ -2753,7 +2645,7 @@ class CubicSplineKernel(_AdaptiveKernel):
 
         .. math ::
             W(q) = \frac{8}{\pi}\begin{cases}
-            (1 - 6q^2(1 - \frac{q}{2}))
+            (1 - 6q^2(1 - q))
             &{\rm for}\;0 \leq q < \frac{1}{2}\\
             2(1 - q)^3
             &{\rm for}\;\frac{1}{2} \leq q < 1\\

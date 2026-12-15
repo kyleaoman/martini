@@ -19,11 +19,15 @@ from .._util import (
 )
 from ..sph_kernels import _CubicSplineKernel, find_fwhm
 from ..L_coords import L_coords
-from typing import Any
-from requests.models import Response
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from requests.models import Response
 
 
-def api_get(path: str, *, params: dict | None = None, api_key: str) -> Response | dict:
+def api_get(
+    path: str, *, params: dict | None = None, api_key: str
+) -> "Response | dict":
     """
     Make a request to the TNG web API service.
 
@@ -42,12 +46,29 @@ def api_get(path: str, *, params: dict | None = None, api_key: str) -> Response 
     -------
     requests.models.Response
         Response from the API, a JSON-encoded string.
+
+    Raises
+    ------
+    requests.HTTPError
+        If the request fails, including the reason given by the API (e.g. an invalid
+        API key) if any.
     """
     import requests
 
     baseUrl = "http://www.tng-project.org/api/"
     r = requests.get(f"{baseUrl}/{path}", params=params, headers={"api-key": api_key})
-    r.raise_for_status()
+    try:
+        r.raise_for_status()
+    except requests.HTTPError as error:
+        # the reason is in the body of the response, e.g. {"detail": "No valid user
+        # found with the specified API-Key."}:
+        try:
+            detail = r.json().get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        if not detail:
+            raise
+        raise requests.HTTPError(f"{error} ({detail})", response=r) from error
     if r.headers["content-type"] == "application/json":
         return r.json()
     return r
@@ -153,7 +174,7 @@ class TNGSource(SPHSource):
         the one eventually placed in the plane of the "sky". Cannot be used at the same
         time as ``L_coords``.
 
-    L_coords : ~martini.L_coords.L_coords, optional
+    L_coords : ~martini.L_coords, optional
         A named tuple specifying 3 angles. Import it as ``from martini import L_coords``.
         The angles are used to orient the galaxy relative to its angular momentum vector,
         "L". The routine will first identify a preferred plane based on the angular
@@ -186,7 +207,7 @@ class TNGSource(SPHSource):
         *,
         api_key: str | None = None,
         cutout_dir: str | None = None,
-        position: SkyCoord | None = None,
+        position: SkyCoord,
         rotation: Rotation | None = None,
         L_coords: L_coords | None = None,
     ) -> None:
@@ -206,7 +227,8 @@ class TNGSource(SPHSource):
             "CenterOfMass",
             "GFM_Metals",
         ]
-        mdi_full = [None, None, None, None, None, None, 0]
+        # load only column 0 (hydrogen) of GFM_Metals:
+        mdi_full = [None] * (len(full_fields_g) - 1) + [0]
         mini_fields_g = [
             "Masses",
             "Velocities",
@@ -224,6 +246,7 @@ class TNGSource(SPHSource):
             data_sub = {}
             data_g = {}
             from requests import HTTPError
+            from requests.models import Response
 
             if api_key is None:
                 raise ValueError(
@@ -261,7 +284,8 @@ class TNGSource(SPHSource):
                 sub = api_get(sub_api_path, api_key=api_key)
                 assert isinstance(sub, dict)
                 haloID = sub["grnr"]
-                np.save(grnr_file, haloID)
+                if cutout_dir is not None:
+                    np.save(grnr_file, haloID)
                 data_sub["SubhaloPos"] = np.array([sub[f"pos_{ax}"] for ax in "xyz"])
                 data_sub["SubhaloVel"] = np.array([sub[f"vel_{ax}"] for ax in "xyz"])
                 cutout_api_path = (
@@ -303,18 +327,15 @@ class TNGSource(SPHSource):
                     data_header["HubbleParam"] = cf["Header"].attrs["HubbleParam"]
                     data_header["Redshift"] = cf["Header"].attrs["Redshift"]
                     data_header["Time"] = cf["Header"].attrs["Time"]
+                    data_header["BoxSize"] = cf["Header"].attrs["BoxSize"]
                 if len(data_sub) == 0:
                     data_sub["SubhaloPos"] = cf[f"{subID}"].attrs["pos"]
                     data_sub["SubhaloVel"] = cf[f"{subID}"].attrs["vel"]
             X_H_g = X_H if minisnap else data_g["GFM_Metals"][:, 0]
 
         else:
-            from ._illustris_tools import (
-                loadHeader,
-                loadSingle,
-                loadSubset,
-                getSnapOffsets,
-            )
+            from illustris_python.groupcat import loadHeader, loadSingle
+            from illustris_python.snapshot import loadSubset, getSnapOffsets
 
             if cutout_dir is not None:
                 print("Running on TNG JupyterLab, cutout_dir ignored.")
@@ -334,21 +355,17 @@ class TNGSource(SPHSource):
                 )
                 minisnap = False
             except Exception as exc:
-                if ("Particle type" in exc.args[0]) and (
-                    "does not have field" in exc.args[0]
-                ):
-                    data_g.update(
-                        loadSubset(
-                            basePath,
-                            snapNum,
-                            "gas",
-                            fields=["CenterOfMass"],
-                            subset=subset_g,
-                            sq=False,
-                        )
+                # a mini snapshot lacks some of the fields (e.g. CenterOfMass):
+                if "Particle type" in str(exc) and "does not have field" in str(exc):
+                    data_g = loadSubset(
+                        basePath,
+                        snapNum,
+                        "gas",
+                        fields=mini_fields_g,
+                        subset=subset_g,
+                        sq=False,
                     )
                     minisnap = True
-                    X_H_g = X_H
                 else:
                     raise
             X_H_g = (
@@ -437,7 +454,10 @@ class TNGSource(SPHSource):
         hsm_g = 2.5 * r_cell * find_fwhm(_CubicSplineKernel().kernel)
         xyz_centre = data_sub["SubhaloPos"] * (a / h) << U.kpc
         xyz_g -= xyz_centre
-        vxyz_centre = data_sub["SubhaloVel"] * np.sqrt(a) << U.km / U.s
+        box_size = data_header["BoxSize"] * (a / h) << U.kpc
+        xyz_g = (xyz_g + box_size / 2) % box_size - box_size / 2
+        # (SubhaloVel is a peculiar velocity already, unlike the particle Velocities)
+        vxyz_centre = data_sub["SubhaloVel"] << U.km / U.s
         vxyz_g -= vxyz_centre
 
         super().__init__(

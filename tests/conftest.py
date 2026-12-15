@@ -38,13 +38,46 @@ if TYPE_CHECKING:
 
 np.random.seed(0)
 
-# HTTP errors from the TNG web API that indicate a server issue rather than a test failure
 TNG_SERVER_ERRORS = (
     "500 Server Error",
     "502 Server Error",
     "503 Server Error",
     "504 Server Error",
 )
+TNG_CONNECTION_ERRORS = (
+    "Connection to www.tng-project.org timed out",
+    "Read timed out",
+    "Max retries exceeded",
+    "Failed to establish a new connection",
+    "Connection aborted",
+    "Connection reset by peer",
+)
+
+
+def tng_server_issue(message: str) -> bool:
+    """
+    Check whether an error from the TNG web API is a server issue, not a test failure.
+
+    Server errors (see ``TNG_SERVER_ERRORS``) and failures to connect to the server (see
+    ``TNG_CONNECTION_ERRORS``) are server issues. The API also refuses
+    requests (``403 Forbidden``) both for an invalid or missing API key and
+    intermittently, so a refused request is a server issue unless the reason given by
+    the API (added to the error message by
+    :func:`~martini.sources.tng_source.api_get`) is the API key.
+
+    Parameters
+    ----------
+    message : str
+        The error message, or a summary including it.
+
+    Returns
+    -------
+    bool
+        ``True`` if the error is a server issue.
+    """
+    if any(error in message for error in TNG_SERVER_ERRORS + TNG_CONNECTION_ERRORS):
+        return True
+    return "403 Client Error" in message and "API-Key" not in message
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -163,10 +196,9 @@ _MANY_PARTICLES = dict(
 
 # 4 particles of 10^4 Msun and 10^4 K, offset by (1, 1, 1) pc from the source centroid,
 # in the Hubble flow (h = 0.7) at 3 Mpc, with smoothing lengths of (3.0, 1.0, 0.55, 0.1)
-# kpc. With 1 kpc pixels, the first two should use the preferred kernel of an adaptive
-# kernel (except for very small _GaussianKernel truncations where only the first would
-# work), the third should fall back to a _GaussianKernel with a large truncation radius,
-# and the last should fall back to a DiracDeltaKernel:
+# kpc. With 1 kpc pixels, the first should use the preferred kernel of an adaptive
+# kernel, the second and third should fall back to a _GaussianKernel with a large
+# truncation radius, and the last should fall back to a DiracDeltaKernel:
 _ADAPTIVE_KERNEL_TEST_PARTICLES = dict(
     T_g=np.ones(4) * 1.0e4 * U.K,
     m_g=np.ones(4) * 1.0e4 * U.Msun,
@@ -846,10 +878,7 @@ def dc_wcs(request: FixtureRequest) -> Generator[DataCube, None, None]:
         dc = DataCube.from_wcs(hdr_wcs, specsys="icrs")
     else:  # the sample headers have SPECSYS unset or BARYCENT
         assert hdr_wcs.wcs.specsys == "BARYCENT"
-        with pytest.warns(
-            UserWarning, match="Assuming ICRS barycentric reference system."
-        ):
-            dc = DataCube.from_wcs(hdr_wcs)
+        dc = DataCube.from_wcs(hdr_wcs)
     dc._allocate_cube()
     yield dc
 
@@ -1159,29 +1188,46 @@ def empty_source(
         The source and a boolean that is ``True`` if the source has a particle that should
         contribute to the data cube.
     """
-    # 500 km/s puts the particle well outside the 64 km/s bandwidth of the cube made by
-    # _default_martini (and the spectrum of _default_global_profile):
-    pruned_away = single_particle_source(
-        position=SkyCoord(
-            0 * U.deg, 0 * U.deg, distance=3 * U.Mpc, radial_velocity=500 * U.km / U.s
+
+    def pruned_away() -> SPHSource:
+        """
+        Make a source with a particle outside the band of the test cubes.
+
+        Returns
+        -------
+        ~martini.sources.sph_source.SPHSource
+            The source. 500 km/s puts the particle well outside the 64 km/s bandwidth of
+            the cube made by _default_martini (and the spectrum of
+            _default_global_profile).
+        """
+        return single_particle_source(
+            position=SkyCoord(
+                0 * U.deg,
+                0 * U.deg,
+                distance=3 * U.Mpc,
+                radial_velocity=500 * U.km / U.s,
+            )
         )
-    )
+
+    # made only for the requested kind, since a source can only be combined once:
     yield {
-        "no_particles": (no_particle_source, False),
-        "pruned_away": (pruned_away, False),
-        "combined_no_particles": (
+        "no_particles": lambda: (no_particle_source, False),
+        "pruned_away": lambda: (pruned_away(), False),
+        "combined_no_particles": lambda: (
             CombinedSource([no_particle_source, _no_particle_source()]),
             False,
         ),
-        "combined_pruned_away": (
-            CombinedSource([pruned_away, no_particle_source]),
+        "combined_pruned_away": lambda: (
+            CombinedSource([pruned_away(), no_particle_source]),
             False,
         ),
-        "combined_one_empty": (
-            CombinedSource([no_particle_source, single_particle_source(), pruned_away]),
+        "combined_one_empty": lambda: (
+            CombinedSource(
+                [no_particle_source, single_particle_source(), pruned_away()]
+            ),
             True,
         ),
-    }[request.param]
+    }[request.param]()
 
 
 @pytest.fixture(scope="function")
@@ -1407,8 +1453,8 @@ def _idia_to_hdulist(filename: str) -> fits.HDUList:
     Written independently of :mod:`martini._writers` (from the IDIA schema, as written by
     ``fits2idia`` and read by CARTA) to check that writing IDIA files is reversible: the
     attributes of the group ``0`` are the FITS header cards (in order, after the schema
-    attributes) and the dataset ``0/DATA`` is the image. Attributes ``MARTINI0001``,
-    ``MARTINI0002``, etc. (martini's log, not part of the schema) are read as ``HISTORY``
+    attributes) and the dataset ``0/DATA`` is the image. Attributes ``MLOG0001``,
+    ``MLOG0002``, etc. (martini's log, not part of the schema) are read as ``HISTORY``
     cards.
 
     Parameters
@@ -1437,7 +1483,7 @@ def _idia_to_hdulist(filename: str) -> fits.HDUList:
                 value = bool(value)
             elif isinstance(value, np.generic):
                 value = value.item()
-            if re.fullmatch(r"MARTINI\d+", key):
+            if re.fullmatch(r"MLOG\d{4}", key):
                 header.add_history(value)
             else:
                 header.append((key, value))

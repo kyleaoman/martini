@@ -1,7 +1,7 @@
 """
 Demonstrate basic usage of :mod:`martini`.
 
-The :func:`~martini._demo.demo_source` and :func:`~martini._demo.demo` functions
+The :func:`~martini.demo_source` and :func:`~martini.demo` functions
 demonstrate an example configuration and usage of the package.
 """
 
@@ -29,7 +29,7 @@ def demo_source(N: int = 500) -> SPHSource:
 
     Returns
     -------
-    ~martini.source.sph_source.SPHSource
+    ~martini.sources.sph_source.SPHSource
         An initialized MARTINI source module containing a toy model of a galaxy.
     """
     np.random.seed(0)
@@ -100,7 +100,7 @@ def demo(
     """
     Demonstrate basic usage of MARTINI.
 
-    Creates a (very!) crude toy model of a galaxy with a linearly rising
+    Creates a (very!) crude toy model of a galaxy with an arctan
     rotation curve, exponential disk profile, exponential vertical structure. A
     basic configuration of MARTINI is initialized and used to create and output
     a datacube and an image of the beam.

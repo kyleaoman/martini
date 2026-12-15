@@ -10,13 +10,13 @@ from martini._locking import _Lockable
 from martini._recording import _Recorded, _recorded_init, _recorded_call
 
 
-class _BaseBeam(_Recorded, _Lockable):
+class _BaseBeam(_Recorded, _Lockable, metaclass=ABCMeta):
     """
     Implement a radio telescope beam model.
 
-    Classes inheriting from _BaseBeam must implement three methods:
-    :meth:`~martini.beams._BaseBeam.f_kernel`,
-    :meth:`~martini.beams._BaseBeam.kernel_size_px` and
+    Classes inheriting from _BaseBeam must implement two methods,
+    :meth:`~martini.beams._BaseBeam.f_kernel` and
+    :meth:`~martini.beams._BaseBeam.kernel_size_px`, and may implement
     :meth:`~martini.beams._BaseBeam.init_beam_header`.
 
     :meth:`~martini.beams._BaseBeam.f_kernel` should return a function accepting
@@ -31,8 +31,11 @@ class _BaseBeam(_Recorded, _Lockable):
     major/minor axis FWHM of the beam and its position angle are not defined when
     the beam object is initialized, for instance if modelling a particular telescope
     this function can be used to set the (constant) parameters of the beam of that
-    particular facility. It should set the private attributes ``_bmaj``, ``_bmin`` and
-    ``_bpa`` (the public ones cannot be set while the beam is locked, see below).
+    particular facility. Such a beam passes ``bmaj=None`` and ``bpa=None`` to
+    ``_BaseBeam.__init__``, and :meth:`~martini.beams._BaseBeam.init_beam_header` is
+    called when the beam image is initialized (once the data cube is known). It should
+    set the private attributes ``_bmaj``, ``_bmin`` and ``_bpa`` (the public ones cannot
+    be set while the beam is locked, see below).
 
     A beam used by a :mod:`martini` object (for example
     :class:`~martini.martini.Martini`) is locked while that object uses it: it cannot be
@@ -42,31 +45,31 @@ class _BaseBeam(_Recorded, _Lockable):
 
     Parameters
     ----------
-    bmaj : ~astropy.units.Quantity
+    bmaj : ~astropy.units.Quantity or None
         :class:`~astropy.units.Quantity`, with dimensions of angle.
-        Beam major axis (FWHM) angular size.
+        Beam major axis (FWHM) angular size. ``None`` if set later by
+        :meth:`~martini.beams._BaseBeam.init_beam_header`.
 
     bmin : ~astropy.units.Quantity
         :class:`~astropy.units.Quantity`, with dimensions of angle.
         Beam minor axis (FWHM) angular size. Defaults to major axis size if omitted.
 
-    bpa : ~astropy.units.Quantity
+    bpa : ~astropy.units.Quantity or None
         :class:`~astropy.units.Quantity`, with dimesions of angle.
-        Beam position angle (East from North).
+        Beam position angle (East from North). ``None`` if set later by
+        :meth:`~martini.beams._BaseBeam.init_beam_header`.
 
     See Also
     --------
     martini.beams.GaussianBeam
     """
 
-    __metaclass__ = ABCMeta
     _lock_message_name = "beam"
-    _protected_attributes = frozenset(("bmaj", "bmin", "bpa", "area", "truncate"))
+    _protected_attributes = frozenset(("bmaj", "bmin", "bpa", "truncate"))
 
     _bmaj: U.Quantity[U.arcsec]
     _bmin: U.Quantity[U.arcsec]
     _bpa: U.Quantity[U.deg]
-    area: U.Quantity[U.arcsec**2]
     _px_size: U.Quantity[U.arcsec] | None = None
     _kernel: U.Quantity[U.dimensionless_unscaled] | None = None
     _vel: U.Quantity[U.km / U.s] | None = None
@@ -77,24 +80,33 @@ class _BaseBeam(_Recorded, _Lockable):
     @_recorded_init
     def __init__(
         self,
-        bmaj: U.Quantity[U.arcsec] = 15.0 * U.arcsec,
+        bmaj: U.Quantity[U.arcsec] | None = 15.0 * U.arcsec,
         bmin: U.Quantity[U.arcsec] | None = None,
-        bpa: U.Quantity[U.deg] = 0.0 * U.deg,
+        bpa: U.Quantity[U.deg] | None = 0.0 * U.deg,
     ) -> None:
-        # some beams need information from the datacube; in this case make
-        # their call to _BaseBeam.__init__ with bmaj == bmin == bpa == None
-        # and define a init_beam_header, to be called after the ra, dec,
-        # vel, etc. of the datacube are known
+        # Some beams need information from the datacube: they pass bmaj=None and
+        # bpa=None (bmin then defaults to None too) and define init_beam_header, called
+        # by init_kernel once the ra, dec, vel, etc. of the datacube are known.
         self.bmaj = bmaj
         self.bmin = bmin if bmin is not None else bmaj
         self.bpa = bpa
-
-        # since bmaj, bmin are FWHM, need to include conversion to
-        # gaussian-equivalent width (2sqrt(2log2)sigma = FWHM), and then
-        # A = 2pi * sigma_maj * sigma_min = pi * b_maj * b_min / 4 / log2
-        self.area = (np.pi * self.bmaj * self.bmin) / 4 / np.log(2)
-
         return
+
+    @property
+    def area(self) -> U.Quantity[U.arcsec**2]:
+        r"""
+        Beam area (of the Gaussian with the same FWHM along the major and minor axes).
+
+        Since bmaj, bmin are FWHM, need to include conversion to Gaussian-equivalent
+        width (:math:`2 \sqrt{2 \ln 2} \sigma = {\rm FWHM}`), and then the area is
+        :math:`A=2\pi\sigma_{\rm maj}\sigma_{\rm min}=\pi b_{\rm maj}b_{\rm min}/(4\ln 2)`
+
+        Returns
+        -------
+        ~astropy.units.Quantity
+            :class:`~astropy.units.Quantity`, with dimensions of solid angle.
+        """
+        return (np.pi * self.bmaj * self.bmin) / 4 / np.log(2)
 
     @property
     def bmaj(self) -> U.Quantity[U.arcsec]:
@@ -274,6 +286,11 @@ class _BaseBeam(_Recorded, _Lockable):
         self._dec = datacube.dec
         if (self.bmaj is None) or (self.bmin is None) or (self.bpa is None):
             self.init_beam_header()
+            if (self.bmaj is None) or (self.bmin is None) or (self.bpa is None):
+                raise ValueError(
+                    f"The {type(self).__name__} has no bmaj, bmin or bpa: give them "
+                    "when it is initialized, or set them in init_beam_header."
+                )
         npx_x, npx_y = self.kernel_size_px()
         px_size_unit = px_size.unit
         px_edges_x = np.arange(-npx_x - 0.5, npx_x + 0.50001, 1) * px_size
@@ -284,12 +301,17 @@ class _BaseBeam(_Recorded, _Lockable):
         fine_sample_x = np.arange(-npx_x - 0.5, npx_x + 0.501, 0.1) * px_size
         fine_sample_y = np.arange(-npx_y - 0.5, npx_y + 0.501, 0.1) * px_size
         # set meshgrid indexing to avoid unintentional transpose
+        sample_x, sample_y = np.meshgrid(fine_sample_x, fine_sample_y, indexing="ij")
+        sky_offset_matrix = datacube._sky_offset_matrix
+        if not np.array_equal(sky_offset_matrix, np.eye(2)):
+            sample_x, sample_y = (
+                sky_offset_matrix[0, 0] * sample_x + sky_offset_matrix[0, 1] * sample_y,
+                sky_offset_matrix[1, 0] * sample_x + sky_offset_matrix[1, 1] * sample_y,
+            )
         rbs = scipy.interpolate.RectBivariateSpline(
             fine_sample_x.to_value(px_size_unit),
             fine_sample_y.to_value(px_size_unit),
-            self.f_kernel()(
-                *np.meshgrid(fine_sample_x, fine_sample_y, indexing="ij")
-            ).to_value(px_size_unit**-2),
+            self.f_kernel()(sample_x, sample_y).to_value(px_size_unit**-2),
             kx=3,
             ky=3,
         )
@@ -339,18 +361,17 @@ class _BaseBeam(_Recorded, _Lockable):
         """
         pass  # pragma: no cover
 
-    @abstractmethod
     def init_beam_header(self) -> None:
         """
         Set beam major/minor axis lengths and position angle.
 
-        This method is optional, and only needs to be defined if these
-        parameters are not specified in the call to the ``__init__`` method of the
-        derived class. It should set the private attributes ``_bmaj``, ``_bmin`` and
-        ``_bpa``: it may be called while the beam is locked, when the public ones cannot
-        be set.
+        This method is optional (by default it does nothing), and only needs to be
+        defined if these parameters are not specified in the call to the ``__init__``
+        method of the derived class. It should set the private attributes ``_bmaj``,
+        ``_bmin`` and ``_bpa``: it may be called while the beam is locked, when the
+        public ones cannot be set.
         """
-        pass  # pragma: no cover
+        return
 
 
 class GaussianBeam(_BaseBeam):
