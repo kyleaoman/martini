@@ -495,13 +495,17 @@ class TestCompiledKernels:
         numba cannot cache functions without a source file, e.g. those of a custom
         kernel defined in an interactive session, with ``python -c`` or ``exec``.
         """
-        pytest.importorskip("numba", reason="numba (optional dependency) not available")
+        numba = pytest.importorskip(
+            "numba", reason="numba (optional dependency) not available"
+        )
         namespace = {}
         exec(
             "def integral(dx, dy, h, p0, p1):\n    return dx + 2 * dy + p0\n", namespace
         )
         compiled = _compile_scalar(namespace["integral"], _SCALAR_INTEGRAL_SIGNATURE)
         assert compiled(1.0, 2.0, 3.0, 4.0, 5.0) == 9.0
+        if numba.config.DISABLE_JIT:
+            return  # (njit returns the functions themselves, nothing is cached)
         assert type(compiled._cache).__name__ == "NullCache"
         # functions in files are still cached:
         cached = _compile_scalar(
