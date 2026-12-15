@@ -36,6 +36,33 @@ from ._recording import (
 
 
 _supported_specsys = frame_transform_graph.get_names()
+# FITS standard SPECSYS values (Greisen et al. 2006) of astropy spectral reference frames,
+# written to the WCS (other frames are written with their astropy names):
+_FITS_SPECSYS = {
+    "icrs": "BARYCENT",
+    "gcrs": "GEOCENTR",
+    "hcrs": "HELIOCEN",
+    "lsrk": "LSRK",
+    "lsrd": "LSRD",
+}
+
+
+def _fits_specsys(specsys: str) -> str:
+    """
+    Get the FITS standard ``SPECSYS`` value of a spectral reference frame, if it has one.
+
+    Parameters
+    ----------
+    specsys : str
+        The name of the spectral reference frame in :mod:`astropy` (e.g. ``"icrs"``).
+
+    Returns
+    -------
+    str
+        The FITS standard value (e.g. ``"BARYCENT"``), or the name of the frame if it has
+        none.
+    """
+    return _FITS_SPECSYS.get(specsys, specsys)
 
 
 def _specsys_depends_on_time(specsys: str | None) -> bool:
@@ -618,7 +645,6 @@ class DataCube(_Recorded, _Lockable):
         if specsys is not None:
             _validate_specsys(specsys)
             init_args["specsys"] = specsys
-            input_wcs.wcs.specsys = specsys
         elif input_wcs.wcs.specsys == "":
             raise ValueError(
                 "Input WCS does not specify 'SPECSYS' (the spectral reference frame), "
@@ -630,14 +656,11 @@ class DataCube(_Recorded, _Lockable):
                 init_args["specsys"] = input_wcs.wcs.specsys
             elif input_wcs.wcs.specsys.lower() in _supported_specsys:
                 init_args["specsys"] = input_wcs.wcs.specsys.lower()
-            elif input_wcs.wcs.specsys == "BARYCENT":
-                warnings.warn(
-                    UserWarning(
-                        "Input WCS specified 'SPECSYS' of 'BARYCENT'. Assuming ICRS"
-                        " barycentric reference system."
-                    )
-                )
-                init_args["specsys"] = "icrs"
+            elif input_wcs.wcs.specsys in _FITS_SPECSYS.values():
+                # FITS standard values (as written by MARTINI):
+                init_args["specsys"] = {
+                    value: name for name, value in _FITS_SPECSYS.items()
+                }[input_wcs.wcs.specsys]
             else:
                 raise ValueError(
                     f"Input WCS specified 'SPECSYS' of '{input_wcs.wcs.specsys}' not"
@@ -645,6 +668,9 @@ class DataCube(_Recorded, _Lockable):
                     " email kyle.a.oman@durham.ac.uk."
                 )
 
+        if init_args["specsys"] is not None:
+            # written as a FITS standard value, if there is one:
+            input_wcs.wcs.specsys = _fits_specsys(init_args["specsys"])
         if input_wcs.wcs.dateobs:
             init_args["obstime"] = Time(input_wcs.wcs.dateobs)
         elif np.isfinite(input_wcs.wcs.mjdobs):
@@ -729,7 +755,7 @@ class DataCube(_Recorded, _Lockable):
                 self._wcs.wcs.ctype[1],
                 "FREQ" if self._freq_channel_mode else "VRAD",
             ]
-            self._wcs.wcs.specsys = self.specsys
+            self._wcs.wcs.specsys = _fits_specsys(self.specsys)
             self._wcs.wcs.cunit = [
                 self._wcs.wcs.cunit[0],
                 self._wcs.wcs.cunit[1],

@@ -870,10 +870,7 @@ def dc_wcs(request: FixtureRequest) -> Generator[DataCube, None, None]:
         dc = DataCube.from_wcs(hdr_wcs, specsys="icrs")
     else:  # the sample headers have SPECSYS unset or BARYCENT
         assert hdr_wcs.wcs.specsys == "BARYCENT"
-        with pytest.warns(
-            UserWarning, match="Assuming ICRS barycentric reference system."
-        ):
-            dc = DataCube.from_wcs(hdr_wcs)
+        dc = DataCube.from_wcs(hdr_wcs)
     dc._allocate_cube()
     yield dc
 

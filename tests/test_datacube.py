@@ -850,6 +850,42 @@ class TestDataCubeFromWCS:
         from_wcs = DataCube.from_wcs(dc_random.wcs)
         assert from_wcs.specsys == "icrs"
 
+    @pytest.mark.parametrize(
+        ("specsys", "fits_specsys"),
+        (
+            ("icrs", "BARYCENT"),
+            ("gcrs", "GEOCENTR"),
+            ("hcrs", "HELIOCEN"),
+            ("lsrk", "LSRK"),
+            ("lsrd", "LSRD"),
+            ("lsr", "lsr"),  # no FITS standard value, the astropy name
+        ),
+    )
+    def test_fits_specsys(self, specsys, fits_specsys):
+        """Check that SPECSYS has the FITS standard value, and is read back."""
+        dc = DataCube(
+            n_px_ra=4,
+            n_px_dec=4,
+            n_channels=4,
+            px_size=10 * U.arcsec,
+            channel_width=1 * U.km / U.s,
+            specsys=specsys,
+            obstime="2026-03-20",  # (for the time-dependent frames, e.g. gcrs)
+        )
+        assert dc.wcs.wcs.specsys == fits_specsys
+        header = _cube_fits_header(dc, None)
+        assert header["SPECSYS"] == fits_specsys
+        # read back from the header written (with the time, DATE-OBS):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", wcs.FITSFixedWarning)
+            header_wcs = wcs.WCS(header)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no warning reading it back
+            assert DataCube.from_wcs(header_wcs).specsys == specsys
+            # also given as an argument of from_wcs:
+            from_arg = DataCube.from_wcs(header_wcs, specsys=specsys)
+        assert from_arg.wcs.wcs.specsys == fits_specsys
+
     def test_unrecognized_specsys(self, dc_random):
         """Check that we get an error for a specsys that we can't understand."""
         dc_random.wcs.wcs.specsys = "rubbish"
@@ -1099,10 +1135,8 @@ class TestDataCubeFromWCS:
             assert dc.specsys == "icrs"
         else:  # the sample headers have SPECSYS unset or BARYCENT
             assert hdr_wcs.wcs.specsys == "BARYCENT"
-            with pytest.warns(
-                UserWarning, match="Assuming ICRS barycentric reference system."
-            ):
-                dc = DataCube.from_wcs(hdr_wcs)
+            dc = DataCube.from_wcs(hdr_wcs)
+            assert dc.specsys == "icrs"
         assert dc.stokes_axis == (hdr_wcs.naxis == 4)
         centre_coords = hdr_wcs.all_pix2world(
             [[n_px // 2 + (1 + n_px % 2) / 2 for n_px in hdr_wcs.pixel_shape]],
