@@ -337,7 +337,11 @@ def _compile_scalar(function: Callable, signature: str) -> Callable:
     """
     if not NUMBA_AVAILABLE:  # pragma: no cover
         return function
-    return njit(signature, cache=True)(function)
+    try:
+        return njit(signature, cache=True)(function)
+    except RuntimeError:
+        # numba cannot cache functions without a source file, compile them uncached
+        return njit(signature, cache=False)(function)
 
 
 class _BaseSPHKernel(_Recorded, _ParticleCarrier, metaclass=ABCMeta):

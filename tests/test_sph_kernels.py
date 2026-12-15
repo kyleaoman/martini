@@ -481,6 +481,27 @@ class TestAdaptiveKernels:
 class TestCompiledKernels:
     """Test the compiled (scalar) kernel integrals used to insert sources in cubes."""
 
+    def test_compile_without_source_file(self):
+        """
+        Check that functions without a source file are compiled, without caching.
+
+        numba cannot cache functions without a source file, e.g. those of a custom
+        kernel defined in an interactive session, with ``python -c`` or ``exec``.
+        """
+        pytest.importorskip("numba", reason="numba (optional dependency) not available")
+        namespace = {}
+        exec(
+            "def integral(dx, dy, h, p0, p1):\n    return dx + 2 * dy + p0\n", namespace
+        )
+        compiled = _compile_scalar(namespace["integral"], _SCALAR_INTEGRAL_SIGNATURE)
+        assert compiled(1.0, 2.0, 3.0, 4.0, 5.0) == 9.0
+        assert type(compiled._cache).__name__ == "NullCache"
+        # functions in files are still cached:
+        cached = _compile_scalar(
+            _CubicSplineKernel._scalar_kernel_integral, _SCALAR_INTEGRAL_SIGNATURE
+        )
+        assert type(cached._cache).__name__ == "FunctionCache"
+
     @pytest.mark.parametrize(
         "kernel",
         (
