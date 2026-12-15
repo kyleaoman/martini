@@ -9,7 +9,7 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from scipy.spatial.transform import Rotation
 from martini import L_coords
-from martini.martini import Martini
+from martini.martini import GlobalProfile, Martini
 from martini.datacube import DataCube
 from martini.beams import GaussianBeam
 from martini.noise import GaussianNoise
@@ -667,6 +667,26 @@ class TestMartiniMessages:
             "  Data cube RMS after beam convolution: ",
         ):
             assert any(message.startswith(start) for message in messages), start
+
+    def test_quiet_argument(self, single_particle_source, capsys):
+        """
+        Check that the quiet argument of insertion also silences pruning.
+
+        Pruning happens with the first insertion. Its messages are still recorded.
+        """
+        source = single_particle_source()
+        gp = GlobalProfile(
+            source=source,
+            spectral_model=GaussianSpectrum(),
+            n_channels=16,
+            channel_width=4 * U.km / U.s,
+            spectral_centre=source.vsys,
+            quiet=False,
+        )
+        capsys.readouterr()  # (the opening messages)
+        gp.insert_source_in_spectrum(quiet=True)
+        assert capsys.readouterr().out == ""
+        assert any("Pruning particles" in record for record in gp._logger.records)
 
     def test_global_profile_messages(self, gp, mass_percentages):
         """Check that GlobalProfile names the spectrum in its messages."""

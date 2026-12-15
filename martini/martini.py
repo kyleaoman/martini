@@ -680,7 +680,7 @@ class _BaseMartini(_Recorded):
             self.beam.init_kernel(self._datacube)
         return
 
-    def _prepare_insertion(self) -> None:
+    def _prepare_insertion(self, quiet: bool | None = None) -> None:
         """
         Prepare the data cube and the source for inserting the source.
 
@@ -689,6 +689,12 @@ class _BaseMartini(_Recorded):
         placed in the data cube: the sky and pixel coordinates of the particles and their
         smoothing lengths in pixels are evaluated, and particles that cannot contribute
         are pruned. Later insertions use the same padding, so these are kept.
+
+        Parameters
+        ----------
+        quiet : bool, optional
+            If ``True``, suppress output to stdout (of pruning). If specified, takes
+            precedence over ``quiet`` parameter of class.
         """
         with _suppress_recording():  # internal changes to the data cube and source
             self.reset()
@@ -700,7 +706,7 @@ class _BaseMartini(_Recorded):
                 source=self.source, datacube=self._datacube
             )
             self.sph_kernel._init_sm_ranges(ndim=self._kernel_ndim)
-            self._prune_particles(**self._prune_kwargs)
+            self._prune_particles(**self._prune_kwargs, quiet=quiet)
             self._source_prepared = True
 
     def _prune_particles(
@@ -709,6 +715,7 @@ class _BaseMartini(_Recorded):
         spectral: bool = True,
         mass: bool = True,
         los_distance: bool = False,
+        quiet: bool | None = None,
     ) -> None:
         """
         Identify and remove particles that cannot contribute to the DataCube.
@@ -728,7 +735,11 @@ class _BaseMartini(_Recorded):
         los_distance : bool
             If ``True``, prune particles that fall outside the line-of-sight distance
             extent of the region. Requires ``_n_px_los`` to be set.
+        quiet : bool, optional
+            If ``True``, suppress output to stdout. If specified, takes precedence over
+            ``quiet`` parameter of class.
         """
+        quiet = self.quiet if quiet is None else quiet
         if los_distance and self.source.los_distance_pixcoords is None:
             raise ValueError(
                 "Pruning along the line-of-sight distance axis requires '_n_px_los' (the "
@@ -737,12 +748,12 @@ class _BaseMartini(_Recorded):
         with self._logger.step(
             f"Pruning particles that will not contribute to {self._target_name}...",
             "Pruned particles",
-            quiet=self.quiet,
+            quiet=quiet,
         ):
             self._logger.message(
                 f"Source module contained {self.source.npart} particles with total HI"
                 f" mass of {self.source.mHI_g.sum() << U.Msun:.2e}.",
-                quiet=self.quiet,
+                quiet=quiet,
             )
             channel_width = np.max(
                 np.abs(np.diff(self._datacube.velocity_channel_edges))
@@ -818,7 +829,7 @@ class _BaseMartini(_Recorded):
             self._logger.message(
                 f"{self.source.npart} particles remaining with total HI mass of "
                 f"{self.source.mHI_g.sum() << U.Msun:.2e}.",
-                quiet=self.quiet,
+                quiet=quiet,
             )
         if self.source.npart == 0:
             warn(
@@ -1189,9 +1200,9 @@ class _BaseMartini(_Recorded):
                 "single source with martini.sources.CombinedSource.",
                 UserWarning,
             )
-        self._prepare_insertion()
-        ncpu = resolve_ncpu(ncpu)
         quiet = self.quiet if quiet is None else quiet
+        self._prepare_insertion(quiet=quiet)
+        ncpu = resolve_ncpu(ncpu)
         if self._numba_enabled:
             if progressbar:
                 warn(
@@ -2461,14 +2472,20 @@ class GlobalProfile(_BaseMartini):
 
         return
 
-    def _prepare_insertion(self) -> None:
+    def _prepare_insertion(self, quiet: bool | None = None) -> None:
         """
         Prepare the spectrum and the source for inserting the source.
 
         See :meth:`~martini.martini._BaseMartini._prepare_insertion`. All particles are
         placed at the single pixel of the spectrum.
+
+        Parameters
+        ----------
+        quiet : bool, optional
+            If ``True``, suppress output to stdout (of pruning). If specified, takes
+            precedence over ``quiet`` parameter of class.
         """
-        super()._prepare_insertion()
+        super()._prepare_insertion(quiet=quiet)
         self.source.pixcoords[:2] = 0
 
     def _count_px_hits(self, sm_ranges: np.ndarray, ncpu: int) -> np.ndarray:
