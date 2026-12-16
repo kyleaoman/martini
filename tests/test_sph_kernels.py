@@ -3,6 +3,7 @@
 import itertools
 import pytest
 import numpy as np
+from scipy.integrate import quad
 from martini import Martini, DataCube
 from martini.spectral_models import GaussianSpectrum
 from martini.sph_kernels import (
@@ -135,6 +136,43 @@ class TestSPHKernels:
         assert np.allclose(x_2d, x_3d)  # we evaluated integrals at same radii
         assert np.isclose(y_3d[-1], 1.0, rtol=1.0e-2)  # kernel integrates to 1.0 in 3D
         assert np.allclose(y_2d, y_3d, rtol=2.0e-2)  # integrals within 2%
+
+    @pytest.mark.parametrize(
+        "kernel",
+        (
+            _WendlandC2Kernel,
+            _WendlandC6Kernel,
+            _CubicSplineKernel,
+            _QuarticSplineKernel,
+        ),
+    )
+    def test_2D_integral_pointwise(self, kernel):
+        """
+        Check that the 2D kernel is the line-of-sight integral of the 3D kernel.
+
+        Compares the compiled scalar functions at a range of projected radii. (The
+        Gaussian kernel is integrated over the pixel area instead, so is not included.)
+        """
+        k = kernel()
+        p0, p1 = k._numba_params()
+        h = 2.0  # rescaled smoothing length, in pixels
+
+        def los_integral(R):
+            return (
+                2
+                * quad(
+                    lambda z: k._scalar_kernel(R, 0.0, z, 1.0, h, p0, p1),
+                    0,
+                    h,
+                    limit=200,
+                )[0]
+            )
+
+        central = los_integral(0.0)
+        for R in np.linspace(0.0, 0.999 * h, 40):
+            assert k._scalar_kernel_integral(R, 0.0, h, p0, p1) == pytest.approx(
+                los_integral(R), abs=1e-6 * central
+            )
 
     @pytest.mark.parametrize(
         "kernel",
@@ -334,7 +372,7 @@ class TestAdaptiveKernels:
 
         The smoothing lengths (FWHM) are respectively: (3.0, 1.0, 0.55, 0.1) kpc, with
         1 kpc pixels. The first should use the preferred kernel, the second and third
-        are below its ``min_valid_size`` (1.16 to 1.51 px) and should fall back to a
+        are below its ``min_valid_size`` (1.23 to 1.51 px) and should fall back to a
         `_GaussianKernel` with a large truncation radius, and the last should fall back
         to a `DiracDeltaKernel` (valid up to 0.5 px).
         """
@@ -400,7 +438,7 @@ class TestAdaptiveKernels:
         Check that validation fails if any particle has no valid kernel.
 
         All but the largest smoothing length (3.0 kpc) are too small for a cubic spline
-        kernel (at least 1.16 px) and there is no fallback kernel available.
+        kernel (at least 1.23 px) and there is no fallback kernel available.
         """
         source = adaptive_kernel_test_source()
         source._init_skycoords()

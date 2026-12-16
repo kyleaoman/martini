@@ -248,7 +248,7 @@ def _cubic_spline_ia_inner(R2: np.ndarray | float) -> np.ndarray | float:
     )
     I3 = (
         -B * (3 * R2 + 56) / 4.0
-        + A * (4 * R2 + 50) / 8.0
+        + A * (3 * R2 + 50) / 8.0
         - 3.0 / 8.0 * R2 * (R2 + 16) * np.log((2 + B) / (1 + A))
         + 2 * (3 * R2 + 4) * (B - A)
         + 2 * (np.power(B, 3) - np.power(A, 3))
@@ -1239,7 +1239,7 @@ class _CubicSplineKernel(_BaseSPHKernel):
     The cubic spline is the 'classic' SPH kernel. The exact integral is usually
     too slow to be practical; the implementation here approximates the kernel
     amplitude as constant across the pixel, which converges to within 1% of
-    the exact integral provided the SPH smoothing lengths are at least 1.16
+    the exact integral provided the SPH smoothing lengths are at least 1.23
     pixels in size.
 
     The expression:
@@ -1257,7 +1257,7 @@ class _CubicSplineKernel(_BaseSPHKernel):
     defines the cubic spline kernel.
     """
 
-    min_valid_size: float = 1.16
+    min_valid_size: float = 1.23
 
     @staticmethod
     def _scalar_kernel(
@@ -1350,9 +1350,9 @@ class _CubicSplineKernel(_BaseSPHKernel):
             retval = float(_cubic_spline_ia_outer_compiled(R2))
         else:
             return 0.0
-        # 1.597 is normalization s.t. kernel integral = 1 for particle mass = 1
+        # pi / 2 is normalization s.t. kernel integral = 1 for particle mass = 1
         # rescaling from interval [0, 2) to [0, 1) requires mult. by 4
-        return retval / 1.59689476201133 / (h * h) * 4
+        return retval / (np.pi / 2) / (h * h) * 4
 
     @_recorded_init
     def __init__(self) -> None:
@@ -1407,7 +1407,7 @@ class _CubicSplineKernel(_BaseSPHKernel):
 
         The formula used approximates the kernel amplitude as constant across
         the pixel area and converges to the true value within 1% for smoothing
-        lengths >= 1.16 pixels.
+        lengths >= 1.23 pixels.
 
         Parameters
         ----------
@@ -1435,9 +1435,9 @@ class _CubicSplineKernel(_BaseSPHKernel):
         case2 = np.logical_and(R2 > 1, R2 <= 4)
         retval[case1] = _cubic_spline_ia_inner(R2[case1])
         retval[case2] = _cubic_spline_ia_outer(R2[case2])
-        # 1.597 is normalization s.t. kernel integral = 1 for particle mass = 1
+        # pi / 2 is normalization s.t. kernel integral = 1 for particle mass = 1
         # rescaling from interval [0, 2) to [0, 1) requires mult. by 4
-        return retval / 1.59689476201133 / np.power(h, 2) * 4
+        return retval / (np.pi / 2) / np.power(h, 2) * 4
 
 
 class _GaussianKernel(_BaseSPHKernel):
@@ -2606,7 +2606,7 @@ class CubicSplineKernel(_AdaptiveKernel):
     The cubic spline is the 'classic' SPH kernel. The exact integral is usually
     too slow to be practical; the implementation here approximates the kernel
     amplitude as constant across the pixel, which converges to within 1% of
-    the exact integral provided the SPH smoothing lengths are at least 1.16
+    the exact integral provided the SPH smoothing lengths are at least 1.23
     pixels in size.
 
     The cubic spline kernel is here defined as:
